@@ -1,7 +1,6 @@
 # Karma
 
-Karma starts from an existing website foundation. This repository imports that
-foundation and records the subsequent Karma identity changes.
+Karma makes productivity feel like a game.
 
 Gamified productivity. Tasks earn XP, streaks multiply it, habits respawn on schedule, and you rank up from **Script Kiddie** to **The Compiler**.
 
