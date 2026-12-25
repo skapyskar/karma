@@ -1,0 +1,62 @@
+{
+  "tracks": [
+    {
+      "name": "Rain",
+      "artist": "Mike Koenig",
+      "src": "/audio/ambience/rain.mp3"
+    },
+    {
+      "name": "Fireplace",
+      "artist": "ceich93",
+      "src": "/audio/ambience/fireplace.mp3"
+    },
+    {
+      "name": "Snow wind",
+      "artist": "klangfabrik",
+      "src": "/audio/ambience/snow-wind.mp3"
+    },
+    {
+      "name": "Ocean",
+      "artist": "Mike Koenig",
+      "src": "/audio/ambience/ocean.mp3"
+    }
+  ],
+  "ambience": {
+    "rain": {
+      "name": "Rain",
+      "src": "/audio/ambience/rain.mp3",
+      "title": "Rain Background",
+      "author": "Mike Koenig",
+      "source": "https://soundbible.com/2011-Rain-Background.html",
+      "license": "CC BY 3.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/3.0/"
+    },
+    "fire": {
+      "name": "Fireplace",
+      "src": "/audio/ambience/fireplace.mp3",
+      "title": "fire_crackling.wav",
+      "author": "ceich93",
+      "source": "https://freesound.org/people/ceich93/sounds/263864/",
+      "license": "CC0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "wind": {
+      "name": "Snow wind",
+      "src": "/audio/ambience/snow-wind.mp3",
+      "title": "winter wind 01b.aiff",
+      "author": "klangfabrik",
+      "source": "https://freesound.org/people/klangfabrik/sounds/117507/",
+      "license": "CC0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "ocean": {
+      "name": "Ocean",
+      "src": "/audio/ambience/ocean.mp3",
+      "title": "Beach Waves",
+      "author": "Mike Koenig",
+      "source": "https://soundbible.com/338-Beach-Waves.html",
+      "license": "CC BY 3.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/3.0/"
+    }
+  }
+}
