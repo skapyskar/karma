@@ -28,5 +28,12 @@ export async function POST(req: Request) {
     if (signal.aborted) return json({ error: "Request expired." }, 408);
     if ("text" in result && result.text && unsupportedSensitiveActionReply(result.text)) return json({ error: "Result may contain sensitive content." }, 400);
     return json(result);
-  } catch { return json({ error: "Sarvam language tool unavailable. Use the existing local controls or try again later." }, 502); }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "";
+    if (/^upstream-(429|4\d\d|5\d\d)$/.test(reason)) return json({ error: `Sarvam request failed (${reason.slice(9)}). Check the recording or try again.` }, reason.endsWith("429") ? 429 : 502);
+    if (reason === "invalid-audio") return json({ error: "Saaras could not read this compressed recording. Please record again." }, 400);
+    if (reason === "response-too-large") return json({ error: "Sarvam returned an oversized response. Try again." }, 502);
+    if (reason === "invalid-response" || reason === "empty-response") return json({ error: "Sarvam returned an invalid response. Try again." }, 502);
+    return json({ error: "Sarvam language service is unavailable. Try again or choose native speech once." }, 502);
+  }
 }

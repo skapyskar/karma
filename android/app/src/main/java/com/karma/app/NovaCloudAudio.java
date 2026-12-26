@@ -52,11 +52,11 @@ final class NovaCloudAudio {
         return turn == t && KarmaRequestRuntime.isSessionEpochCurrent(t.epoch) && t.foreground.getAsBoolean()
             && lock != null && !lock.isDeviceLocked() && SystemClock.elapsedRealtime() < t.deadline;
     }
-    private Turn begin(String id, BooleanSupplier foreground, Reply reply) {
+    private Turn begin(String id, BooleanSupplier foreground, boolean serviceOwned, Reply reply) {
         long epoch = KarmaRequestRuntime.sessionEpoch();
         if (active || turn != null || epoch < 0 || id == null || !id.matches("[0-9a-f-]{36}") || !foreground.getAsBoolean()
             || NovaBargeIn.microphoneBlocked() || KarmaWakeService.calibrationActive()
-            || SkarInteractionService.backgroundTurnActive() || WakeHandoff.isPending(System.currentTimeMillis())) {
+            || (!serviceOwned && (SkarInteractionService.backgroundTurnActive() || WakeHandoff.isPending(System.currentTimeMillis())))) {
             reply.complete(null, "Finish the current voice turn and open Karma before using cloud speech."); return null;
         }
         Turn t = new Turn(id, epoch, foreground, reply);
@@ -83,12 +83,13 @@ final class NovaCloudAudio {
             catch (Exception error) { complete(t, null, "Android cloud audio unavailable. Use the existing offline controls."); }
         })) complete(t, null, "The wake microphone is still releasing. Try again.");
     }
-    void start(String id, BooleanSupplier foreground, Reply reply) {
+    void start(String id, BooleanSupplier foreground, Reply reply) { start(id, foreground, false, reply); }
+    void start(String id, BooleanSupplier foreground, boolean serviceOwned, Reply reply) {
         if (Build.VERSION.SDK_INT < 29) { reply.complete(null, "Cloud recording requires Android 10 or newer. Use the existing mic."); return; }
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             reply.complete(null, "Grant Karma microphone permission in voice settings first."); return;
         }
-        Turn t = begin(id, foreground, reply); if (t == null) return;
+        Turn t = begin(id, foreground, serviceOwned, reply); if (t == null) return;
         afterHandoff(t, () -> {
             try {
                 // Anonymous temporary descriptor: unlink before capturing any private audio.
@@ -138,14 +139,15 @@ final class NovaCloudAudio {
             complete(t, audio, null);
         } catch (Exception error) { complete(t, null, "Could not finish recording. Use the existing mic or try again."); }
     }
-    void play(String id, String audio, BooleanSupplier foreground, Reply reply) {
+    void play(String id, String audio, BooleanSupplier foreground, Reply reply) { play(id, audio, foreground, false, reply); }
+    void play(String id, String audio, BooleanSupplier foreground, boolean serviceOwned, Reply reply) {
         if (audio == null || audio.length() == 0 || audio.length() > MAX_PLAYBACK_BASE64 || audio.length() % 4 != 0 || !audio.matches("[A-Za-z0-9+/]+={0,2}")) {
             reply.complete(null, "Invalid cloud speech audio."); return;
         }
         final byte[] data;
         try { data = Base64.decode(audio, Base64.NO_WRAP); }
         catch (IllegalArgumentException error) { reply.complete(null, "Invalid cloud speech audio."); return; }
-        Turn t = begin(id, foreground, reply); if (t == null) { java.util.Arrays.fill(data, (byte) 0); return; }
+        Turn t = begin(id, foreground, serviceOwned, reply); if (t == null) { java.util.Arrays.fill(data, (byte) 0); return; }
         afterHandoff(t, () -> {
             t.manager = context.getSystemService(AudioManager.class);
             t.focus = change -> { if (change < AudioManager.AUDIOFOCUS_GAIN) main.post(() -> complete(t, null, "Audio focus lost.")); };

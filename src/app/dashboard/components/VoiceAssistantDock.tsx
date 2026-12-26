@@ -15,6 +15,8 @@ import { canDismissCompactSurface } from "@/lib/assistant/compactSurface";
 import { assistantInlineParts } from "@/lib/assistant/inlineFormatting";
 
 import { useRouter } from "next/navigation";
+import { Capacitor, registerPlugin } from "@capacitor/core";
+import { currentDeviceProof } from "@/lib/activeDeviceClient";
 import { createPortal } from "react-dom";
 import { createTask, queueReviewedWorkflow, notifyReviewedGraphQueued, getActiveOfflineUserId, getOfflineAccountEpoch, setHabitOccurrenceSkipped } from "./taskApi";
 import { parseNamedCompletion, explicitAIQuestion, isCompletionConfirmation } from "@/lib/assistant/namedCompletion";
@@ -64,8 +66,11 @@ import { runAssistantWorkflowWithDeviceActions, runRoutineWithDeviceActions } fr
 import { habitWeekdayLabel, weekdayOrder } from "@/lib/dates";
 import Mascot from "../../components/Mascot";
 
-type AssistantProviderPreferences = { aiChatProvider: "openrouter" | "sarvam"; voiceInputProvider: "native" | "saaras"; voiceOutputProvider: "native" | "bulbul"; autoPlayAssistantReplies: boolean };
-const DEFAULT_ASSISTANT_PROVIDER_PREFERENCES: AssistantProviderPreferences = { aiChatProvider: "openrouter", voiceInputProvider: "native", voiceOutputProvider: "native", autoPlayAssistantReplies: false };
+type AssistantProviderPreferences = { aiChatProvider: "openrouter" | "sarvam"; autoPlayAssistantReplies: boolean };
+const DEFAULT_ASSISTANT_PROVIDER_PREFERENCES: AssistantProviderPreferences = { aiChatProvider: "openrouter", autoPlayAssistantReplies: false };
+interface NativeCloudVoice { cloudStart(options: { id: string }): Promise<void>; cloudFinish(options: { id: string }): Promise<{ audio: string }>; cloudPlay(options: { id: string; audio: string }): Promise<void>; cloudStop(options: { id: string }): Promise<void>; }
+const nativeCloudVoice = registerPlugin<NativeCloudVoice>("KarmaSpeech");
+function audioBlobBase64(blob: Blob): Promise<string> { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => typeof reader.result === "string" ? resolve(reader.result.split(",", 2)[1]) : reject(new Error("Could not read recording.")); reader.onerror = () => reject(new Error("Could not read recording.")); reader.readAsDataURL(blob); }); }
 import { readClipboard, shareChatMarkdown, writeClipboard } from "@/lib/deviceShare";
 import { jsonObject } from "@/lib/assistant/providerReply";
 import { DEFAULT_FOLLOW_UP_TIMEOUT, FOLLOW_UP_TIMEOUTS, followUpExpiresAt, isFollowUpSessionActive, normalizeFollowUpTimeout } from "@/lib/voice/followUpSession";
@@ -781,10 +786,16 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   const [input, setInput] = useState("");
   const [providerPreferences, setProviderPreferences] = useState<AssistantProviderPreferences>(DEFAULT_ASSISTANT_PROVIDER_PREFERENCES);
   const [saarasRecording, setSaarasRecording] = useState(false);
+  const saarasNativeId = useRef<string | null>(null);
+  const saarasCaptureId = useRef<string | null>(null);
   const saarasRecorder = useRef<MediaRecorder | null>(null);
   const saarasStream = useRef<MediaStream | null>(null);
-  const saarasChunks = useRef<BlobPart[]>([]);
+  const saarasChunks = useRef<Blob[]>([]);
+  const saarasSession = useRef<number | null>(null);
+  const saarasController = useRef<AbortController | null>(null);
   const saarasTimer = useRef<number | null>(null);
+  const [sarvamFallback, setSarvamFallback] = useState<"mic" | "speech" | null>(null);
+  const sarvamAudio = useRef<{ audio?: HTMLAudioElement; url?: string; nativeId?: string; controller?: AbortController }>({});
   const cancelCloudLanguageRef = useRef<(() => void) | null>(null);
   const [timetableDocument, setTimetableDocument] = useState<ExtractedTimetableDocument | null>(null);
   const [extractingDocument, setExtractingDocument] = useState(false);
@@ -800,8 +811,6 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         if (!active || !response.ok) return;
         setProviderPreferences({
           aiChatProvider: data.aiChatProvider === "sarvam" ? "sarvam" : "openrouter",
-          voiceInputProvider: data.voiceInputProvider === "saaras" ? "saaras" : "native",
-          voiceOutputProvider: data.voiceOutputProvider === "bulbul" ? "bulbul" : "native",
           autoPlayAssistantReplies: data.autoPlayAssistantReplies === true,
         });
       } catch { /* Native controls remain available when provider settings cannot load. */ }
@@ -816,10 +825,6 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     return () => { active = false; window.removeEventListener("karma:assistant-providers", update); };
   }, [userId]);
 
-  useEffect(() => () => {
-    if (saarasTimer.current !== null) window.clearTimeout(saarasTimer.current);
-    saarasStream.current?.getTracks().forEach(track => track.stop());
-  }, []);
   const [backgroundChatIds, setBackgroundChatIds] = useState<string[]>([]);
   const [exporting, setExporting] = useState(false);
   const [sessionSyncEnabled, setSessionSyncEnabled] = useState(false);
@@ -1194,6 +1199,17 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   const messageList = useRef<HTMLDivElement>(null);
   const stopListenRef = useRef<(() => void) | null>(null);
   const voiceSession = useRef(new VoiceSessionController());
+  useEffect(() => () => {
+    if (saarasTimer.current !== null) window.clearTimeout(saarasTimer.current);
+    if (saarasNativeId.current) void nativeCloudVoice.cloudStop({ id: saarasNativeId.current }).catch(() => {});
+    saarasCaptureId.current = null;
+    if (saarasRecorder.current?.state === "recording") saarasRecorder.current.stop();
+    saarasStream.current?.getTracks().forEach(track => track.stop());
+    saarasController.current?.abort();
+    sarvamAudio.current.controller?.abort(); sarvamAudio.current.audio?.pause();
+    if (sarvamAudio.current.nativeId) void nativeCloudVoice.cloudStop({ id: sarvamAudio.current.nativeId }).catch(() => {});
+    if (sarvamAudio.current.url) URL.revokeObjectURL(sarvamAudio.current.url);
+  }, [userId, sessionId, wakeSessionNonce, providerPreferences.aiChatProvider, onlineAI]);
   const speechRun = useRef(0);
   const voiceView = useRef({ visible, followUp });
   useEffect(() => { voiceView.current = { visible, followUp }; }, [visible, followUp]);
@@ -1566,8 +1582,8 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       voiceSession.current.transition("speaking");
       const autoSpeech = android && spoken && notificationReady && alwaysRecite && !recite && getActiveOfflineUserId() === userId && getWakeSessionNonce() === wakeSessionNonce ? cleanSpokenText(automaticReply ?? reply, Infinity) : "";
       const spokenText = cleanSpokenText(onSpoken ? reply : autoSpeech || reply, recite ? Infinity : 600);
-      const output = providerPreferences.voiceOutputProvider === "bulbul"
-        ? (stopSpeaking(), playBulbulSpeech(spokenText).catch(() => speakText(spokenText, recite)))
+      const output = providerPreferences.aiChatProvider === "sarvam"
+        ? (stopSpeaking(), playSarvamSpeech(spokenText))
         : onSpoken ? speakText(cleanSpokenText(reply, Infinity), true) : autoSpeech ? speakText(autoSpeech, true) : android && !recite ? playAnswerReadyCue() : speakText(spokenText, recite);
       void output.then(() => {
         if (speechRun.current !== run) {
@@ -1611,6 +1627,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
           logDiagnostic({ kind: "recitation", outcome: "failed", code: message === "Speech stopped" ? "speech-cancelled" : message.startsWith("Unlock Karma") ? "permission" : "tts-unavailable", correlationId: recitationId });
           setChatNotice(notice);
         }
+        if (providerPreferences.aiChatProvider === "sarvam") { setChatNotice(message || "Sarvam voice output failed."); setSarvamFallback("speech"); }
         voiceSession.current.transition("error", turn);
         endFollowUpSession();
         notificationVoice.current = false;
@@ -1619,33 +1636,35 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     }
   }
 
-  async function playBulbulSpeech(text: string) {
-    const response = await fetch("/api/assistant/voice-output", { method: "POST", cache: "no-store",
-      headers: { "Content-Type": "application/json", "X-Karma-Account": userId }, body: JSON.stringify({ text: text.slice(0, 2500) }) });
-    if (!response.ok) throw new Error("Bulbul is unavailable.");
-    const url = URL.createObjectURL(await response.blob());
-    try {
-      const audio = new Audio(url);
-      await new Promise<void>((resolve, reject) => {
-        audio.onended = () => resolve();
-        audio.onerror = () => reject(new Error("Could not play Bulbul audio."));
-        void audio.play().catch(reject);
-      });
-    } finally { URL.revokeObjectURL(url); }
-  }
-
-  async function playLatestWithBulbul() {
-    const latest = [...messages].reverse().find(message => message.role === "assistant")?.text;
-    if (!latest) { setChatNotice("There is no assistant reply to play yet."); return; }
-    try {
-      setChatNotice("Playing with Bulbul…");
-      await playBulbulSpeech(cleanSpokenText(latest, 2500));
-      setChatNotice("");
-    } catch {
-      setChatNotice("Bulbul is unavailable; using native speech.");
-      stopSpeaking();
-      void speakText(cleanSpokenText(latest, 600));
+  async function playSarvamSpeech(text: string) {
+    const controller = new AbortController();
+    const epoch = getOfflineAccountEpoch();
+    const turnSession = sessionId;
+    const wakeNonce = getWakeSessionNonce();
+    sarvamAudio.current.controller?.abort();
+    sarvamAudio.current.audio?.pause();
+    if (sarvamAudio.current.nativeId) void nativeCloudVoice.cloudStop({ id: sarvamAudio.current.nativeId }).catch(() => {});
+    if (sarvamAudio.current.url) URL.revokeObjectURL(sarvamAudio.current.url);
+    sarvamAudio.current.controller = controller;
+    const proof = currentDeviceProof();
+    const response = await fetch("/api/assistant/sarvam-language", { method: "POST", cache: "no-store", signal: controller.signal,
+      headers: { "Content-Type": "application/json", "X-Karma-Account": userId, ...(proof?.userId === userId && { "X-Karma-Device-Key": proof.holderKey, "X-Karma-Lease": proof.leaseId }) },
+      body: JSON.stringify({ op: "tts", text: text.slice(0, 600), language: "auto", consent: true }) });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || typeof data?.audio !== "string") throw new Error(data?.error ?? "Bulbul could not speak this reply.");
+    if (controller.signal.aborted || getActiveOfflineUserId() !== userId || getOfflineAccountEpoch() !== epoch || sessionId !== turnSession || getWakeSessionNonce() !== wakeNonce) throw new Error("Speech cancelled.");
+    if (Capacitor.isNativePlatform()) {
+      const id = crypto.randomUUID(); sarvamAudio.current.nativeId = id;
+      await nativeCloudVoice.cloudPlay({ id, audio: data.audio });
+      if (sarvamAudio.current.nativeId === id) sarvamAudio.current.nativeId = undefined;
+      return;
     }
+    const bytes = Uint8Array.from(atob(data.audio), char => char.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
+    sarvamAudio.current.url = url;
+    const player = new Audio(url); sarvamAudio.current.audio = player;
+    try { await new Promise<void>((resolve, reject) => { player.onended = () => resolve(); player.onerror = () => reject(new Error("Bulbul audio playback failed.")); void player.play().catch(reject); }); }
+    finally { URL.revokeObjectURL(url); if (sarvamAudio.current.url === url) sarvamAudio.current.url = undefined; }
   }
 
   async function scheduleReminderFromChat(text: string, spoken: boolean) {
@@ -2925,90 +2944,104 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     dispatchWakeCommand(wakeCommand, wakeConfidence);
   }, [wakeCommand, visible, wakeConfidence, notificationReady]);
 
-  function toggleSaarasListening() {
-    const activeRecorder = saarasRecorder.current;
-    if (activeRecorder?.state === "recording") {
+  async function toggleSarvamListening() {
+    if (!onlineAI) { stopVoiceTurn(); setChatNotice("Enable Online AI before using Saaras. Your microphone clip will be sent to Sarvam."); return; }
+    if (busy.current) return;
+    if (saarasNativeId.current || saarasRecorder.current?.state === "recording") {
+      const id = saarasNativeId.current;
+      saarasNativeId.current = null;
+      saarasCaptureId.current = null;
+      const recorder = saarasRecorder.current;
+      saarasRecorder.current = null;
       if (saarasTimer.current !== null) window.clearTimeout(saarasTimer.current);
       saarasTimer.current = null;
-      activeRecorder.stop();
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setChatNotice("Saaras recording is unavailable here; using native recognition.");
-      toggleMic();
-      return;
-    }
-    if (busy.current) return;
-    void navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
-      const options = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? { mimeType: "audio/webm;codecs=opus" } : undefined;
-      const recorder = new MediaRecorder(stream, options);
-      saarasRecorder.current = recorder;
-      saarasStream.current = stream;
-      saarasChunks.current = [];
-      recorder.ondataavailable = event => { if (event.data.size) saarasChunks.current.push(event.data); };
-      recorder.onstop = () => {
-        if (saarasTimer.current !== null) window.clearTimeout(saarasTimer.current);
-        saarasTimer.current = null;
-        stream.getTracks().forEach(track => track.stop());
-        if (saarasStream.current === stream) saarasStream.current = null;
-        if (saarasRecorder.current === recorder) saarasRecorder.current = null;
-        setSaarasRecording(false);
-        setVoiceState("thinking");
-        const audioBlob = new Blob(saarasChunks.current, { type: recorder.mimeType || "audio/webm" });
-        saarasChunks.current = [];
-        if (!audioBlob.size || audioBlob.size > 9_000_000) {
-          setVoiceState("idle");
-          setChatNotice("Record a Saaras clip under 30 seconds, then try again.");
-          return;
-        }
-        const form = new FormData();
-        form.append("audio", audioBlob, recorder.mimeType.includes("mp4") ? "recording.mp4" : "recording.webm");
-        setChatNotice("Transcribing with Saaras…");
-        void fetch("/api/assistant/voice-input", { method: "POST", headers: { "X-Karma-Account": userId }, body: form, cache: "no-store" })
-          .then(async response => {
-            const data = await response.json().catch(() => null);
-            if (!response.ok || typeof data?.transcript !== "string") throw new Error(data?.error ?? "Saaras could not transcribe this clip.");
-            setChatNotice("");
-            setVoiceState("idle");
-            void sendMessage(data.transcript, true);
-          }).catch(error => {
-            setChatNotice(error instanceof Error ? `${error.message} Switching to native recognition.` : "Saaras is unavailable. Switching to native recognition.");
-            beginFollowUpSession();
-            beginListening();
-          });
-      };
-      recorder.start();
-      setSaarasRecording(true);
-      setVoiceState("listening");
-      setChatNotice("Recording for Saaras. Tap the microphone again to send.");
-      saarasTimer.current = window.setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, 25_000);
-    }).catch(() => {
-      setChatNotice("Microphone permission was unavailable; using native recognition.");
-      toggleMic();
-    });
-  }
-
-  async function startSaaras() {
-    if (providerPreferences.voiceInputProvider !== "saaras") {
+      setSaarasRecording(false);
+      setVoiceState("thinking");
+      const controller = new AbortController();
+      saarasController.current = controller;
+      const epoch = getOfflineAccountEpoch();
+      const turnSession = sessionId;
       try {
-        const response = await fetch("/api/assistant/providers", { method: "PATCH", headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
-          body: JSON.stringify({ voiceInputProvider: "saaras" }) });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data?.error ?? "Could not select Saaras.");
-        const next = { ...providerPreferences, voiceInputProvider: "saaras" as const };
-        setProviderPreferences(next);
-        window.dispatchEvent(new CustomEvent("karma:assistant-providers", { detail: next }));
+        let audio: string;
+        let mime = "audio/ogg";
+        if (id) audio = (await nativeCloudVoice.cloudFinish({ id })).audio;
+        else if (recorder) {
+          mime = recorder.mimeType.split(";", 1)[0] || "audio/webm";
+          const blob = await new Promise<Blob>((resolve, reject) => {
+            recorder.addEventListener("stop", () => resolve(new Blob(saarasChunks.current, { type: mime })), { once: true });
+            recorder.addEventListener("error", () => reject(new Error("Saaras recording failed.")), { once: true });
+            recorder.stop();
+          });
+          saarasChunks.current = []; saarasStream.current?.getTracks().forEach(track => track.stop()); saarasStream.current = null;
+          if (!blob.size || blob.size > 192_000) throw new Error("Recording is too large. Please try a shorter clip.");
+          audio = await audioBlobBase64(blob);
+        } else return;
+        if (getActiveOfflineUserId() !== userId || getOfflineAccountEpoch() !== epoch || sessionId !== turnSession) { setVoiceState("idle"); return; }
+        const proof = currentDeviceProof();
+        const response = await fetch("/api/assistant/sarvam-language", { method: "POST", cache: "no-store", signal: controller.signal,
+          headers: { "Content-Type": "application/json", "X-Karma-Account": userId, ...(proof?.userId === userId && { "X-Karma-Device-Key": proof.holderKey, "X-Karma-Lease": proof.leaseId }) },
+          body: JSON.stringify({ op: "stt", audio, mime, english: false, consent: true }) });
+        const data = await response.json().catch(() => null);
+        if (controller.signal.aborted || getActiveOfflineUserId() !== userId || getOfflineAccountEpoch() !== epoch || sessionId !== turnSession) return;
+        if (!response.ok || typeof data?.text !== "string") throw new Error(data?.error ?? "Saaras could not recognize this recording.");
+        const activeTurn = saarasSession.current; saarasSession.current = null;
+        if (activeTurn === null || !voiceSession.current.acceptTranscript(activeTurn, data.text)) throw new Error("The Saaras listening session expired. Please record again.");
+        setChatNotice(""); setVoiceState("idle");
+        void sendMessage(data.text, true);
       } catch (error) {
-        setChatNotice(error instanceof Error ? error.message : "Could not select Saaras.");
-        return;
+        if (controller.signal.aborted || getActiveOfflineUserId() !== userId || getOfflineAccountEpoch() !== epoch || sessionId !== turnSession) { setVoiceState("idle"); return; }
+        const failedTurn = saarasSession.current; saarasSession.current = null;
+        if (failedTurn !== null) voiceSession.current.transition("error", failedTurn);
+        const message = error instanceof Error ? error.message : "Saaras failed to recognize the recording.";
+        setChatNotice(`${message} You can explicitly use native recognition.`); setSarvamFallback("mic"); setVoiceState("idle");
+      } finally {
+        if (saarasController.current === controller) saarasController.current = null;
       }
+      return;
     }
-    toggleSaarasListening();
+    if (voiceSession.current.state === "speaking") { stopVoiceTurn(); beginFollowUpSession(); }
+    const id = crypto.randomUUID();
+    const activeTurn = voiceSession.current.startListening();
+    if (activeTurn === null) return;
+    saarasSession.current = activeTurn;
+    saarasCaptureId.current = id;
+    try {
+      if (Capacitor.isNativePlatform()) {
+        // Publish before the permission bridge resolves so cancellation fences
+        // a delayed permission grant before it can open the native microphone.
+        saarasNativeId.current = id;
+        await nativeCloudVoice.cloudStart({ id });
+        if (saarasCaptureId.current !== id || voiceSession.current.activeId !== activeTurn || getActiveOfflineUserId() !== userId) { await nativeCloudVoice.cloudStop({ id }); return; }
+        saarasNativeId.current = id;
+      } else {
+        const mime = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus"].find(value => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(value));
+        if (!mime || !navigator.mediaDevices?.getUserMedia) throw new Error("Saaras recording is unavailable in this browser.");
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+        if (saarasCaptureId.current !== id || voiceSession.current.activeId !== activeTurn || getActiveOfflineUserId() !== userId) { stream.getTracks().forEach(track => track.stop()); return; }
+        const recorder = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 24_000 });
+        saarasStream.current = stream; saarasRecorder.current = recorder; saarasChunks.current = [];
+        recorder.ondataavailable = event => { if (event.data.size) saarasChunks.current.push(event.data); };
+        recorder.start(250);
+      }
+      saarasCaptureId.current = id;
+      setSarvamFallback(null); setSaarasRecording(true); setVoiceState("listening");
+      setChatNotice("Listening with Saaras. Tap the microphone to send.");
+      saarasTimer.current = window.setTimeout(() => { if (saarasCaptureId.current === id) void toggleSarvamListening(); }, 12_000);
+    } catch (error) {
+      if (saarasNativeId.current === id) saarasNativeId.current = null;
+      if (saarasCaptureId.current !== id) return;
+      saarasCaptureId.current = null;
+      const activeTurn = saarasSession.current; saarasSession.current = null;
+      if (activeTurn !== null) voiceSession.current.transition("error", activeTurn);
+      const message = error instanceof Error ? error.message : "Could not start Saaras recording.";
+      setChatNotice(`${message} You can explicitly use native recognition.`); setSarvamFallback("mic"); setVoiceState("idle");
+    }
   }
 
-  function beginListening(prompt: "listen" | "followup" | "sorry" = "listen") {
+  function beginListening(prompt: "listen" | "followup" | "sorry" = "listen", nativeOnce = false) {
     cancelCloudLanguageRef.current?.();
     if (prompt !== "followup") completionPreview.current = null;
+    if (!nativeOnce && providerPreferences.aiChatProvider === "sarvam") { void toggleSarvamListening(); return; }
     if (!isSpeechRecognitionSupported()) {
       setMessages((prev) => [
         ...prev,
@@ -3100,6 +3133,9 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
 
   function stopVoiceTurn() {
     cancelCloudLanguageRef.current?.();
+    if (saarasTimer.current !== null) window.clearTimeout(saarasTimer.current);
+    saarasTimer.current = null;
+    setSaarasRecording(false);
     completionPreview.current = null;
     wakeAdmission.current = null;
     pendingWakeCorrelationId.current = null;
@@ -3111,7 +3147,15 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     endFollowUpSession();
     stopListenRef.current?.();
     stopListenRef.current = null;
+    if (saarasNativeId.current) void nativeCloudVoice.cloudStop({ id: saarasNativeId.current }).catch(() => {});
+    saarasNativeId.current = null; saarasCaptureId.current = null; saarasSession.current = null; saarasController.current?.abort();
+    if (saarasRecorder.current?.state === "recording") saarasRecorder.current.stop();
+    saarasRecorder.current = null; saarasChunks.current = [];
+    saarasStream.current?.getTracks().forEach(track => track.stop()); saarasStream.current = null;
     stopSpeaking();
+    sarvamAudio.current.controller?.abort(); sarvamAudio.current.audio?.pause();
+    if (sarvamAudio.current.nativeId) void nativeCloudVoice.cloudStop({ id: sarvamAudio.current.nativeId }).catch(() => {});
+    if (sarvamAudio.current.url) URL.revokeObjectURL(sarvamAudio.current.url);
     liveTranscriptRef.current = "";
     setLiveTranscript("");
     if (!voiceSession.current.interrupt()) voiceSession.current.cancel();
@@ -3394,11 +3438,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       </div>
       {latestBackgroundChat && !viewingBackground && <button type="button" className="chip mx-3 mb-1 px-2 py-1 text-xs self-start" disabled={voiceState === "thinking" || voiceState === "listening" || !!approving} onClick={() => switchSession(latestBackgroundChat.id)}>Background conversations</button>}
       <div className="flex flex-wrap items-center gap-2 px-3 py-1 text-[11px] text-ink2" aria-label="Assistant providers">
-        <span>Chat: {providerPreferences.aiChatProvider === "sarvam" ? "Sarvam" : "OpenRouter"} · Input: {providerPreferences.voiceInputProvider === "saaras" ? "Saaras" : "Native"} · Output: {providerPreferences.voiceOutputProvider === "bulbul" ? "Bulbul" : "Native"}</span>
-        <button type="button" className="chip r-md min-h-8 px-2" disabled={voiceState === "thinking" || !!approving}
-          onClick={() => void startSaaras()}>{saarasRecording ? "Send Saaras clip" : "Use Saaras"}</button>
-        <button type="button" className="chip r-md min-h-8 px-2" disabled={voiceState === "thinking" || !!approving}
-          onClick={() => void playLatestWithBulbul()}>Play with Bulbul</button>
+        <span>{providerPreferences.aiChatProvider === "sarvam" ? "Sarvam · Saaras + Bulbul" : "OpenRouter · Native voice"}</span>
       </div>
       {selectedTask && <p className="px-3 pt-2 text-sm text-ink2 truncate">Task: {selectedTask.title}</p>}
 
@@ -3442,6 +3482,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
             <button type="button" aria-label={`Copy ${m.role} message`} title="Copy message" className="float-right ml-2 p-1" onClick={() => void copyText(m.text)}><Copy size={15} /></button>
             <button type="button" aria-label={`Delete ${m.role} message`} className="float-right ml-1 p-1" disabled={!!approving}
               onClick={() => setMessages(previous => previous.filter(message => message !== m))}><Trash2 size={15} /></button>
+            {m.role === "assistant" && m.text.trim() && <button type="button" aria-label="Play assistant reply" title={`Play with ${providerPreferences.aiChatProvider === "sarvam" ? "Bulbul" : "native speech"}`} className="float-right ml-1 p-1" onClick={() => speakReply(m.text, true, false)}><Volume2 size={15} /></button>}
             <p>{m.role === "assistant" ? assistantInlineParts(m.text).map((part, index) =>
               part.kind === "bold" ? <strong key={index}>{part.text}</strong> :
               part.kind === "code" ? <code key={index} className="break-words">{part.text}</code> :
@@ -3773,6 +3814,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       {!compact && !viewingBackground && <SarvamLanguageTools key={`${userId}:${sessionId}`} userId={userId} active={visible && (embedded || open)} enabled={onlineAI} voiceIdle={voiceState === "idle"} draft={input} latestReply={cleanSpokenText([...messages].reverse().find(message => message.role === "assistant")?.text ?? "", Infinity)} onDraft={value => setInput(value.slice(0, ASSISTANT_MESSAGE_MAX_LENGTH))} cancelRef={cancelCloudLanguageRef} />}
       <div className="field-chat-draft-tools">
         <span role="status">{chatNotice}</span>
+        {sarvamFallback && <button type="button" className="chip r-md px-2 py-1 text-xs" onClick={() => { const fallback = sarvamFallback; setSarvamFallback(null); setChatNotice("Using native recognition for this turn."); if (fallback === "mic") { stopVoiceTurn(); beginFollowUpSession(); beginListening("listen", true); } else { const latest = [...messages].reverse().find(message => message.role === "assistant")?.text; if (latest) void speakText(cleanSpokenText(latest, 600)); } }}>Use native once</button>}
         {chatConflictIds.length > 0 && <button type="button" className="chip r-md px-2 py-1" disabled={voiceState === "thinking" || !!approving} onClick={preserveConflictingChats}>Keep separate local transcript{chatConflictIds.length > 1 ? "s" : ""}</button>}
         <button type="button" title="Copy draft" aria-label="Copy draft" disabled={!input} onClick={() => void copyText(input)}><Copy size={15} /></button>
         <button type="button" title="Paste into draft" aria-label="Paste into draft" onClick={() => void pasteDraft()}><ClipboardPaste size={16} /></button>
@@ -3803,12 +3845,12 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         </button>
         <button
           type="button"
-          onClick={() => providerPreferences.voiceInputProvider === "saaras" ? toggleSaarasListening() : toggleMic()}
+          onClick={() => providerPreferences.aiChatProvider === "sarvam" ? void toggleSarvamListening() : toggleMic()}
           disabled={voiceState === "thinking"}
           className="rounded-lg p-2"
           data-listening={voiceState === "listening"}
-          aria-label={providerPreferences.voiceInputProvider === "saaras" ? saarasRecording ? "Send Saaras clip" : "Use Saaras microphone" : voiceState === "listening" ? "Stop listening" : "Speak"}
-          title={providerPreferences.voiceInputProvider === "saaras" ? saarasRecording ? "Send Saaras clip" : "Use Saaras microphone" : voiceState === "listening" ? "Stop listening" : "Speak"}
+          aria-label={saarasRecording ? "Send recording" : voiceState === "listening" ? "Stop listening" : "Speak"}
+          title={saarasRecording ? "Send recording" : voiceState === "listening" ? "Stop listening" : "Speak"}
         >
           {voiceState === "listening" ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
         </button>

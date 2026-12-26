@@ -46,6 +46,25 @@ final class NovaSpeechEngine {
         if (closed || busy() || audioCue.active()) { reply.complete(null, "Another voice operation is active."); return; }
         cloudAudio.play(id, audio, foreground, reply);
     }
+    /** Only the active service lease and exact wake ticket may admit background cloud audio.
+     * The caller additionally supplies its account/provider-consent and turn-validity guard.
+     * NovaCloudAudio retains the unlocked-device, epoch and microphone-release checks. */
+    private boolean serviceCloudEligible(WakeHandoff.Payload wake, java.util.function.BooleanSupplier valid) {
+        return !closed && wake != null && valid.getAsBoolean()
+            && "service".equals(NovaSpeechRuntime.ownerKind()) && NovaSpeechRuntime.currentIs(this)
+            && SkarInteractionService.backgroundTurnActive()
+            && WakeHandoff.peek(wake.token, wake.ownerScope, System.currentTimeMillis()) != null;
+    }
+    void serviceCloudStart(String id, WakeHandoff.Payload wake, java.util.function.BooleanSupplier valid, NovaCloudAudio.Reply reply) {
+        assertMain();
+        if (!serviceCloudEligible(wake, valid) || busy() || audioCue.active()) { reply.complete(null, "Cloud voice turn is no longer active."); return; }
+        cloudAudio.start(id, () -> serviceCloudEligible(wake, valid), true, reply);
+    }
+    void serviceCloudPlay(String id, String audio, WakeHandoff.Payload wake, java.util.function.BooleanSupplier valid, NovaCloudAudio.Reply reply) {
+        assertMain();
+        if (!serviceCloudEligible(wake, valid) || busy() || audioCue.active()) { reply.complete(null, "Cloud voice turn is no longer active."); return; }
+        cloudAudio.play(id, audio, () -> serviceCloudEligible(wake, valid), true, reply);
+    }
     void cloudCancel(String id) { assertMain(); cloudAudio.cancel(id); }
     private static void assertMain() {
         if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("Speech engine requires main looper");

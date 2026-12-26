@@ -37,8 +37,15 @@ public class KarmaSpeech extends Plugin {
         String id = call.getString("id", "");
         getActivity().runOnUiThread(() -> {
             if (cloudCancelled.contains(id)) { call.reject("Cloud speech cancelled."); return; }
+            if (!cloudForeground()) { call.reject("Open and unlock Karma before recording."); return; }
+            if (getPermissionState("mic") != PermissionState.GRANTED) { requestPermissionForAlias("mic", call, "afterCloudPermission"); return; }
             withSpeech(call, engine -> engine.cloudStart(id, this::cloudForeground, (audio, error) -> cloudReply(call, audio, error)));
         });
+    }
+    @PermissionCallback
+    private void afterCloudPermission(PluginCall call) {
+        if (getPermissionState("mic") != PermissionState.GRANTED) { call.reject("Microphone permission denied. Grant Karma microphone access in Android settings."); return; }
+        cloudStart(call); // Rechecks cancellation, foreground and the exclusive lease.
     }
     @PluginMethod
     public void cloudFinish(PluginCall call) {

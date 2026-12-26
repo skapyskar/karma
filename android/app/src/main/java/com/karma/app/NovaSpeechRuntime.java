@@ -59,6 +59,10 @@ final class NovaSpeechRuntime {
         assertMain();
         return ownership == null ? "none" : ownership.ownerKind();
     }
+    static boolean currentIs(NovaSpeechEngine engine) {
+        assertMain();
+        return ownership != null && ownership.current() == engine;
+    }
     static boolean busy() {
         assertMain();
         NovaSpeechEngine engine = ownership == null ? null : ownership.current();

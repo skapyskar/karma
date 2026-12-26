@@ -13,6 +13,8 @@ final class NovaServiceReadDispatcher {
     private final Handler main = new Handler(Looper.getMainLooper());
     private NovaBackgroundReadTurn current;
     private WeakReference<Notification> resultNotice;
+    private String confirmedNativeScope;
+    private long confirmedNativeEpoch = -1;
     NovaServiceReadDispatcher(SkarInteractionService service) { this.service = service; }
     boolean active() { return current != null; }
     boolean accept(WakeHandoff.Payload wake) {
@@ -26,6 +28,13 @@ final class NovaServiceReadDispatcher {
         final class TurnPort implements NovaBackgroundReadTurn.Port {
             NovaBackgroundReadTurn turn;
             String automaticSpeech;
+            String voiceAccount;
+            String voiceFailure;
+            boolean sarvamVoice;
+            boolean profileLoaded;
+            boolean cloudConsent;
+            String cloudId;
+            NovaServiceVoiceRequest cloudRequest;
             String proposedCommand;
             boolean proposalSpoken;
             String proposedDay;
@@ -38,6 +47,69 @@ final class NovaServiceReadDispatcher {
             }
             @Override public void listen(NovaBackgroundReadTurn.Recognized reply) {
                 NovaDiagnosticJournal.record(completedTurns == 0 ? "background_read_listening" : "background_followup_listening");
+                loadProfile(error -> {
+                    if (error != null || !valid()) { voiceFailure = error; reply.complete(null); return; }
+                    if (sarvamVoice) {
+                        if (!cloudConsent) { voiceFailure = "Enable Online AI in Karma before using Saaras."; reply.complete(null); return; }
+                        listenSarvam(reply);
+                    } else listenNative(reply);
+                });
+            }
+            private void loadProfile(java.util.function.Consumer<String> done) {
+                if (profileLoaded) { done.accept(null); return; }
+                NovaWorkerHost.bindForTurn(service, wake.ownerScope, wake.correlationId, binding -> {
+                    if (!valid() || !"bound".equals(binding.status)) { done.accept("Voice account is unavailable."); return; }
+                    voiceAccount = binding.account;
+                    cloudRequest = new NovaServiceVoiceRequest(service, wake.ownerScope, epoch, this::valid);
+                    cloudRequest.request(voiceAccount, null, (profile, failure) -> {
+                        if (!valid()) { done.accept("Voice session changed."); return; }
+                        if (failure != null) {
+                            // Only a previously confirmed native profile in this exact session
+                            // can operate offline. Never turn a failed Sarvam lookup into native STT.
+                            if (wake.ownerScope.equals(confirmedNativeScope) && epoch == confirmedNativeEpoch) {
+                                sarvamVoice = false; cloudConsent = false; profileLoaded = true; done.accept(null);
+                            } else done.accept(failure);
+                            return;
+                        }
+                        String selectedProvider = profile.optString("aiChatProvider", "");
+                        if (!("openrouter".equals(selectedProvider) || "sarvam".equals(selectedProvider)) ||
+                            !(profile.opt("onlineEnabled") instanceof Boolean)) {
+                            confirmedNativeScope = null; confirmedNativeEpoch = -1;
+                            done.accept("Karma returned invalid provider settings. Open Karma and select your AI provider again.");
+                            return;
+                        }
+                        sarvamVoice = "sarvam".equals(selectedProvider);
+                        confirmedNativeScope = sarvamVoice ? null : wake.ownerScope;
+                        confirmedNativeEpoch = sarvamVoice ? -1 : epoch;
+                        cloudConsent = profile.optBoolean("onlineEnabled");
+                        profileLoaded = true;
+                        done.accept(null);
+                    });
+                });
+            }
+            private void listenSarvam(NovaBackgroundReadTurn.Recognized reply) {
+                cloudId = java.util.UUID.randomUUID().toString();
+                String id = cloudId;
+                engine.serviceCloudStart(id, wake, this::valid, (ignored, failure) -> {
+                    if (!valid() || failure != null) { voiceFailure = failure; reply.complete(null); return; }
+                    main.postDelayed(() -> {
+                        if (!valid() || !id.equals(cloudId)) return;
+                        engine.cloudFinish(id, (audio, error) -> {
+                            if (!valid() || error != null) { voiceFailure = error; reply.complete(null); return; }
+                            try {
+                                org.json.JSONObject body = new org.json.JSONObject().put("op", "stt").put("audio", audio)
+                                    .put("mime", "audio/ogg").put("english", false).put("consent", true);
+                                cloudRequest.request(voiceAccount, body, (result, requestError) -> {
+                                    if (!valid()) return;
+                                    voiceFailure = requestError;
+                                    reply.complete(requestError == null ? result.optString("text", null) : null);
+                                });
+                            } catch (Exception invalid) { reply.complete(null); }
+                        });
+                    }, 10_000L);
+                });
+            }
+            private void listenNative(NovaBackgroundReadTurn.Recognized reply) {
                 engine.controlPrompt(prompt, error -> {
                     if (!valid()) { reply.complete(null); return; }
                     engine.listen(new NovaSpeechEngine.RecognitionClient() {
@@ -56,6 +128,14 @@ final class NovaServiceReadDispatcher {
                 if (!KarmaWakeService.pauseForCommand(service, ready)) failed.run();
             }
             @Override public void read(String transcript, NovaBackgroundReadTurn.ReadReply reply) {
+                if (!profileLoaded) {
+                    loadProfile(error -> {
+                        if (!valid()) return;
+                        if (error != null) { reply.complete("online_unavailable", null); return; }
+                        read(transcript, reply);
+                    });
+                    return;
+                }
                 if (completedTurns > 0 && !KarmaAssistantNotification.followUpPreferenceEnabled(service, wake.ownerScope)) {
                     turn.cancel(); return;
                 }
@@ -64,7 +144,7 @@ final class NovaServiceReadDispatcher {
                 NovaWorkerHost.ResultReply resultReply = result -> {
                     if (!valid()) { reply.complete("binding_mismatch", null); return; }
                     if (!NovaConversationPolicy.shouldSaveRejection(result.status)) {
-                        automaticSpeech = result.spokenText;
+                        automaticSpeech = result.spokenText != null ? result.spokenText : result.text;
                         proposedCommand = result.completionProposal;
                         if (proposedCommand != null) proposedDay = java.time.LocalDate.now().toString();
                         reply.complete(result.status, result.text); return;
@@ -94,7 +174,7 @@ final class NovaServiceReadDispatcher {
                 } else NovaBackgroundCommandDispatcher.execute(service, wake.ownerScope, transcript, wake.correlationId, this::valid, resultReply);
             }
             @Override public String automaticRecitation() {
-                return proposedCommand != null || KarmaAssistantNotification.alwaysReciteEnabled(service, wake.ownerScope) ? automaticSpeech : null;
+                return sarvamVoice || proposedCommand != null || KarmaAssistantNotification.alwaysReciteEnabled(service, wake.ownerScope) ? automaticSpeech : null;
             }
             @Override public void cue(Runnable done) { engine.answerReadyCue(done); }
             @Override public void endPrompt(Runnable done) { engine.controlPrompt("stop", error -> done.run()); }
@@ -107,7 +187,7 @@ final class NovaServiceReadDispatcher {
             private void speakChunk(String remaining, java.util.function.Consumer<Boolean> done) {
                 if (!valid()) { done.accept(false); return; }
                 if (remaining.isEmpty()) { proposalSpoken = proposedCommand != null; done.accept(true); return; }
-                int limit = Math.min(3000, android.speech.tts.TextToSpeech.getMaxSpeechInputLength());
+                int limit = sarvamVoice ? 600 : Math.min(3000, android.speech.tts.TextToSpeech.getMaxSpeechInputLength());
                 if (limit < 32) { done.accept(false); return; }
                 int cut = Math.min(remaining.length(), limit);
                 if (cut < remaining.length()) {
@@ -117,6 +197,22 @@ final class NovaServiceReadDispatcher {
                 }
                 String chunk = remaining.substring(0, cut).trim();
                 String rest = remaining.substring(cut).trim();
+                if (sarvamVoice) {
+                    if (!cloudConsent) { voiceFailure = "Enable Online AI in Karma before using Bulbul."; done.accept(false); return; }
+                    try {
+                        org.json.JSONObject body = new org.json.JSONObject().put("op", "tts").put("text", chunk)
+                            .put("language", "auto").put("consent", true);
+                        cloudRequest.request(voiceAccount, body, (result, failure) -> {
+                            if (!valid() || failure != null) { voiceFailure = failure; done.accept(false); return; }
+                            cloudId = java.util.UUID.randomUUID().toString();
+                            engine.serviceCloudPlay(cloudId, result.optString("audio", ""), wake, this::valid, (ignored, error) -> {
+                                if (!valid() || error != null) { voiceFailure = error; done.accept(false); }
+                                else speakChunk(rest, done);
+                            });
+                        });
+                    } catch (Exception invalid) { done.accept(false); }
+                    return;
+                }
                 engine.speak(chunk, true, error -> main.post(() -> {
                     if (NovaBargeIn.ENDED.equals(error) && valid()) { spokenStop = true; engine.controlPrompt("stop", ignored -> done.accept(true)); }
                     else if (NovaBargeIn.INTERRUPTED.equals(error) && valid()) { spokenSorry = true; done.accept(true); }
@@ -128,6 +224,8 @@ final class NovaServiceReadDispatcher {
                 if (current != turn) return;
                 boolean allowed = valid();
                 current = null;
+                if (cloudRequest != null) cloudRequest.cancel();
+                if (cloudId != null) engine.cloudCancel(cloudId);
                 NovaWorkerHost.cancelTurn(wake.ownerScope, wake.correlationId);
                 NovaWorkerHost.clearConversation(wake.ownerScope, wake.correlationId);
                 KarmaRequestRuntime.cancelQueuedRequest(wake.correlationId);
@@ -139,7 +237,7 @@ final class NovaServiceReadDispatcher {
                     if (allowed && !quietRecognitionEnd && !"conversation_ended".equals(outcome) && !"cancelled".equals(outcome) && !"recited".equals(outcome) && eligible(wake) &&
                         KarmaRequestRuntime.isSessionEpochCurrent(epoch) &&
                         KarmaAssistantNotification.conversationPreferenceEnabled(service, wake.ownerScope)) {
-                        resultNotice = new WeakReference<>(KarmaAssistantNotification.showBackgroundReadResult(service, outcome, text));
+                        resultNotice = new WeakReference<>(KarmaAssistantNotification.showBackgroundReadResult(service, voiceFailure == null ? outcome : "voice_failed", voiceFailure == null ? text : voiceFailure));
                     }
                 } catch (RuntimeException error) {
                     NovaDiagnosticJournal.record("background_read_notification_failed");
@@ -149,7 +247,7 @@ final class NovaServiceReadDispatcher {
                 try {
                     // Retain the service lease only after a terminal success, with the old command's
                     // identity retired. No new wake detector or second recognizer is created.
-                    if (!spokenStop && allowed && eligible(wake) && KarmaRequestRuntime.isSessionEpochCurrent(epoch) &&
+                    if (voiceFailure == null && !spokenStop && allowed && eligible(wake) && KarmaRequestRuntime.isSessionEpochCurrent(epoch) &&
                         NovaConversationPolicy.mayContinue(outcome, KarmaAssistantNotification.followUpPreferenceEnabled(service, wake.ownerScope),
                             completedTurns + 1, android.os.SystemClock.elapsedRealtime() - sessionStarted) &&
                         WakeHandoff.acknowledge(wake.correlationId, wake.ownerScope, System.currentTimeMillis())) {

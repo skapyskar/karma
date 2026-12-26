@@ -8,8 +8,8 @@ import AssistantAvailabilitySettings from "./AssistantAvailabilitySettings";
 import AssistantRuleSettings from "./AssistantRuleSettings";
 
 type Status = { connected: boolean; model: string | null; enabled: boolean; sharedSarvamModel?: string };
-type ProviderPreferences = { aiChatProvider: "openrouter" | "sarvam"; voiceInputProvider: "native" | "saaras"; voiceOutputProvider: "native" | "bulbul"; autoPlayAssistantReplies: boolean };
-const DEFAULT_PROVIDER_PREFERENCES: ProviderPreferences = { aiChatProvider: "openrouter", voiceInputProvider: "native", voiceOutputProvider: "native", autoPlayAssistantReplies: false };
+type ProviderPreferences = { aiChatProvider: "openrouter" | "sarvam"; autoPlayAssistantReplies: boolean };
+const DEFAULT_PROVIDER_PREFERENCES: ProviderPreferences = { aiChatProvider: "openrouter", autoPlayAssistantReplies: false };
 type Memory = { id: string; content: string; scope: string; sourceType?: string };
 type ProbeCheck = { supported: boolean | null; code?: string };
 type ProbeResult = { model: string; checks: { plainChat: ProbeCheck; strictToolCall: ProbeCheck; toolResultRoundTrip: ProbeCheck; streaming: ProbeCheck } };
@@ -74,8 +74,6 @@ export default function OpenRouterSettings({ userId, onChange, active = true }: 
     if (!response.ok) throw new Error(data.error ?? "Could not load provider preferences.");
     const saved: ProviderPreferences = {
       aiChatProvider: data.aiChatProvider === "sarvam" ? "sarvam" : "openrouter",
-      voiceInputProvider: data.voiceInputProvider === "saaras" ? "saaras" : "native",
-      voiceOutputProvider: data.voiceOutputProvider === "bulbul" ? "bulbul" : "native",
       autoPlayAssistantReplies: data.autoPlayAssistantReplies === true,
     };
     setProviders(saved);
@@ -94,8 +92,6 @@ export default function OpenRouterSettings({ userId, onChange, active = true }: 
       if (!response.ok) throw new Error(data.error ?? "Could not save provider preference.");
       const saved: ProviderPreferences = {
         aiChatProvider: data.aiChatProvider === "sarvam" ? "sarvam" : "openrouter",
-        voiceInputProvider: data.voiceInputProvider === "saaras" ? "saaras" : "native",
-        voiceOutputProvider: data.voiceOutputProvider === "bulbul" ? "bulbul" : "native",
         autoPlayAssistantReplies: data.autoPlayAssistantReplies === true,
       };
       setProviders(saved);
@@ -245,18 +241,8 @@ export default function OpenRouterSettings({ userId, onChange, active = true }: 
           <option value="openrouter">OpenRouter</option><option value="sarvam">Sarvam</option>
         </select>
       </label>
-      <label className="flex items-center justify-between gap-3 text-xs">Voice input provider
-        <select className="chip r-md min-h-10 px-2" aria-label="Voice input provider" value={providers.voiceInputProvider} onChange={event => void updateProviderPreference({ voiceInputProvider: event.target.value as ProviderPreferences["voiceInputProvider"] })}>
-          <option value="native">Native</option><option value="saaras">Saaras</option>
-        </select>
-      </label>
-      <label className="flex items-center justify-between gap-3 text-xs">Voice output provider
-        <select className="chip r-md min-h-10 px-2" aria-label="Voice output provider" value={providers.voiceOutputProvider} onChange={event => void updateProviderPreference({ voiceOutputProvider: event.target.value as ProviderPreferences["voiceOutputProvider"] })}>
-          <option value="native">Native</option><option value="bulbul">Bulbul</option>
-        </select>
-      </label>
       <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={providers.autoPlayAssistantReplies} onChange={event => void updateProviderPreference({ autoPlayAssistantReplies: event.target.checked })} /> Play assistant replies automatically</label>
-      <p className="text-[11px] text-ink2">Saaras transcribes microphone clips; the transcript goes to the selected AI chat provider. Bulbul speaks assistant replies when selected. Cloud voice needs Online AI and a server Sarvam key.</p>
+      <p className="text-[11px] text-ink2">In assistant chat, Sarvam selects Saaras v4 → Sarvam 105B → Bulbul v4 Flash. When Online AI is enabled, microphone clips are sent after you tap the mic or invoke an enabled hands-free conversation, and replies are sent for Bulbul playback. Wake-word detection stays on-device. OpenRouter uses native speech.</p>
       {providers.aiChatProvider === "sarvam" && status && !status.sharedSarvamModel && <p role="status" className="text-xs text-rosy">Sarvam chat is selected, but the server has no Sarvam key configured yet.</p>}
       {providerFeedback && <p role="status" className="text-xs text-rosy">{providerFeedback}</p>}
     </section>

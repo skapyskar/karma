@@ -21,7 +21,10 @@ export async function requestBackgroundText(config: BackgroundTextConfig, messag
   const completionPlan = planMode === true, actionPlan = planMode === ACTION_PLAN_PROTOCOL;
   if (signal?.aborted) return failure("cancelled", "The request was cancelled.");
   if (!message.trim() || message.length > 4000 || !validBackgroundTextHistory(history) || (completionPlan && (history.length !== 0 || !isBackgroundCompletionRequest(message))) || (actionPlan && (history.length !== 0 || !isBackgroundActionRequest(message)))) return failure("invalid-background-text", "Keep your question to 4,000 characters or fewer.");
-  const system = actionPlan ? ACTION_PLAN_SYSTEM : completionPlan ? COMPLETION_SYSTEM : SYSTEM;
+  const baseSystem = actionPlan ? ACTION_PLAN_SYSTEM : completionPlan ? COMPLETION_SYSTEM : SYSTEM;
+  const system = config.provider === "sarvam" && !actionPlan && !completionPlan
+    ? `${baseSystem} Reply in the language the user uses, including Hindi, Hinglish and other Indian languages. Preserve natural code switching. Do not translate to English unless requested.`
+    : baseSystem;
   const gemini = config.provider === "gemini";
   const sarvam = config.provider === "sarvam";
   const body = gemini ? {

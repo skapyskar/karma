@@ -342,6 +342,7 @@ public final class KarmaAssistantNotification extends Plugin {
     }
     static String backgroundResultMessage(String status, String text) {
         return switch (status) {
+            case "voice_failed" -> (text == null ? "Cloud voice failed." : text) + " Open Karma to retry or explicitly use native speech.";
             case "completed", "online_status", "clarification" -> text == null ? "No saved reply." : text;
             case "recite_empty" -> "No readable saved assistant reply. Open Karma to select a conversation.";
             case "recite_failed" -> "Could not finish reciting the reply. Try Recite again.";

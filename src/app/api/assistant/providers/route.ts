@@ -4,8 +4,8 @@ import { prisma } from "@/lib/db";
 import { activeDeviceLostResponse, withActiveDeviceWrite } from "@/lib/activeDeviceRequest";
 import { checkRateLimit } from "@/lib/rate-limit";
 
-const defaults = { aiChatProvider: "openrouter", voiceInputProvider: "native", voiceOutputProvider: "native", autoPlayAssistantReplies: false } as const;
-const providerFields = { aiChatProvider: true, voiceInputProvider: true, voiceOutputProvider: true, autoPlayAssistantReplies: true } as const;
+const defaults = { aiChatProvider: "openrouter", autoPlayAssistantReplies: false, onlineEnabled: false } as const;
+const providerFields = { aiChatProvider: true, autoPlayAssistantReplies: true, onlineEnabled: true } as const;
 const json = (data: object, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
 
 async function authorize(req: Request) {
@@ -29,18 +29,10 @@ export async function PATCH(req: Request) {
   if (typeof userId !== "string") return userId;
   if (!checkRateLimit(`assistant-providers:${userId}`, 30, 60_000).allowed) return json({ error: "Too many provider changes. Try again shortly." }, 429);
   const body = await req.json().catch(() => null);
-  const data: { aiChatProvider?: string; voiceInputProvider?: string; voiceOutputProvider?: string; autoPlayAssistantReplies?: boolean } = {};
+  const data: { aiChatProvider?: string; autoPlayAssistantReplies?: boolean } = {};
   if (body?.aiChatProvider !== undefined) {
     if (!["openrouter", "sarvam"].includes(body.aiChatProvider)) return json({ error: "Choose OpenRouter or Sarvam for AI chat." }, 400);
     data.aiChatProvider = body.aiChatProvider;
-  }
-  if (body?.voiceInputProvider !== undefined) {
-    if (!["native", "saaras"].includes(body.voiceInputProvider)) return json({ error: "Choose native or Saaras for voice input." }, 400);
-    data.voiceInputProvider = body.voiceInputProvider;
-  }
-  if (body?.voiceOutputProvider !== undefined) {
-    if (!["native", "bulbul"].includes(body.voiceOutputProvider)) return json({ error: "Choose native or Bulbul for voice output." }, 400);
-    data.voiceOutputProvider = body.voiceOutputProvider;
   }
   if (body?.autoPlayAssistantReplies !== undefined) {
     if (typeof body.autoPlayAssistantReplies !== "boolean") return json({ error: "Choose whether assistant replies should play automatically." }, 400);
