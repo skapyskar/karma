@@ -19,7 +19,7 @@ CREATE TABLE "SyncChange" (
 );
 CREATE INDEX "SyncChange_userId_entityType_revision_idx" ON "SyncChange"("userId", "entityType", revision);
 
--- Private Broadcast authorization uses a short-lived server JWT. GitGud user
+-- Private Broadcast authorization uses a short-lived server JWT. Karma user
 -- IDs are cuid strings, so the signed app_user_id claim is the RLS identity.
 DO $$
 BEGIN
@@ -73,7 +73,7 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       -- Realtime is only a hint. A Realtime outage must not roll back the
       -- authoritative mutation or its durable journal entry.
-      RAISE WARNING 'GitGud Realtime invalidation failed (SQLSTATE %)', SQLSTATE;
+      RAISE WARNING 'Karma Realtime invalidation failed (SQLSTATE %)', SQLSTATE;
     END;
   END IF;
 END;
