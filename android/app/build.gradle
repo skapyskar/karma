@@ -1,0 +1,140 @@
+apply plugin: 'com.android.application'
+
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
+// Explicit local model directory; public release requires separate license review.
+def novaSherpaDir = project.findProperty('novaSherpaDir')
+def novaSherpaEnabled = novaSherpaDir != null
+// Local release-candidate packaging only; does not sign or publish anything.
+def novaSherpaRelease = project.findProperty('novaSherpaRelease') == 'true'
+// Explicit local preview only; normal probe and release defaults stay unchanged.
+def karmaRc5Preview = project.findProperty('karmaRc5Preview') == 'true'
+def karmaRc5RecitePreview = project.findProperty('karmaRc5RecitePreview') == 'true'
+def karmaRc5IntegratedPreview = project.findProperty('karmaRc5IntegratedPreview') == 'true'
+def karmaRc5Preview3 = project.findProperty('karmaRc5Preview3') == 'true'
+// Explicit integrated source checkpoint; never changes the legacy preview defaults.
+def karmaRc5Preview6 = project.findProperty('karmaRc5Preview6') == 'true'
+if ([karmaRc5Preview, karmaRc5RecitePreview, karmaRc5IntegratedPreview, karmaRc5Preview3, karmaRc5Preview6].count { it } > 1) throw new GradleException('Choose one RC5 preview version')
+if ((karmaRc5Preview || karmaRc5RecitePreview || karmaRc5IntegratedPreview || karmaRc5Preview3 || karmaRc5Preview6) && !novaSherpaRelease) throw new GradleException('RC5 preview requires the Sherpa release configuration')
+if (novaSherpaRelease && !novaSherpaEnabled) throw new GradleException('Sherpa release candidate requires novaSherpaDir')
+if (novaSherpaEnabled) {
+    novaSherpaDir = file(novaSherpaDir)
+    if (!new File(novaSherpaDir, 'sherpa-onnx-2.0.2.aar').isFile() ||
+        !new File(novaSherpaDir, 'karma-assets-v3/nova-kws/keywords-kivo-balanced.txt').isFile()) {
+        throw new GradleException('Sherpa profiles not prepared; run scripts/prepare-wake-assets.py.')
+    }
+    if (!new File(novaSherpaDir, 'karma-assets-v3/nova-kws/keywords-interrupt-sorry.txt').isFile()) {
+        throw new GradleException('Missing Sorry interruption profile; run the Preview 3 interruption integration script.')
+    }
+    ['kivo', 'zuno', 'nova', 'taviko', 'mavelo', 'taviro', 'paviko', 'zavelo', 'kavuno', 'raviko', 'temaro', 'naviko', 'maviko', 'tavuno', 'kevano'].each { phrase ->
+        ['balanced', 'high', 'conservative'].each { sensitivity ->
+            if (!new File(novaSherpaDir, "karma-assets-v3/nova-kws/keywords-${phrase}-${sensitivity}.txt").isFile()) {
+                throw new GradleException('Missing wake profile assets')
+            }
+        }
+    }
+}
+
+android {
+    namespace = "com.karma.app"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.karma.app"
+        minSdkVersion rootProject.ext.minSdkVersion
+        versionCode (karmaRc5Preview6 ? 33 : (karmaRc5Preview3 ? 32 : (karmaRc5IntegratedPreview ? 25 : (karmaRc5RecitePreview ? 24 : (karmaRc5Preview ? 23 : 34)))))
+        versionName "0.2.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        def targetAbi = System.getenv('KARMA_ANDROID_ABI')
+        if (targetAbi) {
+            if (!(targetAbi in ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'])) {
+                throw new GradleException("Unknown KARMA_ANDROID_ABI: " + targetAbi)
+            }
+            ndk { abiFilters targetAbi }
+        }
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    buildTypes {
+        debug {
+            if (project.hasProperty('karmaRuntimeProbeAssets')) {
+                if (project.hasProperty('karmaStorageProbe') || project.hasProperty('karmaPhysicalAcceptance')) throw new GradleException('Choose only one isolated debug package')
+                applicationIdSuffix (project.hasProperty('karmaChatProbe') ? '.rc5chatprobe' : project.hasProperty('karmaDispatchProbe') ? '.rc5dispatchprobe' : project.hasProperty('karmaCommandProbe') ? '.rc5commandprobe' : '.rc5runtimeprobe')
+                versionNameSuffix (project.hasProperty('karmaChatProbe') ? '-chat-probe' : project.hasProperty('karmaDispatchProbe') ? '-dispatch-probe' : project.hasProperty('karmaCommandProbe') ? '-command-probe' : '-runtime-probe')
+            } else if (project.hasProperty('karmaStorageProbe')) {
+                if (project.hasProperty('karmaPhysicalAcceptance')) throw new GradleException('Choose only one isolated debug package')
+                applicationIdSuffix '.rc5storageprobe'
+                versionNameSuffix '-storage-probe'
+            } else if (project.hasProperty('karmaPhysicalAcceptance')) {
+                applicationIdSuffix ".physicaltest"
+                versionNameSuffix "-physical-test"
+            }
+        }
+        remoteTest {
+            initWith debug
+            applicationIdSuffix ".physicalremote"
+            versionNameSuffix "-physical-remote-voice-fix-2"
+            debuggable true
+            matchingFallbacks = ['debug']
+        }
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (novaSherpaRelease) proguardFiles 'proguard-sherpa.pro'
+        }
+    }
+    sourceSets {
+        debug.java.srcDir 'src/voskOnly/java'
+        if (project.hasProperty('karmaRuntimeProbeAssets')) debug.assets.srcDir file(project.property('karmaRuntimeProbeAssets'))
+        release.java.srcDir(novaSherpaRelease ? 'src/sherpa/java' : 'src/voskOnly/java')
+        if (novaSherpaRelease) release.assets.srcDir new File(novaSherpaDir, 'karma-assets-v3')
+        remoteTest.java.srcDir(novaSherpaEnabled ? 'src/sherpa/java' : 'src/voskOnly/java')
+        if (novaSherpaEnabled) remoteTest.assets.srcDir new File(novaSherpaDir, 'karma-assets-v3')
+    }
+}
+
+dependencies {
+    if (novaSherpaEnabled) {
+        remoteTestImplementation files(new File(novaSherpaDir, 'sherpa-onnx-2.0.2.aar'))
+        remoteTestImplementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.21'
+    }
+    if (novaSherpaRelease) {
+        releaseImplementation files(new File(novaSherpaDir, 'sherpa-onnx-2.0.2.aar'))
+        releaseImplementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.21'
+    }
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    implementation 'com.squareup.okhttp3:okhttp:4.12.1'
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-session:1.11.1'
+    implementation 'net.java.dev.jna:jna:5.18.1@aar'
+    implementation 'com.alphacephei:vosk-android:0.3.75@aar'
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    implementation 'androidx.credentials:credentials:1.6.0'
+    implementation 'androidx.credentials:credentials-play-services-auth:1.6.0'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.2.1'
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
