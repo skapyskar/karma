@@ -11,7 +11,7 @@
     "text": "#F1FFFC",
     "muted": "#B5D9D7",
     "border": "#438D8C",
-    "scene": "/wallpaper1.svg"
+    "scene": "/theme-scenes/turquoise-01.003c95ab23bc.svg"
   },
   {
     "id": "orchid-01",
@@ -25,7 +25,8 @@
     "text": "#F7EAF6",
     "muted": "#BFA7BD",
     "border": "#684058",
-    "scene": "/wallpaper2.svg"
+    "scene": "/theme-scenes/orchid-01.e07e49428771.webp",
+    "sceneFallback": "/theme-scenes/orchid-01-fallback.de0afb1feed1.svg"
   },
   {
     "id": "crimson-red-01",
@@ -39,7 +40,8 @@
     "text": "#F5E9EA",
     "muted": "#B8888F",
     "border": "#692A32",
-    "scene": "/wallpaper3.svg"
+    "scene": "/theme-scenes/crimson-red-01.29fa9dc6c1fb.webp",
+    "sceneFallback": "/theme-scenes/crimson-red-01-fallback.f192c30fc891.svg"
   },
   {
     "id": "jet-black-01",
@@ -53,7 +55,8 @@
     "text": "#F7F7FA",
     "muted": "#9CA3AF",
     "border": "#4B4056",
-    "scene": "/wallpaper4.svg"
+    "scene": "/theme-scenes/jet-black-01.8c63d50e16dc.webp",
+    "sceneFallback": "/theme-scenes/jet-black-01-fallback.393e4b1058f2.svg"
   },
   {
     "id": "midnight-blue-01",
@@ -67,7 +70,8 @@
     "text": "#E6F0FF",
     "muted": "#98B4D9",
     "border": "#284C77",
-    "scene": "/wallpaper1.svg"
+    "scene": "/theme-scenes/midnight-blue-01.09a1c81b6786.webp",
+    "sceneFallback": "/theme-scenes/midnight-blue-01-fallback.e071d0523584.svg"
   },
   {
     "id": "wine-ash-01",
@@ -81,7 +85,8 @@
     "text": "#F6EAF2",
     "muted": "#B89DAE",
     "border": "#624151",
-    "scene": "/wallpaper2.svg"
+    "scene": "/theme-scenes/wine-ash-01.949d294d56dd.webp",
+    "sceneFallback": "/theme-scenes/wine-ash-01-fallback.8aab050e54bd.svg"
   },
   {
     "id": "sunlit-yellow-01",
@@ -95,7 +100,8 @@
     "text": "#FFF7E0",
     "muted": "#C9B88A",
     "border": "#66531F",
-    "scene": "/wallpaper3.svg"
+    "scene": "/theme-scenes/sunlit-yellow-01.d51dc7dc7fff.webp",
+    "sceneFallback": "/theme-scenes/sunlit-yellow-01-fallback.7ecd54488a67.svg"
   },
   {
     "id": "orchid-02",
@@ -109,7 +115,8 @@
     "text": "#FDEAF7",
     "muted": "#B98CAB",
     "border": "#6B385B",
-    "scene": "/wallpaper4.svg"
+    "scene": "/theme-scenes/orchid-02.cccb020fbe13.webp",
+    "sceneFallback": "/theme-scenes/orchid-02-fallback.25d43e3b8ac9.svg"
   },
   {
     "id": "orchid-03",
@@ -123,7 +130,8 @@
     "text": "#FDEAF9",
     "muted": "#B690B0",
     "border": "#663659",
-    "scene": "/wallpaper1.svg"
+    "scene": "/theme-scenes/orchid-03.efe070f0a4e4.webp",
+    "sceneFallback": "/theme-scenes/orchid-03-fallback.e907f0eb34ad.svg"
   },
   {
     "id": "obsidian-black-01",
@@ -137,7 +145,8 @@
     "text": "#F5F5F5",
     "muted": "#8B949E",
     "border": "#2F2F2F",
-    "scene": "/wallpaper2.svg"
+    "scene": "/theme-scenes/obsidian-black-01.ace6c0d3730a.webp",
+    "sceneFallback": "/theme-scenes/obsidian-black-01-fallback.7a60531702fa.svg"
   },
   {
     "id": "emerald-forest-01",
@@ -151,7 +160,8 @@
     "text": "#F1FFF5",
     "muted": "#9DB7AA",
     "border": "#315E49",
-    "scene": "/wallpaper3.svg"
+    "scene": "/theme-scenes/emerald-forest-01.e30bea00a83c.webp",
+    "sceneFallback": "/theme-scenes/emerald-forest-01-fallback.9975a2a33b11.svg"
   },
   {
     "id": "vibrant-sunset-01-light",
@@ -165,7 +175,7 @@
     "text": "#4D3A4D",
     "muted": "#735C70",
     "border": "#D6B9CE",
-    "scene": "/wallpaper4.svg"
+    "scene": "/theme-scenes/vibrant-sunset-01-light.87db736e91f9.svg"
   },
   {
     "id": "vibrant-sunset-02-dark",
@@ -179,7 +189,8 @@
     "text": "#EADADA",
     "muted": "#C9B8C8",
     "border": "#684261",
-    "scene": "/wallpaper1.svg"
+    "scene": "/theme-scenes/vibrant-sunset-02-dark.31be675ba6e7.webp",
+    "sceneFallback": "/theme-scenes/vibrant-sunset-02-dark-fallback.37b92c91922a.svg"
   },
   {
     "id": "vibrant-sunset-03-dark",
@@ -193,7 +204,8 @@
     "text": "#FFF4F8",
     "muted": "#C9A8C5",
     "border": "#74456A",
-    "scene": "/wallpaper2.svg"
+    "scene": "/theme-scenes/vibrant-sunset-03-dark.dd356f2b2097.webp",
+    "sceneFallback": "/theme-scenes/vibrant-sunset-03-dark-fallback.3e721ea4ad69.svg"
   },
   {
     "id": "vibrant-sunset-04-dark",
@@ -207,7 +219,8 @@
     "text": "#F9E9F1",
     "muted": "#C9A4C3",
     "border": "#7A4A7A",
-    "scene": "/wallpaper3.svg"
+    "scene": "/theme-scenes/vibrant-sunset-04-dark.8546166d3b60.webp",
+    "sceneFallback": "/theme-scenes/vibrant-sunset-04-dark-fallback.59ef7bba0f7e.svg"
   },
   {
     "id": "midnight-neon-01",
@@ -221,7 +234,8 @@
     "text": "#EDE9FE",
     "muted": "#A8B5D3",
     "border": "#39476B",
-    "scene": "/wallpaper4.svg"
+    "scene": "/theme-scenes/midnight-neon-01.895d617bf7d1.webp",
+    "sceneFallback": "/theme-scenes/midnight-neon-01-fallback.edeb1342f3e8.svg"
   },
   {
     "id": "earthy-minimal-01",
@@ -235,7 +249,8 @@
     "text": "#2E3A2F",
     "muted": "#59644F",
     "border": "#D9C9B2",
-    "scene": "/wallpaper1.svg"
+    "scene": "/theme-scenes/earthy-minimal-01.d7a69be4614f.webp",
+    "sceneFallback": "/theme-scenes/earthy-minimal-01-fallback.bf3e4d5976e4.svg"
   },
   {
     "id": "pastel-aurora-01",
@@ -249,7 +264,8 @@
     "text": "#22244E",
     "muted": "#626484",
     "border": "#D5C9E9",
-    "scene": "/wallpaper2.svg"
+    "scene": "/theme-scenes/pastel-aurora-01.af57a381c703.webp",
+    "sceneFallback": "/theme-scenes/pastel-aurora-01-fallback.1879bfe3392e.svg"
   },
   {
     "id": "aurora-dream-01",
@@ -263,7 +279,8 @@
     "text": "#0F172A",
     "muted": "#52647D",
     "border": "#B9D2E8",
-    "scene": "/wallpaper3.svg"
+    "scene": "/theme-scenes/aurora-dream-01.014338fb7bfe.webp",
+    "sceneFallback": "/theme-scenes/aurora-dream-01-fallback.3495b802c937.svg"
   },
   {
     "id": "electric-magenta-01",
@@ -277,7 +294,8 @@
     "text": "#FFFFFF",
     "muted": "#BDB1C0",
     "border": "#6B3D69",
-    "scene": "/wallpaper4.svg"
+    "scene": "/theme-scenes/electric-magenta-01.1347d2f34ca7.webp",
+    "sceneFallback": "/theme-scenes/electric-magenta-01-fallback.d40a3dee5a33.svg"
   },
   {
     "id": "abyss-01",
@@ -291,6 +309,7 @@
     "text": "#E6F7FF",
     "muted": "#9BB9D6",
     "border": "#254B73",
-    "scene": "/wallpaper1.svg"
+    "scene": "/theme-scenes/abyss-01.9c7782e28d93.webp",
+    "sceneFallback": "/theme-scenes/abyss-01-fallback.898dacb73c07.svg"
   }
 ]

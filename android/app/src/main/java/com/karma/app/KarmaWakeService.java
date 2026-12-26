@@ -180,7 +180,7 @@ public final class KarmaWakeService extends Service implements RecognitionListen
     }
 
     static synchronized void resumeIfEnabled(Context context) {
-        if (NovaBargeIn.deferWakeIfBlocked() || SkarInteractionService.backgroundTurnActive() || activeSherpa != null) return;
+        if (NovaCloudAudio.isActive() || NovaBargeIn.deferWakeIfBlocked() || SkarInteractionService.backgroundTurnActive() || activeSherpa != null) return;
         if (running == null && !MIC_HANDOFF.isMicrophoneFree()) return;
         // Do not start a new detector while the previous wake service is tearing down.
         if ("handoff".equals(status) && !MIC_HANDOFF.isReleaseConfirmed()) return;

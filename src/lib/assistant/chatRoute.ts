@@ -75,8 +75,10 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
   if (sensitiveAction) return NextResponse.json({ error: sensitiveAction, issue: "sensitive-action-blocked" }, { status: 400 });
   let memoryEnabled = false;
   let savedAvailabilityProfile: ReturnType<typeof validateWeeklyAvailabilityProfile> = null;
+  let selectedChatProvider: "openrouter" | "sarvam" = "openrouter";
   try {
-    const preferences = await prisma.assistantSettings.findUnique({ where: { userId: auth.user.id }, select: { onlineEnabled: true, memoryEnabled: true, availabilityProfile: true } });
+    const preferences = await prisma.assistantSettings.findUnique({ where: { userId: auth.user.id }, select: { onlineEnabled: true, memoryEnabled: true, availabilityProfile: true, aiChatProvider: true } });
+    selectedChatProvider = preferences?.aiChatProvider === "sarvam" ? "sarvam" : "openrouter";
     memoryEnabled = !textOnly && preferences?.memoryEnabled === true;
     if (!preferences?.onlineEnabled) {
       return NextResponse.json({ error: "Online AI is off. Turn it on in Assistant settings before sending this request.", issue: "online-disabled" }, { status: 403 });
@@ -172,10 +174,11 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
     }
     mark("providerStartedMs");
     const serverTimeout = AbortSignal.timeout(Math.max(1, serverDeadline - Date.now()));
-    const response = textOnly ? await runBackgroundTextTurn(parsed.value.message, personal, AbortSignal.any([req.signal, serverTimeout]), parsed.value.history, actionPlan ? ACTION_PLAN_PROTOCOL : completionPlan) : await runAssistantTurn(
+    const response = textOnly ? await runBackgroundTextTurn(parsed.value.message, personal, AbortSignal.any([req.signal, serverTimeout]), parsed.value.history, actionPlan ? ACTION_PLAN_PROTOCOL : completionPlan, selectedChatProvider) : await runAssistantTurn(
       auth.user.id, parsed.value.message, scene, parsed.value.history as ConversationTurn[], personal, AbortSignal.any([req.signal, serverTimeout]),
       parsed.value.requestId, savedPreferences, workflowId,
       parsed.value.attachment,
+      selectedChatProvider,
     );
     mark("providerFinishedMs");
     if (serverTimeout.aborted && !req.signal.aborted && response.issue === "cancelled") {

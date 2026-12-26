@@ -9,7 +9,7 @@ final class KarmaNetworkPolicy {
         String route = path.split("\\?", 2)[0];
         boolean get = "GET".equalsIgnoreCase(method);
         boolean post = "POST".equalsIgnoreCase(method);
-        if (post && ("/api/assistant/chat".equals(route) || "/api/assistant/background-text".equals(route))) return Lane.ASSISTANT;
+        if (post && ("/api/assistant/chat".equals(route) || "/api/assistant/background-text".equals(route) || "/api/assistant/sarvam-language".equals(route))) return Lane.ASSISTANT;
         if ("/api/assistant/sessions".equals(route) && (get || "PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))) return Lane.HISTORY;
         if (post && "/api/assistant/workflow/cancel".equals(route)) return Lane.CANCEL;
         if (get && ("/api/assistant/workflow".equals(route) || "/api/assistant/receipt".equals(route) || "/api/sync/realtime-token".equals(route))) return Lane.CONTROL;

@@ -37,7 +37,7 @@
   --field-plate: var(--field-sheet);
   --field-plate-rule: var(--field-rule);
   --field-clear: transparent;
-  --field-scene: url("/wallpaper1.svg");
+  --field-scene: none;
 }
 
 html[data-mode="light"] { color-scheme: light; }

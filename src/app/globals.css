@@ -552,7 +552,8 @@ body:has(.mobile-dashboard) { overflow-y: hidden; overscroll-behavior: none; }
   align-items: center;
   gap: clamp(.65rem, 2vw, 1.6rem);
   padding-inline: var(--workspace-gutter);
-  background: var(--workspace-panel);
+  background: color-mix(in srgb, var(--field-paper) 62%, transparent);
+  backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--line);
 }
 .desktop-tabs, .desktop-account { display: flex; align-items: center; gap: .25rem; min-width: 0; }
@@ -578,7 +579,7 @@ body:has(.mobile-dashboard) { overflow-y: hidden; overscroll-behavior: none; }
   border-radius: .65rem;
 }
 .desktop-workspace { isolation: isolate; }
-.desktop-workspace { background-color: var(--field-paper); background-image: linear-gradient(180deg, color-mix(in srgb, var(--field-paper) 48%, transparent), color-mix(in srgb, var(--field-paper) 72%, transparent)), var(--field-scene); background-position: center; background-size: cover; background-attachment: fixed; }
+.desktop-workspace { background-color: var(--field-paper); background-image: linear-gradient(180deg, color-mix(in srgb, var(--field-paper) 14%, transparent), color-mix(in srgb, var(--field-paper) 28%, transparent)), var(--field-scene); background-position: center; background-size: cover; background-attachment: fixed; }
 .desktop-snap-page {
   height: 100dvh;
   padding: calc(var(--workspace-header) + var(--workspace-gutter)) var(--workspace-gutter) var(--workspace-gutter);

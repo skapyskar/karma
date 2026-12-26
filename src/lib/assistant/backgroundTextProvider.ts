@@ -5,7 +5,7 @@ import { readCompletion, readGeminiCompletion } from "./providerReply";
 
 /** Tool-free provider boundary. No account context, app capability or execution callback. */
 export type BackgroundTextConfig = {
-  provider: "openai" | "openrouter" | "gemini";
+  provider: "openai" | "openrouter" | "gemini" | "sarvam";
   model: string;
   apiKey: string;
   endpoint: string;
@@ -23,12 +23,13 @@ export async function requestBackgroundText(config: BackgroundTextConfig, messag
   if (!message.trim() || message.length > 4000 || !validBackgroundTextHistory(history) || (completionPlan && (history.length !== 0 || !isBackgroundCompletionRequest(message))) || (actionPlan && (history.length !== 0 || !isBackgroundActionRequest(message)))) return failure("invalid-background-text", "Keep your question to 4,000 characters or fewer.");
   const system = actionPlan ? ACTION_PLAN_SYSTEM : completionPlan ? COMPLETION_SYSTEM : SYSTEM;
   const gemini = config.provider === "gemini";
+  const sarvam = config.provider === "sarvam";
   const body = gemini ? {
     systemInstruction: { parts: [{ text: system }] },
     contents: [...history.map(turn => ({ role: turn.role === "assistant" ? "model" : "user", parts: [{ text: turn.content }] })), { role: "user", parts: [{ text: message }] }],
-  } : { model: config.model, stream: false, messages: [{ role: "system", content: system }, ...history.map(turn => ({ role: turn.role, content: turn.content })), { role: "user", content: message }] };
+  } : { model: config.model, stream: false, ...(sarvam && { max_tokens: 4096, reasoning_effort: "low" }), messages: [{ role: "system", content: system }, ...history.map(turn => ({ role: turn.role, content: turn.content })), { role: "user", content: message }] };
   const headers: Record<string, string> = gemini ? { "Content-Type": "application/json", "x-goog-api-key": config.apiKey } :
-    { "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` };
+    { "Content-Type": "application/json", ...(sarvam ? { "api-subscription-key": config.apiKey } : { Authorization: `Bearer ${config.apiKey}` }) };
   let response: Response | null;
   try { response = await request(config.endpoint, { method: "POST", headers, body: JSON.stringify(body) }, 28_000, signal); }
   catch { response = null; }

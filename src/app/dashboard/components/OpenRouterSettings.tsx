@@ -7,13 +7,17 @@ import AssistantRoutineSettings from "./AssistantRoutineSettings";
 import AssistantAvailabilitySettings from "./AssistantAvailabilitySettings";
 import AssistantRuleSettings from "./AssistantRuleSettings";
 
-type Status = { connected: boolean; model: string | null; enabled: boolean };
+type Status = { connected: boolean; model: string | null; enabled: boolean; sharedSarvamModel?: string };
+type ProviderPreferences = { aiChatProvider: "openrouter" | "sarvam"; voiceInputProvider: "native" | "saaras"; voiceOutputProvider: "native" | "bulbul"; autoPlayAssistantReplies: boolean };
+const DEFAULT_PROVIDER_PREFERENCES: ProviderPreferences = { aiChatProvider: "openrouter", voiceInputProvider: "native", voiceOutputProvider: "native", autoPlayAssistantReplies: false };
 type Memory = { id: string; content: string; scope: string; sourceType?: string };
 type ProbeCheck = { supported: boolean | null; code?: string };
 type ProbeResult = { model: string; checks: { plainChat: ProbeCheck; strictToolCall: ProbeCheck; toolResultRoundTrip: ProbeCheck; streaming: ProbeCheck } };
 
 export default function OpenRouterSettings({ userId, onChange, active = true }: { userId: string; onChange: (connected: boolean) => void; active?: boolean }) {
   const [status, setStatus] = useState<Status | null>(null);
+  const [providers, setProviders] = useState<ProviderPreferences>(DEFAULT_PROVIDER_PREFERENCES);
+  const [providerFeedback, setProviderFeedback] = useState("");
   const [model, setModel] = useState(DEFAULT_OPENROUTER_MODEL);
   const [busy, setBusy] = useState(false);
   const [probeBusy, setProbeBusy] = useState(false);
@@ -56,13 +60,51 @@ export default function OpenRouterSettings({ userId, onChange, active = true }: 
       const selected = isOpenRouterModel(data.model) ? data.model : null;
       const enabled = data.enabled === true;
       setModel(selected ?? DEFAULT_OPENROUTER_MODEL);
-      setStatus({ connected: data.connected === true, model: selected, enabled });
+      setStatus({ connected: data.connected === true, model: selected, enabled, sharedSarvamModel: typeof data.sharedSarvamModel === "string" ? data.sharedSarvamModel : undefined });
       onChange(enabled);
       setFeedback("");
     })().finally(() => { if (connectionRead.current === pending) connectionRead.current = null; });
     connectionRead.current = pending;
     return pending;
   }, [onChange, userId]);
+
+  const loadProviders = useCallback(async () => {
+    const response = await fetch("/api/assistant/providers", { headers: { "X-Karma-Account": userId }, cache: "no-store" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error ?? "Could not load provider preferences.");
+    const saved: ProviderPreferences = {
+      aiChatProvider: data.aiChatProvider === "sarvam" ? "sarvam" : "openrouter",
+      voiceInputProvider: data.voiceInputProvider === "saaras" ? "saaras" : "native",
+      voiceOutputProvider: data.voiceOutputProvider === "bulbul" ? "bulbul" : "native",
+      autoPlayAssistantReplies: data.autoPlayAssistantReplies === true,
+    };
+    setProviders(saved);
+    setProviderFeedback("");
+  }, [userId]);
+
+  async function updateProviderPreference(patch: Partial<ProviderPreferences>) {
+    const previous = providers;
+    const next = { ...previous, ...patch };
+    setProviders(next);
+    setProviderFeedback("");
+    try {
+      const response = await fetch("/api/assistant/providers", { method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId }, body: JSON.stringify(patch) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Could not save provider preference.");
+      const saved: ProviderPreferences = {
+        aiChatProvider: data.aiChatProvider === "sarvam" ? "sarvam" : "openrouter",
+        voiceInputProvider: data.voiceInputProvider === "saaras" ? "saaras" : "native",
+        voiceOutputProvider: data.voiceOutputProvider === "bulbul" ? "bulbul" : "native",
+        autoPlayAssistantReplies: data.autoPlayAssistantReplies === true,
+      };
+      setProviders(saved);
+      window.dispatchEvent(new CustomEvent("karma:assistant-providers", { detail: saved }));
+    } catch (error) {
+      setProviders(previous);
+      setProviderFeedback(error instanceof Error ? error.message : "Could not save provider preference.");
+    }
+  }
 
   async function updateMemorySetting(mode: MemoryMode) {
     if (memoryBusy) return;
@@ -120,7 +162,7 @@ export default function OpenRouterSettings({ userId, onChange, active = true }: 
       const selected = isOpenRouterModel(data.model) ? data.model : null;
       setModel(selected ?? DEFAULT_OPENROUTER_MODEL);
       const enabled = data.enabled === true;
-      setStatus({ connected: data.connected === true, model: selected, enabled });
+      setStatus({ connected: data.connected === true, model: selected, enabled, sharedSarvamModel: typeof data.sharedSarvamModel === "string" ? data.sharedSarvamModel : undefined });
       onChange(enabled);
       setFeedback(method === "PUT" ? "OpenRouter settings saved." : "OpenRouter key removed.");
     } catch (error) {
@@ -154,6 +196,7 @@ export default function OpenRouterSettings({ userId, onChange, active = true }: 
       if (event && assistantKinds.length === 0) return;
       const refreshes: Promise<void>[] = [];
       if (assistantKinds.some(kind => kind === "*" || kind === "AssistantConnection" || kind === "AssistantSettings")) refreshes.push(loadConnection());
+      if (assistantKinds.some(kind => kind === "*" || kind === "AssistantSettings")) refreshes.push(loadProviders());
       if (dialog.current?.open && assistantKinds.some(kind => kind === "*" || kind === "AssistantMemory" || kind === "AssistantSettings")) refreshes.push(loadMemories());
       void Promise.all(refreshes).catch(() => {
         if (active) { setStatus(null); onChange(false); setFeedback("Could not refresh saved assistant settings. Online AI stays off until they can be checked."); }
@@ -162,7 +205,7 @@ export default function OpenRouterSettings({ userId, onChange, active = true }: 
     refresh();
     window.addEventListener("karma:shared-state-invalidated", refresh);
     return () => { active = false; window.removeEventListener("karma:shared-state-invalidated", refresh); };
-  }, [loadConnection, loadMemories, onChange]);
+  }, [loadConnection, loadMemories, loadProviders, onChange]);
 
   useEffect(() => {
     if (active && !status && navigator.onLine) void loadConnection().catch(() => {});
@@ -181,15 +224,42 @@ export default function OpenRouterSettings({ userId, onChange, active = true }: 
       dialog.current?.showModal();
       setDialogOpen(true);
       void request("GET");
+      void loadProviders();
       void loadMemories();
-    }}>OpenRouter settings{status?.connected ? " · Connected" : ""}</button>
-    <dialog ref={dialog} aria-label="OpenRouter settings"
+    }}>AI provider settings · {providers.aiChatProvider === "sarvam" ? "Sarvam" : "OpenRouter"}</button>
+    <dialog ref={dialog} aria-label="AI provider settings"
       className="m-auto max-h-[90dvh] w-[min(26rem,calc(100%-2rem))] overflow-y-auto rounded-xl border border-line bg-[var(--base)] p-4 text-ink backdrop:bg-black/60"
       onClose={() => { setDialogOpen(false); if (keyInput.current) keyInput.current.value = ""; }}>
     <div className="flex items-center justify-between gap-2">
-      <h2 className="font-semibold">OpenRouter settings</h2>
+      <h2 className="font-semibold">AI provider settings</h2>
       <button type="button" className="chip r-md min-h-10 px-3" onClick={() => dialog.current?.close()}>Done</button>
     </div>
+    {status?.sharedSarvamModel && <section className="chip r-md my-2 p-3 text-xs">
+      <strong>Sarvam AI · {status.sharedSarvamModel}</strong>
+      <p>Select Sarvam above to send chat requests to the server’s Sarvam model. Your OpenRouter key remains saved for when you select OpenRouter.</p>
+    </section>}
+    <section className="grid gap-2 border-y border-line py-3 text-sm">
+      <h3 className="font-semibold">Provider selection</h3>
+      <label className="flex items-center justify-between gap-3 text-xs">AI chat provider
+        <select className="chip r-md min-h-10 px-2" aria-label="AI chat provider" value={providers.aiChatProvider} onChange={event => void updateProviderPreference({ aiChatProvider: event.target.value as ProviderPreferences["aiChatProvider"] })}>
+          <option value="openrouter">OpenRouter</option><option value="sarvam">Sarvam</option>
+        </select>
+      </label>
+      <label className="flex items-center justify-between gap-3 text-xs">Voice input provider
+        <select className="chip r-md min-h-10 px-2" aria-label="Voice input provider" value={providers.voiceInputProvider} onChange={event => void updateProviderPreference({ voiceInputProvider: event.target.value as ProviderPreferences["voiceInputProvider"] })}>
+          <option value="native">Native</option><option value="saaras">Saaras</option>
+        </select>
+      </label>
+      <label className="flex items-center justify-between gap-3 text-xs">Voice output provider
+        <select className="chip r-md min-h-10 px-2" aria-label="Voice output provider" value={providers.voiceOutputProvider} onChange={event => void updateProviderPreference({ voiceOutputProvider: event.target.value as ProviderPreferences["voiceOutputProvider"] })}>
+          <option value="native">Native</option><option value="bulbul">Bulbul</option>
+        </select>
+      </label>
+      <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={providers.autoPlayAssistantReplies} onChange={event => void updateProviderPreference({ autoPlayAssistantReplies: event.target.checked })} /> Play assistant replies automatically</label>
+      <p className="text-[11px] text-ink2">Saaras transcribes microphone clips; the transcript goes to the selected AI chat provider. Bulbul speaks assistant replies when selected. Cloud voice needs Online AI and a server Sarvam key.</p>
+      {providers.aiChatProvider === "sarvam" && status && !status.sharedSarvamModel && <p role="status" className="text-xs text-rosy">Sarvam chat is selected, but the server has no Sarvam key configured yet.</p>}
+      {providerFeedback && <p role="status" className="text-xs text-rosy">{providerFeedback}</p>}
+    </section>
     <form onSubmit={save} className="grid gap-3 py-2 text-sm">
       <label className="grid gap-1">OpenRouter model ID
         <input className="chip r-md min-h-10 px-2 text-base w-full" value={model}

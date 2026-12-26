@@ -693,6 +693,10 @@ model AssistantSettings {
   userId              String   @id
   user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   onlineEnabled       Boolean  @default(false)
+  aiChatProvider      String   @default("openrouter")
+  voiceInputProvider  String   @default("native")
+  voiceOutputProvider String   @default("native")
+  autoPlayAssistantReplies Boolean @default(false)
   memoryEnabled       Boolean  @default(false)
   memoryAutoVersion   String?
   sessionSyncEnabled  Boolean  @default(false)

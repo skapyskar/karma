@@ -10,7 +10,7 @@ const db = globalThis.prisma = {
 };
 const { runAssistantTurn, finalTextReply } = await jiti.import("../src/lib/assistant/provider.ts");
 const realFetch = globalThis.fetch;
-const oldEnv = Object.fromEntries(["AI_PROVIDER", "AI_API_KEY", "AI_MODEL"].map(key => [key, process.env[key]]));
+const oldEnv = Object.fromEntries(["AI_PROVIDER", "AI_API_KEY", "AI_MODEL", "SARVAM_API_KEY"].map(key => [key, process.env[key]]));
 const personal = { apiKey: "synthetic-only", model: "openrouter/free" };
 const scene = { screen: "assistant", timeZone: "UTC" };
 const completion = message => Response.json({ choices: [{ message }] });
@@ -23,6 +23,24 @@ afterEach(() => {
   }
   for (const key of Object.keys(db)) delete db[key];
   Object.assign(db, { task: { findMany: async () => [] }, user: { findUnique: async () => ({ xp: 247, level: 2, coins: 4, streakDays: 1 }) } });
+});
+
+test("Sarvam foreground uses fixed v2 endpoint, bounded completion and the server key", async () => {
+  process.env.AI_PROVIDER = "sarvam";
+  process.env.SARVAM_API_KEY = "synthetic-sarvam";
+  delete process.env.AI_MODEL;
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, "https://api.sarvam.ai/v2/chat/completions");
+    assert.equal(init.headers["api-subscription-key"], "synthetic-sarvam");
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, "sarvam-105b");
+    assert.equal(body.max_tokens, 4096);
+    assert.equal(body.tools, undefined);
+    return completion({ content: "A loop repeats code." });
+  };
+  const reply = await runAssistantTurn("account", "Explain loops", scene);
+  assert.equal(reply.issue, undefined);
+  assert.match(reply.reply, /loop/);
 });
 
 test("unrelated chat omits tools and prior assistant text cannot expose a device action", async () => {

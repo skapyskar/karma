@@ -13,6 +13,19 @@ const {requestBackgroundText} = await import("../src/lib/assistant/backgroundTex
 const {saveWorkerText} = await import("../src/lib/assistant/workerTextSave.ts");
 const config = {provider:"openrouter", model:"test", apiKey:"synthetic", endpoint:"https://provider.invalid"};
 const completion = message => Response.json({choices:[{message}]});
+test("Sarvam background text preserves the tool-free boundary", async () => {
+  const r = await requestBackgroundText({...config, provider:"sarvam", model:"sarvam-105b"}, "Explain Redis", async (_url, init) => {
+    assert.equal(init.headers["api-subscription-key"], config.apiKey);
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, "sarvam-105b");
+    assert.equal(body.max_tokens, 4096);
+    assert.equal(body.tools, undefined);
+    return completion({content:"Redis is a data store."});
+  });
+  assert.equal(r.issue, undefined);
+  assert.deepEqual(r.toolResults, []);
+});
+
 test("text provider receives only explicit question, no tools, scene, history or account", async () => {
   const result = await requestBackgroundText(config, "Explain Redis", async (url, init) => {
     assert.equal(url, config.endpoint); const body=JSON.parse(init.body);

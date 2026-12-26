@@ -30,14 +30,30 @@ final class NovaSpeechEngine {
     }
     private final Context context;
     private boolean closed;
-    NovaSpeechEngine(Context context) { this.context = context.getApplicationContext(); }
+    private final NovaCloudAudio cloudAudio;
+    NovaSpeechEngine(Context context) {
+        this.context = context.getApplicationContext();
+        cloudAudio = new NovaCloudAudio(this.context);
+    }
+    void cloudStart(String id, java.util.function.BooleanSupplier foreground, NovaCloudAudio.Reply reply) {
+        assertMain();
+        if (closed || busy() || audioCue.active()) { reply.complete(null, "Another voice operation is active."); return; }
+        cloudAudio.start(id, foreground, reply);
+    }
+    void cloudFinish(String id, NovaCloudAudio.Reply reply) { assertMain(); cloudAudio.finish(id, reply); }
+    void cloudPlay(String id, String audio, java.util.function.BooleanSupplier foreground, NovaCloudAudio.Reply reply) {
+        assertMain();
+        if (closed || busy() || audioCue.active()) { reply.complete(null, "Another voice operation is active."); return; }
+        cloudAudio.play(id, audio, foreground, reply);
+    }
+    void cloudCancel(String id) { assertMain(); cloudAudio.cancel(id); }
     private static void assertMain() {
         if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("Speech engine requires main looper");
     }
-    boolean busy() { assertMain(); return pending != null || speechReply != null || speechDraining || promptReply != null; }
+    boolean busy() { assertMain(); return cloudAudio.busy() || pending != null || speechReply != null || speechDraining || promptReply != null; }
     boolean canYieldToService() { assertMain(); return !closed && !busy() && !audioCue.active(); }
     void answerReadyCue(Runnable done) { controlPrompt("answer", error -> done.run()); }
-    void stopRecognition() { assertMain(); cancelPrompt("Listening stopped"); finish(null, "Listening stopped"); }
+    void stopRecognition() { assertMain(); cloudAudio.cancel(null); cancelPrompt("Listening stopped"); finish(null, "Listening stopped"); }
     private SpeechCompletion promptReply;
     private Runnable promptHandoffTimeout;
     /** Pause the wake recorder before speaking a short control prompt. No detector
@@ -128,7 +144,7 @@ final class NovaSpeechEngine {
     private void speakInternal(String text, boolean unlocked, boolean allowInterrupt, SpeechCompletion call) {
         assertMain();
         if (closed) { call.complete("Speech engine closed"); return; }
-        if (speechDraining || pending != null || NovaBargeIn.microphoneBlocked()) { call.complete("Microphone or speech is still active"); return; }
+        if (cloudAudio.busy() || speechDraining || pending != null || NovaBargeIn.microphoneBlocked()) { call.complete("Microphone or speech is still active"); return; }
         text = text.trim();
         if (text.isEmpty() || text.length() > TextToSpeech.getMaxSpeechInputLength()) {
             call.complete("Invalid speech output");
@@ -323,6 +339,7 @@ final class NovaSpeechEngine {
 
     void stopSpeaking() {
         assertMain();
+        cloudAudio.cancel(null);
         cancelPrompt("Speech stopped");
         audioCue.stop();
         if (voiceReady && voice != null) voice.stop();
@@ -332,7 +349,7 @@ final class NovaSpeechEngine {
     void listen(RecognitionClient call) {
         assertMain();
         if (closed) { call.failed("Speech engine closed"); return; }
-        if (promptReply != null || speechReply != null || speechDraining || NovaBargeIn.microphoneBlocked()) { call.failed("Speech microphone still active"); return; }
+        if (cloudAudio.busy() || promptReply != null || speechReply != null || speechDraining || NovaBargeIn.microphoneBlocked()) { call.failed("Speech microphone still active"); return; }
         if (pending != null) {
             call.failed("Already listening");
             return;

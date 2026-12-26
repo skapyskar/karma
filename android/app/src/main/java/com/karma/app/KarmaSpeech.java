@@ -22,6 +22,54 @@ import com.getcapacitor.annotation.PermissionCallback;
 public class KarmaSpeech extends Plugin {
     private final Object speechOwner = new Object();
     private boolean destroyed;
+    // Keep a bounded set of cancelled tokens so a delayed bridge start cannot reopen the microphone.
+    private final java.util.LinkedHashSet<String> cloudCancelled = new java.util.LinkedHashSet<>();
+    private boolean cloudForeground() {
+        return !destroyed && getActivity() != null && !getActivity().isFinishing() && !getActivity().isDestroyed() && getActivity().hasWindowFocus();
+    }
+    private static void cloudReply(PluginCall call, String audio, String error) {
+        if (error != null) { call.reject(error); return; }
+        if (audio == null) { call.resolve(); return; }
+        JSObject result = new JSObject(); result.put("audio", audio); call.resolve(result);
+    }
+    @PluginMethod
+    public void cloudStart(PluginCall call) {
+        String id = call.getString("id", "");
+        getActivity().runOnUiThread(() -> {
+            if (cloudCancelled.contains(id)) { call.reject("Cloud speech cancelled."); return; }
+            withSpeech(call, engine -> engine.cloudStart(id, this::cloudForeground, (audio, error) -> cloudReply(call, audio, error)));
+        });
+    }
+    @PluginMethod
+    public void cloudFinish(PluginCall call) {
+        String id = call.getString("id", "");
+        getActivity().runOnUiThread(() -> {
+            NovaSpeechEngine engine = ownedSpeech();
+            if (engine == null) { call.reject("No active cloud recording."); return; }
+            engine.cloudFinish(id, (audio, error) -> cloudReply(call, audio, error));
+        });
+    }
+    @PluginMethod
+    public void cloudPlay(PluginCall call) {
+        String id = call.getString("id", ""), audio = call.getString("audio", "");
+        getActivity().runOnUiThread(() -> {
+            if (cloudCancelled.contains(id)) { call.reject("Cloud speech cancelled."); return; }
+            withSpeech(call, engine -> engine.cloudPlay(id, audio, this::cloudForeground, (value, error) -> cloudReply(call, value, error)));
+        });
+    }
+    @PluginMethod
+    public void cloudStop(PluginCall call) {
+        String id = call.getString("id", "");
+        getActivity().runOnUiThread(() -> {
+            if (id.matches("[0-9a-f-]{36}")) {
+                cloudCancelled.add(id);
+                while (cloudCancelled.size() > 32) cloudCancelled.remove(cloudCancelled.iterator().next());
+                NovaSpeechEngine engine = ownedSpeech();
+                if (engine != null) engine.cloudCancel(id);
+            }
+            call.resolve();
+        });
+    }
     private PluginCall permissionCall;
     private Runnable permissionContinuation;
 
@@ -359,6 +407,10 @@ public class KarmaSpeech extends Plugin {
 
     @Override
     protected void handleOnPause() {
+        getActivity().runOnUiThread(() -> {
+            NovaSpeechEngine engine = ownedSpeech();
+            if (engine != null) engine.cloudCancel(null);
+        });
         KarmaWakeService.cancelCalibration();
         super.handleOnPause();
     }

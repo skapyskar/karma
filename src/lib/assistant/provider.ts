@@ -6,6 +6,7 @@ import { ASSISTANT_CAPABILITIES, executeAssistantTool, type SceneContext } from 
 import { normalizeCapabilityArguments, toolsForContext, validateCapabilityInput, type AssistantCapability } from "./capabilityRegistry";
 import { normalizeScheduledTaskTitle } from "./taskTitleNormalization";
 import { DEFAULT_OPENROUTER_MODEL } from "./openRouterModels";
+import { SARVAM_CHAT_ENDPOINT, SARVAM_DEFAULT_MODEL, sharedSarvamModel } from "./sarvamConfig";
 import { ASSISTANT_HISTORY_MAX_MESSAGES, ASSISTANT_MESSAGE_MAX_LENGTH } from "./chatLimits";
 import { proposeTimetable, replayAssistantOperation } from "./approval";
 import { expandVelloreImport, velloreTimetableContext } from "./velloreTimetable";
@@ -431,22 +432,25 @@ function authoritativeMetricReply(message: string, sceneResult: unknown) {
 
 /** Shares provider credentials and transport, but cannot invoke the action runtime. */
 export async function runBackgroundTextTurn(message: string, personal?: { apiKey: string; model: string },
-  signal?: AbortSignal, history: ConversationTurn[] = [], planMode: boolean | "action-plan-v1" = false): Promise<AssistantResponse> {
-  const provider = personal ? "openrouter" : process.env.AI_PROVIDER ?? "mock";
-  const apiKey = personal?.apiKey ?? process.env.AI_API_KEY;
-  if (!apiKey || (provider !== "openai" && provider !== "openrouter" && provider !== "gemini")) {
-    return { issue: "not-configured", reply: "Connect an OpenRouter key in Assistant settings to use online AI.", toolResults: [] };
+  signal?: AbortSignal, history: ConversationTurn[] = [], planMode: boolean | "action-plan-v1" = false,
+  selectedChatProvider?: "openrouter" | "sarvam"): Promise<AssistantResponse> {
+  const provider = selectedChatProvider ?? (personal ? "openrouter" : process.env.AI_PROVIDER ?? "mock");
+  const apiKey = provider === "openrouter" ? personal?.apiKey : provider === "sarvam" ? process.env.SARVAM_API_KEY?.trim() : process.env.AI_API_KEY;
+  if (!apiKey || (provider !== "openai" && provider !== "openrouter" && provider !== "gemini" && provider !== "sarvam")) {
+    return { issue: "not-configured", reply: "Online AI is not configured. Check Assistant settings or the server provider configuration.", toolResults: [] };
   }
   const model = provider === "openrouter" ? personal?.model ?? DEFAULT_OPENROUTER_MODEL :
-    process.env.AI_MODEL ?? (provider === "gemini" ? "gemini-2.5-flash" : "gpt-4o-mini");
+    provider === "sarvam" ? sharedSarvamModel() ?? SARVAM_DEFAULT_MODEL :
+    process.env.AI_MODEL?.trim() || (provider === "gemini" ? "gemini-2.5-flash" : "gpt-4o-mini");
   const endpoint = provider === "openrouter" ? "https://openrouter.ai/api/v1/chat/completions" :
-    provider === "gemini" ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent` : developmentProviderEndpoint();
+    provider === "gemini" ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent` :
+    provider === "sarvam" ? SARVAM_CHAT_ENDPOINT : developmentProviderEndpoint();
   return requestBackgroundText({ provider, apiKey, model, endpoint }, message, requestProvider, signal, history, planMode);
 }
 
 /**
  * Configurable LLM provider abstraction with genuine function/tool calling.
- * Supports AI_PROVIDER=openai | openrouter | gemini.
+ * Supports AI_PROVIDER=openai | openrouter | gemini | sarvam.
  */
 export async function runAssistantTurn(
   userId: string,
@@ -459,11 +463,12 @@ export async function runAssistantTurn(
   savedPreferences: Array<{ id: string; content: string; scope: string }> = [],
   workflowId?: string,
   importedDocument?: { name: string; text: string },
+  selectedChatProvider?: "openrouter" | "sarvam",
 ): Promise<AssistantResponse> {
-  const provider = personal ? "openrouter" : process.env.AI_PROVIDER ?? "mock";
+  const provider = selectedChatProvider ?? (personal ? "openrouter" : process.env.AI_PROVIDER ?? "mock");
   const turnDeadline = Date.now() + 50_000;
   let toolCallsUsed = 0;
-  const apiKey = personal?.apiKey ?? process.env.AI_API_KEY;
+  const apiKey = provider === "openrouter" ? personal?.apiKey : provider === "sarvam" ? process.env.SARVAM_API_KEY?.trim() : process.env.AI_API_KEY;
   const toolResults: AssistantResponse["toolResults"] = [];
   let latestTaskSearchIds: Set<string> | null = null;
   const failure = (issue: string, reply: string): AssistantResponse => ({ issue, reply, toolResults });
@@ -484,8 +489,8 @@ export async function runAssistantTurn(
     return failure("incomplete-answer", "I found the requested information but couldn't finish summarizing it. Nothing is waiting for approval; please retry the read.");
   };
 
-  if (!["openai", "openrouter", "gemini"].includes(provider) || !apiKey) {
-    return failure("not-configured", "Connect an OpenRouter key in Assistant settings to use online AI.");
+  if (!["openai", "openrouter", "gemini", "sarvam"].includes(provider) || !apiKey) {
+    return failure("not-configured", "Online AI is not configured. Check Assistant settings or the server provider configuration.");
   }
   history = history.filter(h => h && ["user", "assistant"].includes(h.role) && typeof h.content === "string")
     .slice(-ASSISTANT_HISTORY_MAX_MESSAGES)
@@ -668,10 +673,11 @@ export async function runAssistantTurn(
     }
   }
 
-  if (provider === "openai" || provider === "openrouter") {
+  if (provider === "openai" || provider === "openrouter" || provider === "sarvam") {
     const openRouter = provider === "openrouter";
-    const model = openRouter ? personal?.model ?? DEFAULT_OPENROUTER_MODEL : process.env.AI_MODEL ?? "gpt-4o-mini";
-    const endpoint = openRouter ? "https://openrouter.ai/api/v1/chat/completions" : developmentProviderEndpoint();
+    const sarvam = provider === "sarvam";
+    const model = openRouter ? personal?.model ?? DEFAULT_OPENROUTER_MODEL : sarvam ? sharedSarvamModel() ?? SARVAM_DEFAULT_MODEL : process.env.AI_MODEL?.trim() || "gpt-4o-mini";
+    const endpoint = openRouter ? "https://openrouter.ai/api/v1/chat/completions" : sarvam ? SARVAM_CHAT_ENDPOINT : developmentProviderEndpoint();
     let providerSystemPrompt = `${systemPrompt}${planInstruction}`;
     const planner = providerWorkflowTool;
     const messages: Array<Record<string, unknown>> = [
@@ -691,13 +697,16 @@ export async function runAssistantTurn(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
+          ...(sarvam ? { "api-subscription-key": apiKey } : { Authorization: `Bearer ${apiKey}` }),
         },
-        body: JSON.stringify({ model, messages, ...(tools && { tools, tool_choice: "auto" }), stream: false }),
+        body: JSON.stringify({ model, messages, ...(tools && { tools, tool_choice: "auto" }), stream: false,
+          ...(sarvam && { max_tokens: 4096, reasoning_effort: "low" }) }),
       }, Math.max(1, Math.min(28_000, turnDeadline - Date.now())), signal);
       if (signal?.aborted) return failure("cancelled", "The request was cancelled. Review any completed actions below.");
       const completion = readCompletion(await res?.json().catch(() => null));
       const status = res?.ok && completion.hasError ? Number(completion.errorCode) : res?.status;
+      if (sarvam && (status === 401 || status === 403)) return failure("provider-denied", "Sarvam rejected the server credentials. Contact the Karma administrator.");
+      if (sarvam && status === 429) return failure("rate-limit", "Sarvam is temporarily rate limited. Review completed actions before retrying.");
       if (status === 429 && openRouter) {
         const limit = model === DEFAULT_OPENROUTER_MODEL || model.endsWith(":free") ? "free limit" : "rate limit";
         return failure("rate-limit", `OpenRouter's ${limit} was reached. Review any completed actions before trying again.`);

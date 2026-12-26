@@ -1,0 +1,32 @@
+import { NextResponse } from "next/server";
+import { requireUser } from "@/lib/api";
+import { prisma } from "@/lib/db";
+import { readBoundedJson } from "@/lib/boundedJson";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { unsupportedSensitiveActionReply } from "@/lib/assistant/securityPolicy";
+import { sharedSarvamModel } from "@/lib/assistant/sarvamConfig";
+import { parseSarvamInput, requestSarvamLanguage } from "@/lib/assistant/sarvamLanguage";
+export const maxDuration = 30;
+const json = (data: object, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+export async function POST(req: Request) {
+  try {
+    const auth = await requireUser();
+    if (auth.error) return auth.error;
+    if (req.headers.get("X-Karma-Account") !== auth.user.id) return json({ error: "Account changed." }, 403);
+    const key = process.env.SARVAM_API_KEY?.trim();
+    if (!key || !sharedSarvamModel()) return json({ error: "Sarvam is not configured." }, 503);
+    const enabled = await prisma.assistantSettings.findUnique({ where: { userId: auth.user.id }, select: { onlineEnabled: true } });
+    if (!enabled?.onlineEnabled) return json({ error: "Enable online AI first." }, 403);
+    if (!checkRateLimit(`sarvam-language:${auth.user.id}`, 12, 60_000).allowed || !checkRateLimit("sarvam-language:global", 60, 60_000).allowed) return json({ error: "Sarvam language tools are temporarily rate limited." }, 429);
+    const parsed = await readBoundedJson(req, 265_000);
+    if ("status" in parsed) return json({ error: "Invalid or oversized request." }, parsed.status);
+    const input = parseSarvamInput(parsed.body);
+    if (!input || parsed.body.consent !== true) return json({ error: "Invalid request or missing explicit cloud consent." }, 400);
+    if ("text" in input && unsupportedSensitiveActionReply(input.text)) return json({ error: "Remove sensitive content before using online language tools." }, 400);
+    const signal = AbortSignal.any([req.signal, AbortSignal.timeout(18_000)]);
+    const result = await requestSarvamLanguage(input, key, signal);
+    if (signal.aborted) return json({ error: "Request expired." }, 408);
+    if ("text" in result && result.text && unsupportedSensitiveActionReply(result.text)) return json({ error: "Result may contain sensitive content." }, 400);
+    return json(result);
+  } catch { return json({ error: "Sarvam language tool unavailable. Use the existing local controls or try again later." }, 502); }
+}

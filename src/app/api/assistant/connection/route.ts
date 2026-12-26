@@ -5,6 +5,7 @@ import { withActiveDeviceWrite, activeDeviceLostResponse } from "@/lib/activeDev
 import { sealOpenRouterKey } from "@/lib/assistant/openRouterConnection";
 import { isOpenRouterModel } from "@/lib/assistant/openRouterModels";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { sharedSarvamModel } from "@/lib/assistant/sarvamConfig";
 
 function json(data: object, status = 200) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -27,7 +28,9 @@ export async function GET(req: Request) {
       prisma.assistantConnection.findUnique({ where: { userId }, select: { model: true } }),
       prisma.assistantSettings.findUnique({ where: { userId }, select: { onlineEnabled: true } }),
     ]);
-    return json({ connected: !!connection, model: connection?.model ?? null, enabled: settings?.onlineEnabled ?? false });
+    const shared = sharedSarvamModel();
+    return json({ connected: !!connection, model: connection?.model ?? null, enabled: settings?.onlineEnabled ?? false,
+      ...(shared && { sharedSarvamModel: shared }) });
   } catch (error) {
     return activeDeviceLostResponse(error) ?? unavailable();
   }
@@ -66,7 +69,8 @@ export async function PUT(req: Request) {
       }));
     }
     const settings = await prisma.assistantSettings.findUnique({ where: { userId }, select: { onlineEnabled: true } });
-    return json({ connected: true, model, enabled: settings?.onlineEnabled ?? false });
+    const shared = sharedSarvamModel();
+    return json({ connected: true, model, enabled: settings?.onlineEnabled ?? false, ...(shared && { sharedSarvamModel: shared }) });
   } catch (error) {
     return activeDeviceLostResponse(error) ?? unavailable();
   }
@@ -84,7 +88,7 @@ export async function PATCH(req: Request) {
     const settings = await withActiveDeviceWrite(userId, async tx => {
       if (body.enabled) {
         const connection = await tx.assistantConnection.findUnique({ where: { userId }, select: { userId: true } });
-        if (!connection) return null;
+        if (!connection && !sharedSarvamModel()) return null;
       }
       return tx.assistantSettings.upsert({
         where: { userId },
@@ -93,7 +97,7 @@ export async function PATCH(req: Request) {
         select: { onlineEnabled: true },
       });
     });
-    if (!settings) return json({ error: "Connect an OpenRouter API key before enabling online AI." }, 409);
+    if (!settings) return json({ error: "Connect an OpenRouter API key or ask the administrator to configure Sarvam before enabling online AI." }, 409);
     return json({ enabled: settings.onlineEnabled });
   } catch (error) {
     return activeDeviceLostResponse(error) ?? unavailable();
@@ -108,7 +112,8 @@ export async function DELETE(req: Request) {
       await tx.assistantConnection.deleteMany({ where: { userId } });
       await tx.assistantSettings.updateMany({ where: { userId }, data: { onlineEnabled: false } });
     });
-    return json({ connected: false, model: null, enabled: false });
+    const shared = sharedSarvamModel();
+    return json({ connected: false, model: null, enabled: false, ...(shared && { sharedSarvamModel: shared }) });
   } catch (error) {
     return activeDeviceLostResponse(error) ?? unavailable();
   }
