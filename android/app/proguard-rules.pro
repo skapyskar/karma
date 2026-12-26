@@ -27,3 +27,6 @@
 -dontwarn java.awt.GraphicsEnvironment
 -dontwarn java.awt.HeadlessException
 -dontwarn java.awt.Window
+
+# Vosk pointer wrappers and native signatures are instantiated reflectively by JNA.
+-keep class org.vosk.** { *; }
