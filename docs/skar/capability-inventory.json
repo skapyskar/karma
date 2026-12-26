@@ -1,0 +1,3352 @@
+{
+  "schemaVersion": 1,
+  "generatedFrom": "Source and integration review updated 2026-12-10 for local deadline/overdue notifications, bounded event-driven suggestions, soft schedule preferences and structured offline interpretation; see CAPABILITY_MATRIX.md and REMAINING_FUNCTIONAL_COMPLETION.md.",
+  "status": "partial-inventory",
+  "workflowRuntime": {
+    "status": "partial",
+    "records": "Account-scoped validated typed plans with explicit dependency/result references, persisted steps and receipts, approval-bound continuation, and claimed device handoff. The runtime is not globally atomic.",
+    "recovery": "Authenticated status lookup; stale executing/unknown turns reconcile from saved action logs after 90 seconds.",
+    "notImplemented": [
+      "compensation plan",
+      "local/offline step ledger",
+      "universal local/offline workflow ledger"
+    ]
+  },
+  "routineRuntime": {
+    "status": "partial",
+    "records": "Account-scoped definitions, immutable versions, run records, explicit previews/confirmations, and workflow-linked execution receipts.",
+    "allowedSteps": [
+      "context.application.read",
+      "productivity.history.read",
+      "tasks.create",
+      "tasks.priority.resolve",
+      "focus.start",
+      "audio.music.control",
+      "focus.break-reminder"
+    ],
+    "notImplemented": [
+      "reliable multi-turn refinement is provider-dependent and has no dedicated held-out regression set",
+      "device actions remain a bounded typed allowlist; they are shared with supported one-off provider workflows, not arbitrary application capabilities",
+      "selective undo",
+      "remaining audio/schedule/settings actions; exact provider music selection is now supported",
+      "additional proactive rule event triggers beyond deadline alerts and bounded Focus/sync suggestions"
+    ]
+  },
+  "proactiveRuleRuntime": {
+    "status": "partial",
+    "implemented": [
+      "account-scoped rule CRUD with optimistic version checks",
+      "day-start, day-end and weekly-review schedules",
+      "focus-start and focus-end events",
+      "timezone-aware quiet hours, expiry and per-day frequency caps",
+      "event deduplication and serialized frequency-cap evaluation",
+      "Android device schedule reconciliation and local notification receipt states",
+      "exact-name spoken/chat list and disable commands plus bounded creation phrases",
+      "optional DAY_START {TODAY_BRIEFING} template token renders a bounded deterministic summary from the account-matched cached task projection when Android schedules each notification occurrence; it reports overdue work, today's tasks/habits, the next item and an optional task-linked Focus duration",
+      "opt-in per-task deadline and overdue local notification reconciliation on task snapshot sync, startup/resume, setting changes and permission checks",
+      "separately opt-in bounded contextual suggestions after Focus completion or successful task snapshot sync; cached state, quiet hours, deduplication and daily cap; advisory only"
+    ],
+    "notImplemented": [
+      "class/exam/overload and broad contextual event triggers",
+      "web background push",
+      "OS delivery, reboot and permission-change recovery not proven on physical devices",
+      "class-ending, missed-habit, exam, overload and sync-conflict event triggers",
+      "server-side or web background push delivery",
+      "general conversational rule editing and condition builder",
+      "OS delivery and reboot/permission-change recovery are not proven on physical devices"
+    ]
+  },
+  "capabilities": [
+    {
+      "id": "assistant.routines.draft",
+      "tool": "draft_routine",
+      "domain": "routines",
+      "mode": "online",
+      "risk": "read",
+      "policy": "preview",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "routines"
+      ]
+    },
+    {
+      "id": "assistant.routines.run.preview",
+      "tool": "preview_routine_run",
+      "domain": "routines",
+      "mode": "online",
+      "risk": "read",
+      "policy": "preview",
+      "status": "implemented",
+      "limitations": [
+        "exact saved routine name required",
+        "execution requires a separate explicit Run routine confirmation in chat",
+        "routine scope must be selected by the request"
+      ],
+      "requiredContextDomains": [
+        "routines"
+      ]
+    },
+    {
+      "id": "schedule.vellore_timetable.preview",
+      "tool": "preview_vellore_timetable",
+      "domain": "schedule",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "preview",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "schedule"
+      ]
+    },
+    {
+      "id": "context.application.read",
+      "tool": "get_scene",
+      "domain": "context",
+      "mode": "online",
+      "risk": "read",
+      "policy": "read",
+      "status": "implemented",
+      "requiredContextDomains": []
+    },
+    {
+      "id": "tasks.search",
+      "tool": "search_tasks",
+      "domain": "tasks",
+      "mode": "online",
+      "risk": "read",
+      "policy": "read",
+      "status": "implemented",
+      "limitations": [
+        "returns at most 20 rows per page",
+        "offset is bounded to 1000",
+        "query accuracy depends on database text matching"
+      ],
+      "requiredContextDomains": [
+        "tasks"
+      ]
+    },
+    {
+      "id": "productivity.history.read",
+      "tool": "get_productivity",
+      "domain": "analysis",
+      "mode": "online",
+      "risk": "read",
+      "policy": "read",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "productivity"
+      ]
+    },
+    {
+      "id": "assistant.reminders.read",
+      "tool": "list_reminders",
+      "domain": "reminders",
+      "mode": "online",
+      "risk": "read",
+      "policy": "read",
+      "status": "implemented",
+      "target": "server",
+      "offline": "unavailable",
+      "authorization": "Uses the authenticated chat account; account ID is never model-supplied.",
+      "reversible": false,
+      "verification": "Synthetic provider call through the authenticated chat route and shared tool executor; disposable PostgreSQL assertions verify account isolation and no mutation.",
+      "limitations": [
+        "returns at most 100 active or failed reminder records",
+        "reads server records and recorded device receipts only; it does not verify operating-system notification delivery",
+        "does not create, edit, cancel, or reschedule reminders"
+      ],
+      "requiredContextDomains": [
+        "reminders"
+      ]
+    },
+    {
+      "id": "assistant.reminders.create",
+      "tool": "create_reminder",
+      "domain": "reminders",
+      "mode": "online",
+      "risk": "low",
+      "policy": "direct",
+      "status": "implemented",
+      "limitations": [
+        "requires an explicit future ISO timestamp with UTC offset; account timezone defaults from current app context",
+        "writes a durable account-scoped reminder record with an idempotent request receipt",
+        "saved or pending device reconciliation does not confirm notification scheduling or OS delivery",
+        "cancellation stays bound to a recorded device schedule and the existing device-local handler"
+      ],
+      "requiredContextDomains": [
+        "reminders"
+      ]
+    },
+    {
+      "id": "tasks.create",
+      "tool": "create_task",
+      "domain": "tasks",
+      "mode": "online",
+      "risk": "low",
+      "policy": "direct",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "tasks"
+      ]
+    },
+    {
+      "id": "tasks.update",
+      "tool": "update_task",
+      "domain": "tasks",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "approval",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "tasks"
+      ]
+    },
+    {
+      "id": "tasks.bulk_move.preview",
+      "tool": "preview_bulk_move",
+      "domain": "tasks",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "approval",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "tasks"
+      ]
+    },
+    {
+      "id": "tasks.delete",
+      "tool": "delete_task",
+      "domain": "tasks",
+      "mode": "online",
+      "risk": "destructive",
+      "policy": "approval",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "tasks"
+      ]
+    },
+    {
+      "id": "tasks.complete",
+      "tool": "complete_task",
+      "domain": "tasks",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "direct",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "tasks"
+      ]
+    },
+    {
+      "id": "tasks.progress.undo",
+      "tool": "uncomplete_task",
+      "domain": "tasks",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "approval",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "tasks"
+      ]
+    },
+    {
+      "id": "tasks.habit.occurrence.set",
+      "tool": "set_habit_occurrence",
+      "domain": "habits",
+      "mode": "online",
+      "risk": "low",
+      "policy": "direct",
+      "status": "implemented",
+      "limitations": [
+        "requires an exact WEEKLY habit task ID, current version and explicit YYYY-MM-DD occurrence date",
+        "only skips or restores one scheduled occurrence within the existing 90-day domain limit",
+        "the recurring template is unchanged; generic undo is not supported, so restoration is an explicit inverse action",
+        "database/browser execution and calendar behavior under non-host account timezones remain unverified"
+      ],
+      "requiredContextDomains": [
+        "tasks"
+      ]
+    },
+    {
+      "id": "schedule.timetable.preview",
+      "tool": "preview_timetable",
+      "domain": "schedule",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "preview",
+      "status": "implemented",
+      "limitations": [
+        "text, local PDF text extraction, Android-only on-device OCR for images/scanned PDFs, and bounded locally parsed ICS",
+        "ICS timed one-off and simple weekly TZID recurrence only; 50 KB and 60 resulting periods",
+        "all-day/complex/bounded/exception recurrence rules and DST gaps/folds rejected",
+        "files capped at 15 MB, PDFs at 8 pages, and extracted text at 40,000 characters",
+        "web image/scanned-PDF OCR is unsupported; no real-device OCR accuracy or full import/approval/undo journey verified"
+      ],
+      "requiredContextDomains": [
+        "schedule"
+      ]
+    },
+    {
+      "id": "schedule.plan.preview",
+      "tool": "plan_schedule",
+      "domain": "schedule",
+      "mode": "online",
+      "risk": "read",
+      "policy": "preview",
+      "status": "implemented",
+      "limitations": [
+        "deterministic preview sorts by local-calendar deadline, priority tier, and stable input order; block length uses allocated task duration or a 30-minute default",
+        "uses saved weekly availability/date overrides and blocks dated plus recurring weekly commitments; unplaceable tasks are returned with reasons",
+        "preview returns optional task-linked Focus suggestions capped to the supported timer range; suggestions never start a timer",
+        "the schedule apply path separately revalidates requested windows and conflicts, then requires approval before task updates"
+      ],
+      "requiredContextDomains": [
+        "schedule"
+      ]
+    },
+    {
+      "id": "schedule.plan.apply",
+      "tool": "apply_schedule_plan",
+      "domain": "schedule",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "approval",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "schedule"
+      ]
+    },
+    {
+      "id": "fam.memberships.read",
+      "tool": "get_fam_info",
+      "domain": "fam",
+      "mode": "online",
+      "risk": "read",
+      "policy": "read",
+      "status": "implemented",
+      "requiredContextDomains": [
+        "fam"
+      ]
+    },
+    {
+      "id": "fam.analytics.read",
+      "tool": "get_fam_analytics",
+      "domain": "fam",
+      "mode": "online",
+      "risk": "read",
+      "policy": "read",
+      "status": "implemented",
+      "target": "server",
+      "offline": "unavailable",
+      "authorization": "Uses the authenticated account's exact Fam membership or current selected Fam; membership is rechecked before analytics reads.",
+      "reversible": false,
+      "verification": "Shared executor and schema/context checks; persisted database/chat acceptance not yet run for this capability.",
+      "limitations": [
+        "Requires an exact Fam name or a selected Fam in the current screen context.",
+        "Returns 7-day and 30-day momentum, member XP contribution labels, and completed-task category counts; does not spend rewards.",
+        "Unavailable offline because the Fam analytics projection is server-backed."
+      ],
+      "requiredContextDomains": [
+        "fam"
+      ]
+    },
+    {
+      "id": "fam.invites.propose",
+      "tool": "propose_fam_invite",
+      "domain": "fam",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "preview",
+      "status": "implemented",
+      "limitations": [
+        "prepares a username-specific invitation proposal only",
+        "sending requires a separate explicit user action",
+        "the authenticated invite endpoint rechecks Fam role and membership",
+        "an uncertain network outcome must be checked in Fam invitations before retrying"
+      ],
+      "requiredContextDomains": [
+        "fam"
+      ]
+    },
+    {
+      "id": "fam.goals.propose",
+      "tool": "propose_fam_goal",
+      "domain": "fam",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "preview",
+      "status": "implemented",
+      "limitations": [
+        "prepares a goal proposal only for an existing Fam membership",
+        "submission requires a separate explicit user action",
+        "Fam members must vote; submission does not activate the goal",
+        "an uncertain network outcome must be checked in Fam goals before retrying"
+      ],
+      "requiredContextDomains": [
+        "fam"
+      ]
+    },
+    {
+      "id": "fam.goals.vote.propose",
+      "tool": "propose_fam_goal_vote",
+      "domain": "fam",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "preview",
+      "status": "implemented",
+      "limitations": [
+        "can vote only on a proposed goal in a Fam the user belongs to",
+        "requires a separate explicit confirmation in chat",
+        "approval votes may activate a goal according to the existing Fam voting threshold",
+        "an uncertain network outcome must be checked in Fam goals before retrying"
+      ],
+      "requiredContextDomains": [
+        "fam"
+      ]
+    },
+    {
+      "id": "fam.goals.contribute.propose",
+      "tool": "propose_fam_goal_contribution",
+      "domain": "fam",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "preview",
+      "status": "implemented",
+      "limitations": [
+        "prepares a positive contribution to an exact active goal in a Fam the signed-in user belongs to",
+        "the amount is capped to the goal's remaining target and shown with current/projected progress",
+        "the existing authenticated endpoint rechecks membership and active status; contribution requires a separate confirmation",
+        "the confirmation uses a durable account-scoped operation receipt; retry the same saved confirmation after an uncertain outcome",
+        "contributions cannot be undone"
+      ],
+      "requiredContextDomains": [
+        "fam"
+      ]
+    },
+    {
+      "id": "fam.challenges.propose",
+      "tool": "propose_fam_challenge",
+      "domain": "fam",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "preview",
+      "status": "implemented",
+      "limitations": [
+        "opponent must be selected by exact ID from a Fam membership list",
+        "metric is limited to 60 characters and target is a bounded positive integer",
+        "challenge is sent only after explicit user confirmation",
+        "an uncertain network outcome must be checked in Fam challenges before retrying"
+      ],
+      "requiredContextDomains": [
+        "fam"
+      ]
+    },
+    {
+      "id": "fam.challenges.respond.propose",
+      "tool": "propose_fam_challenge_response",
+      "domain": "fam",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "preview",
+      "status": "implemented",
+      "limitations": [
+        "uses only an exact pending challenge addressed to the signed-in user",
+        "accept or decline is submitted only after explicit confirmation",
+        "an uncertain response must be checked in Fam before retrying"
+      ],
+      "requiredContextDomains": [
+        "fam"
+      ]
+    },
+    {
+      "id": "fam.challenges.contribute.propose",
+      "tool": "propose_fam_challenge_contribution",
+      "domain": "fam",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "preview",
+      "status": "implemented",
+      "limitations": [
+        "prepares a positive contribution to an exact active challenge in which the signed-in user participates",
+        "the amount is capped to the current user's remaining target and shown alongside the other participant's progress",
+        "the existing authenticated endpoint rechecks participant and active status; contribution requires a separate confirmation",
+        "reaching the target can resolve the challenge and award its configured reward",
+        "the confirmation uses a durable account-scoped operation receipt; retry the same saved confirmation after an uncertain outcome",
+        "contributions cannot be undone"
+      ],
+      "requiredContextDomains": [
+        "fam"
+      ]
+    },
+    {
+      "id": "actions.undo.last",
+      "tool": "undo_last_action",
+      "domain": "actions",
+      "mode": "online",
+      "risk": "significant",
+      "policy": "approval",
+      "status": "partial",
+      "examples": [
+        "Undo my latest timetable import"
+      ],
+      "limitations": [
+        "timetable rollback requires an import with recorded task IDs and versions",
+        "the entire batch is blocked if an imported task changed, disappeared, or has a logged recurrence",
+        "selective batch rollback is unsupported"
+      ],
+      "requiredContextDomains": [
+        "tasks"
+      ]
+    }
+  ],
+  "localCapabilities": [
+    {
+      "id": "tasks.resolve-title-clarification.offline",
+      "mode": "local-device",
+      "risk": "read",
+      "policy": "rank-candidates-and-require-explicit-selection",
+      "status": "implemented",
+      "limitations": [
+        "token-overlap ranking only suggests versioned title candidates when exact and substring matching do not resolve a task",
+        "suggestions are a clarification UI; they never execute a mutation until the user selects a candidate",
+        "short, ambiguous and zero-overlap phrases remain unresolved; cached account task data can be stale"
+      ]
+    },
+    {
+      "id": "assistant.briefing.render.local",
+      "mode": "local-android-notification-template",
+      "risk": "read",
+      "policy": "explicit-user-template-and-account-scoped-cache",
+      "status": "partial",
+      "limitations": [
+        "only expands {TODAY_BRIEFING} when explicitly inserted into a DAY_START notification message",
+        "uses the signed-in account's cached task projection and can be stale until successful synchronization and schedule reconciliation",
+        "deterministic summary covers account-local scheduled or due-today tasks, recurring habits, overdue count and first-up item without double-counting; it does not call an AI model or modify tasks",
+        "deadline timestamps are converted through the rule timezone; date-only schedule fields retain their canonical calendar date",
+        "Android OS delivery, reboot/timezone recovery and physical-device behavior have not been verified"
+      ]
+    },
+    {
+      "id": "assistant.sensitive-actions.refuse",
+      "mode": "client-and-server-guard",
+      "risk": "sensitive",
+      "policy": "deny-before-provider",
+      "status": "partial",
+      "limitations": [
+        "blocks supported account deletion, credential, authentication-setting and payment action requests before model submission",
+        "blocks recognizable credential assignments and common API-key/token formats in the current message, history, and extracted attachment text",
+        "informational questions are allowed unless recognizable secret material is present",
+        "no secure re-authenticated execution exists for these account/payment actions"
+      ]
+    },
+    {
+      "id": "assistant.navigation.open",
+      "mode": "local-ui",
+      "risk": "read",
+      "policy": "explicit-intent",
+      "status": "implemented",
+      "limitations": [
+        "accepts explicit destination requests only",
+        "destination availability depends on mobile or desktop layout",
+        "does not perform task or setting mutations"
+      ]
+    },
+    {
+      "id": "tasks.search.offline",
+      "mode": "local-device",
+      "risk": "read",
+      "policy": "explicit-intent",
+      "status": "implemented",
+      "limitations": [
+        "searches only the currently cached local projection",
+        "matches all query terms in title, description, venue, or category",
+        "filters all, today, tomorrow, overdue, backlog, and habits by completion state, tier, and category",
+        "supports priority, deadline, schedule, title, or newest ordering",
+        "returns up to eight matches; no cursor pagination"
+      ]
+    },
+    {
+      "id": "tasks.recommend-next.offline",
+      "mode": "local-device",
+      "risk": "read",
+      "policy": "account-scoped-cached-projection",
+      "status": "implemented",
+      "limitations": [
+        "ranks cached open work by overdue state, today's schedule, upcoming dates, and backlog",
+        "uses local calendar dates, then deadline/date, planned start, tier, and title as deterministic ranking inputs",
+        "excludes completed and skipped tasks and does not mutate application state",
+        "cached projections may be stale or incomplete; recommendations are advisory and not a constraint solver"
+      ]
+    },
+    {
+      "id": "productivity.summary.offline",
+      "mode": "local-device",
+      "risk": "read",
+      "policy": "account-scoped-cached-profile",
+      "status": "implemented",
+      "limitations": [
+        "reports the cached profile XP, rank, coins and streak without a server request",
+        "labels totals as last synced and discloses when local changes are waiting to sync",
+        "does not expose detailed analytics, Fam statistics or reward spending",
+        "profile totals can be stale until synchronization succeeds"
+      ]
+    },
+    {
+      "id": "schedule.list.weekday.offline",
+      "mode": "local-device",
+      "risk": "read",
+      "policy": "explicit-intent",
+      "status": "implemented",
+      "limitations": [
+        "reads only the currently cached local projection",
+        "supports named weekdays and next-week phrasing in English",
+        "returns up to eight open entries",
+        "time and venue appear only when present on stored tasks"
+      ]
+    },
+    {
+      "id": "habits.create.offline",
+      "mode": "local-device",
+      "risk": "low",
+      "policy": "explicit-intent",
+      "status": "implemented",
+      "limitations": [
+        "creates a recurrence template for all days or explicitly named weekdays/weekends",
+        "cached local state can be stale until sync",
+        "does not support recurrence exceptions or multiple time windows"
+      ]
+    },
+    {
+      "id": "habits.repeat-days.update.offline",
+      "mode": "local-device",
+      "risk": "low",
+      "policy": "exact-task-match-and-explicit-days",
+      "status": "implemented",
+      "limitations": [
+        "updates repeat days only for an explicitly named existing WEEKLY habit",
+        "supports English weekday lists, weekdays, and weekends",
+        "does not set timed slots or resolve ambiguous task titles",
+        "cached local state can be stale until sync"
+      ]
+    },
+    {
+      "id": "habits.occurrence.skip.restore.offline",
+      "mode": "local-device",
+      "risk": "low",
+      "policy": "exact-task-match-and-scheduled-date-within-90-days",
+      "status": "implemented",
+      "limitations": [
+        "skips or restores one explicitly named WEEKLY habit occurrence on a matching date from today through 90 days ahead",
+        "does not complete the habit or award XP; weekly template recurrence remains unchanged",
+        "uses the offline mutation queue and requires sync for account-wide persistence",
+        "does not support skipping or pausing the entire habit series"
+      ]
+    },
+    {
+      "id": "appearance.theme.select",
+      "mode": "local-ui",
+      "risk": "low",
+      "policy": "explicit-catalog-match",
+      "status": "implemented",
+      "limitations": [
+        "requires an exact catalog theme name or ID",
+        "changes the current device appearance only",
+        "wallpaper and other appearance settings remain manual"
+      ]
+    },
+    {
+      "id": "appearance.local-toggles",
+      "mode": "local-ui",
+      "risk": "low",
+      "policy": "explicit-single-action",
+      "status": "implemented",
+      "limitations": [
+        "controls only wallpaper visibility and character animation",
+        "changes apply to this device through its local theme preferences",
+        "wallpaper upload, theme mode, and other settings remain manual"
+      ]
+    },
+    {
+      "id": "sync.outbox.inspect",
+      "mode": "local-device",
+      "risk": "read",
+      "policy": "explicit-intent",
+      "status": "implemented",
+      "limitations": [
+        "reports queued task changes from this device only",
+        "does not retry or resolve conflicts",
+        "titles can be unavailable for deleted tasks"
+      ]
+    },
+    {
+      "id": "assistant.sessions.sync",
+      "mode": "account-server-sync",
+      "risk": "sensitive",
+      "policy": "explicit-opt-in",
+      "status": "partial",
+      "limitations": [
+        "chat text and limited recovery metadata only",
+        "pending approval controls and task-choice buttons are not synchronized",
+        "no client-side encryption",
+        "sync can be disabled to delete server copies"
+      ]
+    },
+    {
+      "id": "schedule.timetable.document.extract",
+      "mode": "local-client",
+      "risk": "read",
+      "policy": "local-extraction",
+      "status": "implemented",
+      "modalities": [
+        "JPEG",
+        "PNG",
+        "WebP",
+        "PDF"
+      ],
+      "limits": {
+        "fileBytes": 15728640,
+        "pdfPages": 8,
+        "extractedCharacters": 40000
+      },
+      "privacy": "Raw document bytes remain on-device. PDF text extraction is local on web and Android; image/scanned-PDF OCR is bundled English ML Kit on Android. Only extracted text is sent to the selected provider when online AI is enabled and the user sends the request.",
+      "verification": "Signature and request-bound tests, web build, mobile bundle, and Android debug assembly pass; no connected-device OCR or real-file approval/undo journey was verified."
+    },
+    {
+      "id": "assistant.audio.control",
+      "mode": "local-device",
+      "risk": "low",
+      "policy": "explicit-single-action",
+      "status": "partial",
+      "limitations": [
+        "offline local music play/pause, exact track selection, next/previous, absolute and relative volume/seek, status, shuffle/repeat; named ambience on/off/status",
+        "provider/routine shared device subset: music playlist search and dependency-based exact canonical selection, play/pause/next/previous/status/volume/seek/shuffle/repeat; ambience on/off/status; Focus start/control/status/adjust",
+        "provider selection requires an exact canonical title and verifies the selected asset in the device receipt; Android ambience is not supported by the native MediaSession adapter",
+        "shuffle selects random next tracks without a persisted shuffled queue/history",
+        "actual playback state must be read from the mounted platform adapter; playlist search/exact selection have focused contract and typed-plan tests, but physical playback and provider-to-browser selection are not verified"
+      ]
+    },
+    {
+      "id": "assistant.focus.endCue",
+      "mode": "local-android",
+      "risk": "low",
+      "policy": "explicit-opt-in",
+      "status": "partial",
+      "privacy": "A fixed completion notification is scheduled by the Android app from the on-device focus timer; no transcript or task data is sent.",
+      "limitations": [
+        "one fixed focus-end break cue only",
+        "notification permission is requested only when enabled",
+        "pause, reset, completion and timer changes synchronize cancellation/rescheduling",
+        "OS alarm timing, reboot recovery and physical-device behavior remain unverified",
+        "no general event rules, quiet hours, frequency caps, history or conversational management"
+      ]
+    },
+    {
+      "id": "assistant.reminders.create",
+      "mode": "local-android",
+      "risk": "low",
+      "policy": "explicit",
+      "status": "partial",
+      "limitations": [
+        "one-time or selected weekday recurrence",
+        "Android native app only",
+        "tap/dismiss/10-minute-snooze action receipts retry per account",
+        "OS delivery is not proven by an action receipt",
+        "reboot/timezone/permission changes are unverified",
+        "cancellation is device-local"
+      ]
+    },
+    {
+      "id": "assistant.routines.manage",
+      "mode": "server",
+      "risk": "low",
+      "policy": "explicit-confirmation",
+      "status": "partial",
+      "limitations": [
+        "chat can draft/save and provide a bounded structured prior draft for conversational refinement; provider follow-up quality is not yet independently measured",
+        "scoped reads, task creation, and runtime resolution of the highest-priority unfinished daily/backlog task",
+        "focus start, music play/pause and a one-session focus-end cue use the claimed device-action flow; all other device actions remain outside routine steps",
+        "selective undo and proactive triggers absent"
+      ]
+    },
+    {
+      "id": "assistant.focus.timer.control",
+      "mode": "local-device",
+      "risk": "low",
+      "policy": "explicit-command",
+      "status": "partial",
+      "limitations": [
+        "offline local timer supports start, pause, resume, stop/reset, remaining-time status and bounded duration adjustment; local exact-task linking depends on unique task resolution",
+        "provider and routine device steps use the shared claim/receipt adapter for start/control/status and linked task snapshots",
+        "browser timer state is page/app-local and has no background notification promise; Android notification behavior is permission/OS dependent",
+        "provider action receipts require device connectivity; simulated receipts do not establish hardware behavior"
+      ]
+    },
+    {
+      "id": "assistant.task-deadline.notifications.local",
+      "mode": "local-android-notifications",
+      "risk": "notification",
+      "policy": "explicit-opt-in-and-device-permission",
+      "status": "implemented-device-reconciliation; delivery-unverified",
+      "limitations": [
+        "configurable lead times and one overdue alert use account-local date/time semantics and quiet hours",
+        "stable IDs reconcile task completion, deletion, rescheduling, account changes and successful snapshot sync; a local delivered-ID manifest prevents replay after dismissal",
+        "reconciliation runs at startup/resume and permission is checked without repeatedly prompting; explicit setting enable is the permission request point",
+        "no OS delivery, reboot recovery, or physical-device behavior is claimed"
+      ]
+    },
+    {
+      "id": "assistant.contextual.suggestions.local",
+      "mode": "event-driven-local-notifications",
+      "risk": "advisory-read-only",
+      "policy": "explicit-opt-in-quiet-hours-dedupe-daily-cap",
+      "status": "implemented-bounded; delivery-unverified",
+      "limitations": [
+        "triggered only by Focus completion and successful task snapshot sync; no continuous provider polling",
+        "uses cached overdue tasks, near commitments and available-gap state; maximum three suggestions per local day with deduplication",
+        "suggestions never mutate task or timer state and cached state can be stale",
+        "notification delivery and physical-device behavior are unverified"
+      ]
+    },
+    {
+      "id": "assistant.interpretation.structured.offline",
+      "mode": "deterministic-local-intent-clauses",
+      "risk": "local-read-or-bounded-write",
+      "policy": "complete-understanding-and-exact-targets-required",
+      "status": "implemented-bounded-grammar",
+      "limitations": [
+        "actual chat routing consumes clause-level intent, action, entity, explicit constraints and unresolved state",
+        "supports bounded task/habit creation and exact-target rename/priority compounds through existing local executor/outbox",
+        "negated, ambiguous, unsupported, conflicting and partially understood mutation compounds fail closed with no queued writes",
+        "lexical English patterns only; not general semantic inference or a local language model"
+      ]
+    }
+  ],
+  "knownUncoveredDomains": [
+    "notification delivery confirmation, physical reboot/timezone recovery, and device-local or cross-device reminder cancellation from a provider plan",
+    "Fam membership and role management",
+    "desktop voice control and complete cross-platform playback parity",
+    "wallpaper upload and non-theme application settings control",
+    "additional event triggers for class ending, missed habits, exams, overload and sync conflicts; deadline and Focus/sync suggestions are bounded and opt-in",
+    "server/web push for proactive rules and device-delivery confirmation",
+    "episodic/procedural memory and cross-device action-state recovery",
+    "local/native workflow receipts, universal retry handling, and workflow cancellation",
+    "complete local/online/device parity for all controls (Android ambience is unsupported and physical playlist selection remains unverified)",
+    "physical-device OCR accuracy and full document import/approval/undo end-to-end verification"
+  ],
+  "applicationAudit": {
+    "reviewedAt": "2026-12-10",
+    "baseline": "6888220 on dev/skar-2.0-checkpoints",
+    "status": "source-reviewed-bounded-coverage-matrix",
+    "scope": [
+      "Application pages and major interactive components under src/app.",
+      "API route handlers under src/app/api.",
+      "Domain services, assistant routing/capability registry and offline command/outbox paths.",
+      "Native Capacitor/web adapters and Android bridges tracked by the repository; there is no iOS native source tree in this checkout."
+    ],
+    "evidenceLimit": "This is source and automated-integration evidence. It does not establish a physical-device result, every UI affordance's runtime behavior, live-provider quality, or operating-system notification delivery.",
+    "domains": [
+      {
+        "domain": "tasks, habits, backlog and schedule",
+        "ui": [
+          "src/app/dashboard/components/DailyBoard.tsx",
+          "src/app/dashboard/components/BacklogPanel.tsx",
+          "src/app/dashboard/components/WeeklyPlanner.tsx",
+          "src/app/dashboard/components/VoiceAssistantDock.tsx"
+        ],
+        "api": [
+          "/api/tasks/create POST",
+          "/api/tasks/update PATCH",
+          "/api/tasks/delete DELETE",
+          "/api/tasks/complete POST",
+          "/api/tasks/uncomplete POST",
+          "/api/sync/push POST",
+          "/api/sync/pull GET"
+        ],
+        "services": [
+          "src/lib/services/taskService.ts",
+          "src/lib/services/taskMutation.ts",
+          "src/lib/offline/syncEngine.ts",
+          "src/lib/assistant/taskSearch.ts",
+          "src/lib/assistant/localCommands.ts",
+          "src/lib/assistant/schedule.ts"
+        ],
+        "assistant": [
+          "tasks.search",
+          "tasks.create",
+          "tasks.update",
+          "tasks.delete",
+          "tasks.complete",
+          "tasks.progress.undo",
+          "schedule.plan.preview",
+          "schedule.plan.apply",
+          "tasks.bulk_move.preview",
+          "assistant.interpretation.structured.offline",
+          "schedule.plan.preview (explicit soft time-of-day preference)"
+        ],
+        "status": "partial",
+        "target": "server-and-local-device",
+        "offline": "supported-through-cached-projection-and-outbox; online assistant requires server/provider",
+        "authorization": "Server task services scope by authenticated user; local writes queue for account sync.",
+        "confirmation": "Task changes use direct low-risk create or explicit preview/approval for sensitive updates and deletes; local parser requires explicit command and ambiguity resolution.",
+        "reversibility": "Some task mutations have receipts/undo; delete and multi-device reconciliation are limited.",
+        "verification": "Unit and disposable PostgreSQL service/workflow integration tests; local outbox and UI-to-assistant parity is partial."
+      },
+      {
+        "domain": "focus timer and audio",
+        "ui": [
+          "src/app/dashboard/components/FocusView.tsx",
+          "src/app/dashboard/components/TaskTimer.tsx",
+          "src/app/dashboard/components/AudioDock.tsx",
+          "src/app/dashboard/components/useAudioDock.ts"
+        ],
+        "api": [
+          "/api/assistant/workflow/device POST"
+        ],
+        "services": [
+          "src/lib/assistant/focusCommands.ts",
+          "src/lib/assistant/audioCommands.ts",
+          "src/lib/assistant/routineDeviceAction.ts",
+          "src/lib/assistant/routineDeviceClient.ts"
+        ],
+        "assistant": [
+          "offline local Focus commands: start, link exact/highest-priority task where supported, pause, resume, stop, remaining-time query and bounded duration adjustment",
+          "offline local music/ambience commands through mounted browser or Android player adapters",
+          "one-off typed provider and saved-routine device steps share the claimed-device executor/client for Focus start/control/status, music play/pause/next/previous/status/volume, and supported ambience state/toggle"
+        ],
+        "status": "partial",
+        "target": "browser-or-native-device",
+        "offline": "local focus/audio interaction available; provider workflow is online",
+        "authorization": "Explicit user request and claimed device action; routine execution has a separate confirmation.",
+        "confirmation": "Explicit local command; saved routine has separate run confirmation. One-off provider plan is persisted and request-bound; every remote device operation is claimed and must return a state snapshot receipt before continuation.",
+        "reversibility": "Focus can pause/stop and music can pause; external audio state has no cross-device compensation.",
+        "verification": "Request-specific synthetic provider plan asserted before execution; actual authenticated browser chat exercised the production planner/executor and claimed-device route. The browser timer entered running with the resolved highest-priority task and 1500-second duration; browser music became paused; PostgreSQL workflow and both state receipts were asserted. Separate browser chat checks exercised Focus query/pause/resume/adjust/stop and music query/volume/play/next/previous/pause. Synthetic provider; browser effects observed; Android hardware unverified."
+      },
+      {
+        "domain": "reminders and proactive rules",
+        "ui": [
+          "src/app/dashboard/components/VoiceAssistantDock.tsx",
+          "src/app/dashboard/components/AssistantRuleSettings.tsx"
+        ],
+        "api": [
+          "/api/assistant/reminders GET",
+          "/api/assistant/reminders POST",
+          "/api/assistant/reminders/[reminderId] DELETE",
+          "/api/assistant/reminders/[reminderId]/delivery POST",
+          "/api/assistant/rules GET,POST,PATCH,PUT,DELETE",
+          "/api/assistant/rules/events POST",
+          "/api/assistant/rules/events/receipt POST"
+        ],
+        "services": [
+          "src/lib/assistant/reminderService.ts",
+          "src/lib/assistant/reminderPolicy.ts",
+          "src/lib/assistant/reminderDevice.ts",
+          "src/lib/assistant/rulePolicy.ts",
+          "src/lib/assistant/ruleDevice.ts",
+          "src/lib/assistant/taskDeadlineNotifications.ts",
+          "src/lib/assistant/contextualAssistance.ts",
+          "src/lib/assistant/contextualAssistanceDevice.ts"
+        ],
+        "assistant": [
+          "assistant.reminders.read (new); local Android reminder create/list/cancel; bounded proactive-rule commands",
+          "assistant.task-deadline.notifications.local",
+          "assistant.contextual.suggestions.local"
+        ],
+        "status": "partial",
+        "target": "server-records-and-claimed-native-device",
+        "offline": "notification schedule and actions are device-local; server listing requires network",
+        "authorization": "Account-scoped server records and device ID receipt; reminder creation requires explicit time and device permission.",
+        "confirmation": "Account-scoped server records and device IDs for saved reminders; local deadline alerts and suggestions require explicit device opt-in and notification permission. Suggestions are read-only.",
+        "reversibility": "Stale deadline alert schedules are cancelled on task/account reconciliation; delivered notification state is not a proof of OS presentation. Cross-device cancellation remains unsupported.",
+        "verification": "Deadline builder/reconciliation and contextual-selection tests; Focus completion event producer regression; OS delivery/reboot and physical behavior remain unverified."
+      },
+      {
+        "domain": "routines and workflow approvals",
+        "ui": [
+          "src/app/dashboard/components/AssistantRoutineSettings.tsx",
+          "src/app/dashboard/components/VoiceAssistantDock.tsx"
+        ],
+        "api": [
+          "/api/assistant/routines GET,POST,PATCH,DELETE",
+          "/api/assistant/routines/[routineId]/run POST",
+          "/api/assistant/approve POST",
+          "/api/assistant/approve/cancel POST",
+          "/api/assistant/workflow GET",
+          "/api/assistant/workflow/cancel POST",
+          "/api/assistant/workflow/device POST"
+        ],
+        "services": [
+          "src/lib/assistant/workflowPlan.ts",
+          "src/lib/assistant/workflow.ts",
+          "src/lib/assistant/workflowResume.ts",
+          "src/lib/assistant/approval.ts",
+          "src/lib/assistant/routinePolicy.ts",
+          "src/lib/assistant/routineRecovery.ts"
+        ],
+        "assistant": [
+          "routine draft/run preview, typed provider plans, task/schedule proposals, claimed device handoff"
+        ],
+        "status": "partial",
+        "target": "server-and-device",
+        "offline": "no universal local workflow ledger",
+        "authorization": "Account-scoped workflow, versioned approvals, explicit confirmation and claimed-device tokens.",
+        "confirmation": "Approval and routine run require dedicated UI confirmation; cancellation is explicit.",
+        "reversibility": "Receipts support bounded recovery; arbitrary compensation is not implemented.",
+        "verification": "Disposable PostgreSQL workflow and routine integration; native effects simulated unless noted by device-specific evidence."
+      },
+      {
+        "domain": "Fam and community",
+        "ui": [
+          "src/app/fam/components/FamPageClient.tsx",
+          "src/app/fam/components/FamDetailView.tsx",
+          "src/app/fam/components/FamGoalsPanel.tsx",
+          "src/app/fam/components/ChallengesPanel.tsx"
+        ],
+        "api": [
+          "/api/fam/** GET,POST,PATCH,DELETE"
+        ],
+        "services": [
+          "src/lib/fam.ts"
+        ],
+        "assistant": [
+          "fam.memberships.read and scoped invite/goal/vote/challenge previews"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "Membership and role checks are enforced by authenticated Fam API handlers.",
+        "confirmation": "Assistant creates previews; user confirms via existing UI/API. Membership administration remains UI-only.",
+        "reversibility": "Invite, role transfer, leave/delete have distinct consequences; not all are assistant-addressable.",
+        "verification": "Fam unit/API tests and scoped capability tests; full chat-to-Fam mutation acceptance is not established."
+      },
+      {
+        "domain": "analytics, XP, rewards and achievements",
+        "ui": [
+          "src/app/dashboard/components/StatsPanel.tsx",
+          "src/app/dashboard/components/ActivityChart.tsx",
+          "src/app/components/RewardLayer.tsx",
+          "src/app/fam/components/FamAchievementsPanel.tsx"
+        ],
+        "api": [
+          "/api/stats/daylogs GET",
+          "/api/fam/[famId]/analytics GET",
+          "/api/fam/[famId]/achievements GET"
+        ],
+        "services": [
+          "src/lib/gamification.ts",
+          "src/lib/assistant/tools.ts:get_productivity"
+        ],
+        "assistant": [
+          "productivity.history.read; offline productivity.summary.offline reads cached XP/rank/coins/streak; fam.analytics.read reads selected-member Fam analytics; no assistant reward spending operation"
+        ],
+        "status": "partial",
+        "target": "server-read; reward state changes via task lifecycle/UI",
+        "offline": "cached task completions may be pending sync; analytics may lag server reconciliation",
+        "authorization": "Account-scoped personal stats; Fam endpoints enforce membership.",
+        "confirmation": "Read only through assistant; no reward purchase/spend capability exposed.",
+        "reversibility": "Reward grant tied to task completion ledger; no assistant reward reversal operation.",
+        "verification": "Domain and API tests; live app charts and all Fam analytics states not exhaustively exercised."
+      },
+      {
+        "domain": "assistant memory and conversations",
+        "ui": [
+          "src/app/dashboard/components/VoiceAssistantDock.tsx",
+          "src/app/dashboard/components/OpenRouterSettings.tsx"
+        ],
+        "api": [
+          "/api/assistant/memory GET,POST,PUT,PATCH,DELETE",
+          "/api/assistant/sessions GET,PUT,PATCH"
+        ],
+        "services": [
+          "src/lib/assistant/memoryPolicy.ts",
+          "src/lib/assistant/sessionSync.ts"
+        ],
+        "assistant": [
+          "consented explicit preference CRUD via UI/API; scoped preference reads to provider; no general memory tool"
+        ],
+        "status": "partial",
+        "target": "account-server-storage",
+        "offline": "current conversation context local; optional account session sync; preferences need server",
+        "authorization": "Account-bound session; memory setting must be enabled for durable preference writes.",
+        "confirmation": "Explicit remember/forget language; consent is required for persistence.",
+        "reversibility": "Preferences can be updated/deleted; synced sessions can be disabled/deleted, but no episodic memory semantics.",
+        "verification": "Memory API integration verifies CRUD and account isolation; broader chat-memory intent coverage partial."
+      },
+      {
+        "domain": "navigation, appearance, settings and voice",
+        "ui": [
+          "src/app/dashboard/components/DashboardShell.tsx",
+          "src/app/components/SettingsMenu.tsx",
+          "src/app/components/ThemePicker.tsx",
+          "src/app/components/CharacterMotionToggle.tsx",
+          "src/app/dashboard/components/OpenRouterSettings.tsx"
+        ],
+        "api": [
+          "/api/assistant/connection GET,PUT,PATCH,DELETE",
+          "/api/assistant/availability GET,PUT",
+          "/api/assistant/connection/probe POST"
+        ],
+        "services": [
+          "src/lib/assistant/localCommands.ts",
+          "src/lib/assistant/localRoutingPolicy.ts",
+          "src/lib/assistant/openRouterConnection.ts"
+        ],
+        "assistant": [
+          "explicit local navigation, exact theme selection and local wallpaper/animation toggles; connection settings remain UI-controlled"
+        ],
+        "status": "partial",
+        "target": "local-ui-and-account-server-settings",
+        "offline": "navigation/theme/toggles local; provider and availability settings need server",
+        "authorization": "Local preference scope is current device; provider connection is authenticated/account-encrypted.",
+        "confirmation": "Only explicit destination/theme/toggle phrases; provider credentials and unsupported settings stay manual.",
+        "reversibility": "Local appearance can be changed again; credentials can be disconnected through settings.",
+        "verification": "Parser/theme catalog tests; visual/manual coverage is layout-dependent."
+      },
+      {
+        "domain": "authentication, onboarding and account security",
+        "ui": [
+          "src/app/login/page.tsx",
+          "src/app/complete-profile/CompleteProfileForm.tsx",
+          "src/app/mobile-auth/GoogleSignIn.tsx",
+          "src/app/components/AuthGate.tsx"
+        ],
+        "api": [
+          "/api/auth/** GET,POST"
+        ],
+        "services": [
+          "src/lib/auth.ts",
+          "src/lib/mobile-auth.ts",
+          "src/lib/auth-session.ts",
+          "src/lib/password.ts"
+        ],
+        "assistant": [
+          "intentionally restricted sensitive identity/credential and account security actions"
+        ],
+        "status": "intentionally-restricted",
+        "target": "authenticated-server",
+        "offline": "authentication required; mobile exchange needs network",
+        "authorization": "NextAuth/mobile account exchange and server session validation; sensitive actions denied before provider.",
+        "confirmation": "Account deletion, credentials and security settings are not assistant-callable; reauthentication path is not exposed through assistant.",
+        "reversibility": "Varies; intentionally no assistant execution path.",
+        "verification": "Auth route and security policy tests; OAuth provider configuration and device login depend on external setup."
+      },
+      {
+        "domain": "synchronization and conflict recovery",
+        "ui": [
+          "src/app/dashboard/components/SyncStatusBadge.tsx",
+          "src/app/dashboard/components/taskApi.ts"
+        ],
+        "api": [
+          "/api/sync/push POST",
+          "/api/sync/pull GET"
+        ],
+        "services": [
+          "src/lib/offline/syncEngine.ts",
+          "src/lib/assistant/syncStatus.ts"
+        ],
+        "assistant": [
+          "sync.outbox.inspect local read; no assistant retry/conflict resolution"
+        ],
+        "status": "partial",
+        "target": "local-outbox-and-authenticated-server",
+        "offline": "queueing supported; server reconciliation requires network",
+        "authorization": "Sync API binds changes to authenticated account and validates versions.",
+        "confirmation": "Outbox inspection read-only; retry/conflict actions use UI controls.",
+        "reversibility": "Conflict resolution is explicit; assistant cannot retry or roll back arbitrary queue entries.",
+        "verification": "Sync engine and API tests; cross-device conflict journeys remain incomplete."
+      },
+      {
+        "domain": "native bridges and platform actions",
+        "ui": [
+          "src/app/dashboard/components/VoiceAssistantDock.tsx",
+          "src/app/dashboard/components/FocusView.tsx",
+          "src/app/dashboard/components/AudioDock.tsx"
+        ],
+        "api": [
+          "/api/assistant/workflow/device POST",
+          "/api/assistant/reminders/[reminderId]/delivery POST",
+          "/api/assistant/rules/events/receipt POST"
+        ],
+        "services": [
+          "src/lib/assistant/routineDeviceClient.ts",
+          "src/lib/assistant/reminderDevice.ts",
+          "src/lib/assistant/ruleDevice.ts"
+        ],
+        "assistant": [
+          "claimed Focus/music/routine device steps and reminder/rule delivery receipts; Android OCR, speech and wake bridges are not general assistant capabilities"
+        ],
+        "status": "partial",
+        "target": "device",
+        "offline": "native action runs locally, but claimed workflow authorization and server receipt require a connection",
+        "authorization": "Claim token, request-bound capability, device binding and duplicate-receipt checks.",
+        "confirmation": "Only supported explicit plan/routine requests; unsupported platform actions fail closed.",
+        "reversibility": "Known receipts permit reconciliation; uncertain effects are not automatically replayed.",
+        "verification": "Simulated adapter/receipt integration and web Focus handler evidence; no Android hardware verification in this audit."
+      }
+    ],
+    "auditDisposition": "Routes and components are source-mapped by domain; individual controls within each page are not all separately runtime-acceptance-tested. See domain evidence and limitations before treating a row as an E2E claim.",
+    "apiOperations": [
+      {
+        "route": "/assistant/approve",
+        "method": "POST",
+        "domain": "assistant/approve",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/approve"
+      },
+      {
+        "route": "/assistant/approve/cancel",
+        "method": "POST",
+        "domain": "assistant/approve",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/approve/cancel"
+      },
+      {
+        "route": "/assistant/availability",
+        "method": "GET",
+        "domain": "assistant/availability",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /assistant/availability"
+      },
+      {
+        "route": "/assistant/availability",
+        "method": "PUT",
+        "domain": "assistant/availability",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PUT /assistant/availability"
+      },
+      {
+        "route": "/assistant/chat",
+        "method": "POST",
+        "domain": "assistant/chat",
+        "assistantCapabilities": [
+          "context.application.read"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/chat"
+      },
+      {
+        "operation": "assistant.background-text",
+        "method": "POST",
+        "route": "/assistant/background-text",
+        "domain": "assistant/chat",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "Authenticated account matching X-Karma-Account; online AI enabled; rate limit and request deadline; existing durable workflow admission.",
+        "confirmation": "Explicit Ask AI command and existing online AI consent; text only; no action approvals or app mutations.",
+        "reversibility": "No app action to reverse; duplicate request IDs cannot initiate another provider execution; lost-answer recovery pending.",
+        "evidence": "src/app/api/assistant/background-text/route.ts; src/lib/assistant/chatRoute.ts; src/lib/assistant/backgroundTextProvider.ts; tests/assistant-background-text-route.test.mjs"
+      },
+      {
+        "route": "/assistant/connection",
+        "method": "DELETE",
+        "domain": "assistant/connection",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "DELETE /assistant/connection"
+      },
+      {
+        "route": "/assistant/connection",
+        "method": "GET",
+        "domain": "assistant/connection",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /assistant/connection"
+      },
+      {
+        "route": "/assistant/connection",
+        "method": "PATCH",
+        "domain": "assistant/connection",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PATCH /assistant/connection"
+      },
+      {
+        "route": "/assistant/connection",
+        "method": "PUT",
+        "domain": "assistant/connection",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PUT /assistant/connection"
+      },
+      {
+        "route": "/assistant/connection/probe",
+        "method": "POST",
+        "domain": "assistant/connection",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/connection/probe"
+      },
+      {
+        "route": "/assistant/memory",
+        "method": "DELETE",
+        "domain": "assistant/memory",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "DELETE /assistant/memory"
+      },
+      {
+        "route": "/assistant/memory",
+        "method": "GET",
+        "domain": "assistant/memory",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /assistant/memory"
+      },
+      {
+        "route": "/assistant/memory",
+        "method": "PATCH",
+        "domain": "assistant/memory",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PATCH /assistant/memory"
+      },
+      {
+        "route": "/assistant/memory",
+        "method": "POST",
+        "domain": "assistant/memory",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/memory"
+      },
+      {
+        "route": "/assistant/memory",
+        "method": "PUT",
+        "domain": "assistant/memory",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PUT /assistant/memory"
+      },
+      {
+        "method": "DELETE",
+        "route": "/assistant/quality",
+        "operation": "Delete own shared quality report",
+        "domain": "assistant",
+        "assistantCapabilities": [],
+        "status": "implemented",
+        "target": "web and Android",
+        "offline": "requires connectivity",
+        "authorization": "Authenticated session and account header; aggregate requires server-side user-ID allowlist",
+        "confirmation": "Explicit consent for submission; UI confirms deletion",
+        "reversibility": "Own snapshot can be deleted; aggregate access is logged",
+        "evidence": "src/app/api/assistant/quality/route.ts"
+      },
+      {
+        "method": "GET",
+        "route": "/assistant/quality",
+        "operation": "Read own quality report status or authorized aggregate",
+        "domain": "assistant",
+        "assistantCapabilities": [],
+        "status": "implemented",
+        "target": "web and Android",
+        "offline": "requires connectivity",
+        "authorization": "Authenticated session and account header; aggregate requires server-side user-ID allowlist",
+        "confirmation": "Explicit consent for submission; UI confirms deletion",
+        "reversibility": "Own snapshot can be deleted; aggregate access is logged",
+        "evidence": "src/app/api/assistant/quality/route.ts"
+      },
+      {
+        "method": "POST",
+        "route": "/assistant/quality",
+        "operation": "Submit explicitly approved diagnostic counts",
+        "domain": "assistant",
+        "assistantCapabilities": [],
+        "status": "implemented",
+        "target": "web and Android",
+        "offline": "requires connectivity",
+        "authorization": "Authenticated session and account header; aggregate requires server-side user-ID allowlist",
+        "confirmation": "Explicit consent for submission; UI confirms deletion",
+        "reversibility": "Own snapshot can be deleted; aggregate access is logged",
+        "evidence": "src/app/api/assistant/quality/route.ts"
+      },
+      {
+        "route": "/assistant/receipt",
+        "method": "GET",
+        "domain": "assistant/receipt",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /assistant/receipt"
+      },
+      {
+        "route": "/assistant/reminders",
+        "method": "GET",
+        "domain": "assistant/reminders",
+        "assistantCapabilities": [
+          "assistant.reminders.read"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /assistant/reminders"
+      },
+      {
+        "route": "/assistant/reminders",
+        "method": "POST",
+        "domain": "assistant/reminders",
+        "assistantCapabilities": [
+          "assistant.reminders.create"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/reminders"
+      },
+      {
+        "route": "/assistant/reminders/{reminderId}",
+        "method": "DELETE",
+        "domain": "assistant/reminders",
+        "assistantCapabilities": [
+          "assistant.reminders.create"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "DELETE /assistant/reminders/{reminderId}"
+      },
+      {
+        "route": "/assistant/reminders/{reminderId}/delivery",
+        "method": "POST",
+        "domain": "assistant/reminders",
+        "assistantCapabilities": [
+          "assistant.reminders.create"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/reminders/{reminderId}/delivery"
+      },
+      {
+        "route": "/assistant/routines",
+        "method": "DELETE",
+        "domain": "assistant/routines",
+        "assistantCapabilities": [
+          "assistant.routines.manage"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "DELETE /assistant/routines"
+      },
+      {
+        "route": "/assistant/routines",
+        "method": "GET",
+        "domain": "assistant/routines",
+        "assistantCapabilities": [
+          "assistant.routines.manage"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /assistant/routines"
+      },
+      {
+        "route": "/assistant/routines",
+        "method": "PATCH",
+        "domain": "assistant/routines",
+        "assistantCapabilities": [
+          "assistant.routines.manage"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PATCH /assistant/routines"
+      },
+      {
+        "route": "/assistant/routines",
+        "method": "POST",
+        "domain": "assistant/routines",
+        "assistantCapabilities": [
+          "assistant.routines.manage"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/routines"
+      },
+      {
+        "route": "/assistant/routines/{routineId}/run",
+        "method": "POST",
+        "domain": "assistant/routines",
+        "assistantCapabilities": [
+          "assistant.routines.manage"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/routines/{routineId}/run"
+      },
+      {
+        "route": "/assistant/rules",
+        "method": "DELETE",
+        "domain": "assistant/rules",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "DELETE /assistant/rules"
+      },
+      {
+        "route": "/assistant/rules",
+        "method": "GET",
+        "domain": "assistant/rules",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /assistant/rules"
+      },
+      {
+        "route": "/assistant/rules",
+        "method": "PATCH",
+        "domain": "assistant/rules",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PATCH /assistant/rules"
+      },
+      {
+        "route": "/assistant/rules",
+        "method": "POST",
+        "domain": "assistant/rules",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/rules"
+      },
+      {
+        "route": "/assistant/rules",
+        "method": "PUT",
+        "domain": "assistant/rules",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PUT /assistant/rules"
+      },
+      {
+        "route": "/assistant/rules/events",
+        "method": "POST",
+        "domain": "assistant/rules",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/rules/events"
+      },
+      {
+        "route": "/assistant/rules/events/receipt",
+        "method": "POST",
+        "domain": "assistant/rules",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/rules/events/receipt"
+      },
+      {
+        "route": "/assistant/sessions",
+        "method": "GET",
+        "domain": "assistant/sessions",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /assistant/sessions"
+      },
+      {
+        "route": "/assistant/sessions",
+        "method": "PATCH",
+        "domain": "assistant/sessions",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PATCH /assistant/sessions"
+      },
+      {
+        "route": "/assistant/sessions",
+        "method": "PUT",
+        "domain": "assistant/sessions",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PUT /assistant/sessions"
+      },
+      {
+        "route": "/assistant/workflow",
+        "method": "GET",
+        "domain": "assistant/workflow",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /assistant/workflow"
+      },
+      {
+        "route": "/assistant/workflow/cancel",
+        "method": "POST",
+        "domain": "assistant/workflow",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/workflow/cancel"
+      },
+      {
+        "route": "/assistant/workflow/device",
+        "method": "POST",
+        "domain": "assistant/workflow",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /assistant/workflow/device"
+      },
+      {
+        "route": "/auth/complete-profile",
+        "method": "GET",
+        "domain": "authentication",
+        "assistantCapabilities": [],
+        "status": "intentionally-restricted",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "Authenticated account plus matching X-Karma-Account; no password/hash returned",
+        "confirmation": "Read only",
+        "reversibility": "Read only",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "Read current account username and password setup status"
+      },
+      {
+        "route": "/auth/complete-profile",
+        "method": "POST",
+        "domain": "authentication",
+        "assistantCapabilities": [],
+        "status": "intentionally-restricted",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "Account header and active session; current password or single-use recent OAuth session proof for passwordless accounts",
+        "confirmation": "Explicit user submission; not an assistant tool",
+        "reversibility": "Username/password may be changed with fresh proof; password changes revoke other sessions",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "Set or change account username and optional password"
+      },
+      {
+        "route": "/auth/credentials-login",
+        "method": "POST",
+        "domain": "authentication",
+        "assistantCapabilities": [],
+        "status": "intentionally-restricted",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "route-specific authentication; inspect handler for exact guards",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /auth/credentials-login"
+      },
+      {
+        "route": "/auth/mobile-exchange",
+        "method": "POST",
+        "domain": "authentication",
+        "assistantCapabilities": [],
+        "status": "intentionally-restricted",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "route-specific authentication; inspect handler for exact guards",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /auth/mobile-exchange"
+      },
+      {
+        "route": "/auth/mobile-logout",
+        "method": "POST",
+        "domain": "authentication",
+        "assistantCapabilities": [],
+        "status": "intentionally-restricted",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /auth/mobile-logout"
+      },
+      {
+        "route": "/auth/signup",
+        "method": "POST",
+        "domain": "authentication",
+        "assistantCapabilities": [],
+        "status": "intentionally-restricted",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "route-specific authentication; inspect handler for exact guards",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /auth/signup"
+      },
+      {
+        "route": "/auth/username-available",
+        "method": "GET",
+        "domain": "authentication",
+        "assistantCapabilities": [],
+        "status": "intentionally-restricted",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "route-specific authentication; inspect handler for exact guards",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /auth/username-available"
+      },
+      {
+        "route": "/fam/challenges/{challengeId}/contribute",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [
+          "fam.challenges.contribute.propose"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/challenges/{challengeId}/contribute"
+      },
+      {
+        "route": "/fam/challenges/{challengeId}/respond",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [
+          "fam.challenges.respond.propose"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/challenges/{challengeId}/respond"
+      },
+      {
+        "route": "/fam/create",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/create"
+      },
+      {
+        "route": "/fam/goals/{goalId}/contribute",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [
+          "fam.goals.contribute.propose"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/goals/{goalId}/contribute"
+      },
+      {
+        "route": "/fam/goals/{goalId}/vote",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [
+          "fam.goals.vote.propose"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/goals/{goalId}/vote"
+      },
+      {
+        "method": "DELETE",
+        "route": "/fam/invite",
+        "operation": "Revoke a pending single-use Fam invitation",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "Authenticated account; optional account binding; owner/admin revalidated within Fam transaction",
+        "confirmation": "Explicit Revoke action in Fam invitation UI; not an assistant tool",
+        "reversibility": "Revocation deletes the pending link; issue a new link if needed",
+        "evidence": "src/app/api/fam/invite/route.ts"
+      },
+      {
+        "route": "/fam/invite",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [
+          "fam.invites.propose"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/invite"
+      },
+      {
+        "method": "POST",
+        "route": "/fam/invite/preview",
+        "operation": "Preview a single-use Fam invitation",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "Authenticated account; optional account binding; unexpired pending link and active owner/admin issuer required",
+        "confirmation": "Read-only preview; separate explicit confirmation required to join",
+        "reversibility": "Read-only; no membership mutation",
+        "evidence": "src/app/api/fam/invite/preview/route.ts"
+      },
+      {
+        "route": "/fam/invite/respond",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/invite/respond"
+      },
+      {
+        "route": "/fam/mine",
+        "method": "GET",
+        "domain": "fam",
+        "assistantCapabilities": [
+          "fam.memberships.read"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /fam/mine"
+      },
+      {
+        "route": "/fam/rankings",
+        "method": "GET",
+        "domain": "fam",
+        "assistantCapabilities": [
+          "fam.memberships.read"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /fam/rankings"
+      },
+      {
+        "route": "/fam/user-search",
+        "method": "GET",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /fam/user-search"
+      },
+      {
+        "route": "/fam/{famId}",
+        "method": "GET",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /fam/{famId}"
+      },
+      {
+        "route": "/fam/{famId}/achievements",
+        "method": "GET",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /fam/{famId}/achievements"
+      },
+      {
+        "route": "/fam/{famId}/activity",
+        "method": "GET",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /fam/{famId}/activity"
+      },
+      {
+        "route": "/fam/{famId}/analytics",
+        "method": "GET",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /fam/{famId}/analytics"
+      },
+      {
+        "route": "/fam/{famId}/challenges",
+        "method": "GET",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /fam/{famId}/challenges"
+      },
+      {
+        "route": "/fam/{famId}/challenges",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [
+          "fam.challenges.propose"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/{famId}/challenges"
+      },
+      {
+        "route": "/fam/{famId}/delete",
+        "method": "DELETE",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "DELETE /fam/{famId}/delete"
+      },
+      {
+        "route": "/fam/{famId}/goals",
+        "method": "GET",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /fam/{famId}/goals"
+      },
+      {
+        "route": "/fam/{famId}/goals",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [
+          "fam.goals.propose"
+        ],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/{famId}/goals"
+      },
+      {
+        "route": "/fam/{famId}/kick",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/{famId}/kick"
+      },
+      {
+        "route": "/fam/{famId}/leave",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/{famId}/leave"
+      },
+      {
+        "route": "/fam/{famId}/season",
+        "method": "GET",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /fam/{famId}/season"
+      },
+      {
+        "route": "/fam/{famId}/transfer-ownership",
+        "method": "POST",
+        "domain": "fam",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /fam/{famId}/transfer-ownership"
+      },
+      {
+        "route": "/mobile/health",
+        "method": "GET",
+        "domain": "native-health",
+        "assistantCapabilities": [],
+        "status": "not-applicable",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "public health/status handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /mobile/health"
+      },
+      {
+        "route": "/session/active-device",
+        "method": "POST",
+        "domain": "authentication",
+        "assistantCapabilities": [],
+        "status": "intentionally-restricted",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "Authenticated account binding and ownership credentials",
+        "confirmation": "Internal device ownership lifecycle; never assistant-callable",
+        "reversibility": "Release or expiration permits subsequent acquisition",
+        "evidence": "Route implemented; ownership integration verification pending",
+        "operation": "POST /session/active-device"
+      },
+      {
+        "route": "/stats/daylogs",
+        "method": "GET",
+        "domain": "stats",
+        "assistantCapabilities": [
+          "productivity.history.read"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "unavailable",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /stats/daylogs"
+      },
+      {
+        "route": "/sync/pull",
+        "method": "GET",
+        "domain": "sync",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "not directly offline; local outbox is separate",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "GET /sync/pull"
+      },
+      {
+        "route": "/sync/push",
+        "method": "POST",
+        "domain": "sync",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "not directly offline; local outbox is separate",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /sync/push"
+      },
+      {
+        "route": "/sync/realtime-token",
+        "method": "GET",
+        "domain": "sync",
+        "assistantCapabilities": [],
+        "status": "partial",
+        "target": "server",
+        "offline": "unavailable; incremental HTTP pull remains the fallback",
+        "authorization": "authenticated account-header match; short-lived account-scoped token; browser key restricted to anon/publishable keys",
+        "confirmation": "read-only",
+        "reversibility": "not applicable",
+        "evidence": "local token and browser integration tests pass with Realtime disabled; hosted Supabase delivery is unverified",
+        "operation": "GET /sync/realtime-token"
+      },
+      {
+        "route": "/tasks/complete",
+        "method": "POST",
+        "domain": "tasks",
+        "assistantCapabilities": [
+          "tasks.complete"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "not directly offline; local outbox is separate",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /tasks/complete"
+      },
+      {
+        "route": "/tasks/create",
+        "method": "POST",
+        "domain": "tasks",
+        "assistantCapabilities": [
+          "tasks.create",
+          "habits.create.offline"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "not directly offline; local outbox is separate",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /tasks/create"
+      },
+      {
+        "route": "/tasks/delete",
+        "method": "DELETE",
+        "domain": "tasks",
+        "assistantCapabilities": [
+          "tasks.delete"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "not directly offline; local outbox is separate",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "DELETE /tasks/delete"
+      },
+      {
+        "route": "/tasks/uncomplete",
+        "method": "POST",
+        "domain": "tasks",
+        "assistantCapabilities": [
+          "tasks.progress.undo"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "not directly offline; local outbox is separate",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "POST /tasks/uncomplete"
+      },
+      {
+        "route": "/tasks/update",
+        "method": "PATCH",
+        "domain": "tasks",
+        "assistantCapabilities": [
+          "tasks.update",
+          "habits.repeat-days.update.offline"
+        ],
+        "status": "implemented",
+        "target": "server",
+        "offline": "not directly offline; local outbox is separate",
+        "authorization": "authenticated account-scoped handler",
+        "confirmation": "operation-specific UI/API confirmation; assistant preview/approval only where listed",
+        "reversibility": "operation-specific; see domain matrix and underlying route/service",
+        "evidence": "route source inspected; E2E evidence is separately stated in the domain matrix",
+        "operation": "PATCH /tasks/update"
+      }
+    ],
+    "apiOperationCount": 85,
+    "sourceInventoryPaths": [
+      "src/app/api/assistant/approve/cancel/route.ts",
+      "src/app/api/assistant/approve/route.ts",
+      "src/app/api/assistant/availability/route.ts",
+      "src/app/api/assistant/chat/route.ts",
+      "src/app/api/assistant/connection/probe/route.ts",
+      "src/app/api/assistant/connection/route.ts",
+      "src/app/api/assistant/memory/route.ts",
+      "src/app/api/assistant/receipt/route.ts",
+      "src/app/api/assistant/reminders/[reminderId]/delivery/route.ts",
+      "src/app/api/assistant/reminders/[reminderId]/route.ts",
+      "src/app/api/assistant/reminders/route.ts",
+      "src/app/api/assistant/routines/[routineId]/run/route.ts",
+      "src/app/api/assistant/routines/route.ts",
+      "src/app/api/assistant/rules/events/receipt/route.ts",
+      "src/app/api/assistant/rules/events/route.ts",
+      "src/app/api/assistant/rules/route.ts",
+      "src/app/api/assistant/sessions/route.ts",
+      "src/app/api/assistant/workflow/cancel/route.ts",
+      "src/app/api/assistant/workflow/device/route.ts",
+      "src/app/api/assistant/workflow/route.ts",
+      "src/app/api/auth/[...nextauth]/route.ts",
+      "src/app/api/auth/complete-profile/route.ts",
+      "src/app/api/auth/credentials-login/route.ts",
+      "src/app/api/auth/mobile-exchange/route.ts",
+      "src/app/api/auth/mobile-logout/route.ts",
+      "src/app/api/auth/signup/route.ts",
+      "src/app/api/auth/username-available/route.ts",
+      "src/app/api/fam/[famId]/achievements/route.ts",
+      "src/app/api/fam/[famId]/activity/route.ts",
+      "src/app/api/fam/[famId]/analytics/route.ts",
+      "src/app/api/fam/[famId]/challenges/route.ts",
+      "src/app/api/fam/[famId]/delete/route.ts",
+      "src/app/api/fam/[famId]/goals/route.ts",
+      "src/app/api/fam/[famId]/kick/route.ts",
+      "src/app/api/fam/[famId]/leave/route.ts",
+      "src/app/api/fam/[famId]/route.ts",
+      "src/app/api/fam/[famId]/season/route.ts",
+      "src/app/api/fam/[famId]/transfer-ownership/route.ts",
+      "src/app/api/fam/challenges/[challengeId]/contribute/route.ts",
+      "src/app/api/fam/challenges/[challengeId]/respond/route.ts",
+      "src/app/api/fam/create/route.ts",
+      "src/app/api/fam/goals/[goalId]/contribute/route.ts",
+      "src/app/api/fam/goals/[goalId]/vote/route.ts",
+      "src/app/api/fam/invite/respond/route.ts",
+      "src/app/api/fam/invite/route.ts",
+      "src/app/api/fam/mine/route.ts",
+      "src/app/api/fam/rankings/route.ts",
+      "src/app/api/fam/user-search/route.ts",
+      "src/app/api/mobile/health/route.ts",
+      "src/app/api/session/active-device/route.ts",
+      "src/app/api/stats/daylogs/route.ts",
+      "src/app/api/sync/pull/route.ts",
+      "src/app/api/sync/push/route.ts",
+      "src/app/api/tasks/complete/route.ts",
+      "src/app/api/tasks/create/route.ts",
+      "src/app/api/tasks/delete/route.ts",
+      "src/app/api/tasks/uncomplete/route.ts",
+      "src/app/api/tasks/update/route.ts"
+    ],
+    "pageRoutes": [
+      {
+        "route": "/complete-profile",
+        "page": "src/app/complete-profile/page.tsx"
+      },
+      {
+        "route": "/dashboard",
+        "page": "src/app/dashboard/page.tsx"
+      },
+      {
+        "route": "/fam",
+        "page": "src/app/fam/page.tsx"
+      },
+      {
+        "route": "/login",
+        "page": "src/app/login/page.tsx"
+      },
+      {
+        "route": "/mobile-auth/finish",
+        "page": "src/app/mobile-auth/finish/page.tsx"
+      },
+      {
+        "route": "/mobile-auth",
+        "page": "src/app/mobile-auth/page.tsx"
+      },
+      {
+        "route": "/",
+        "page": "src/app/page.tsx"
+      },
+      {
+        "page": "src/app/fam/join/page.tsx",
+        "route": "/fam/join",
+        "status": "implemented UI; not an assistant capability",
+        "notes": "Authenticated preview and explicit join confirmation for single-use links; signed-out recipients sign in separately."
+      }
+    ],
+    "nativeBridges": [
+      {
+        "id": "KarmaApi",
+        "source": "android/app/src/main/java/com/karma/app/KarmaApi.java",
+        "operations": [
+          "open Google sign-in",
+          "clear native session",
+          "authenticated HTTP request bridge"
+        ],
+        "assistantCoverage": "not a general assistant capability; auth/session actions intentionally restricted",
+        "status": "partial",
+        "platform": "Android"
+      },
+      {
+        "id": "KarmaTheme",
+        "source": "android/app/src/main/java/com/karma/app/KarmaTheme.java",
+        "operations": [
+          "set native system bar colors"
+        ],
+        "assistantCoverage": "appearance is local catalog/toggle only; system-bar bridge is presentation plumbing",
+        "status": "not-applicable",
+        "platform": "Android"
+      },
+      {
+        "id": "KarmaSpeech",
+        "source": "android/app/src/main/java/com/karma/app/KarmaSpeech.java",
+        "operations": [
+          "wake opt-in/state",
+          "speech-to-text listen",
+          "text-to-speech speak/stop"
+        ],
+        "assistantCoverage": "voice transport into shared chat, not an independent domain operation",
+        "status": "partial",
+        "platform": "Android"
+      },
+      {
+        "id": "KarmaOcr",
+        "source": "android/app/src/main/java/com/karma/app/KarmaOcr.java",
+        "operations": [
+          "on-device OCR for images/scanned PDF pages"
+        ],
+        "assistantCoverage": "local document extraction; imported content still passes through existing assistant preview/approval",
+        "status": "partial",
+        "platform": "Android"
+      },
+      {
+        "id": "KarmaPlayback",
+        "source": "android/app/src/main/java/com/karma/app/KarmaPlayback.java",
+        "operations": [
+          "native music playback control and state"
+        ],
+        "assistantCoverage": "Offline local music controls plus bounded one-off provider and saved-routine claimed-device controls (play/pause/next/previous/status/volume/seek/shuffle/repeat); Android state comes from MediaSession snapshots. Ambience remains a separate web audio engine; physical Android verification is outstanding.",
+        "status": "partial",
+        "platform": "Android"
+      },
+      {
+        "id": "KarmaShare",
+        "source": "android/app/src/main/java/com/karma/app/KarmaShare.java",
+        "operations": [
+          "clipboard read/write",
+          "share exported chat"
+        ],
+        "assistantCoverage": "manual assistant composer interaction; not a model-callable domain capability",
+        "status": "not-applicable",
+        "platform": "Android"
+      },
+      {
+        "id": "KarmaWakeService / SkarInteractionService / SkarSessionService",
+        "source": "android/app/src/main/java/com/karma/app/KarmaWakeService.java",
+        "operations": [
+          "opt-in foreground wake listener",
+          "selected assistant-role handoff",
+          "single-utterance forwarding and recovery"
+        ],
+        "assistantCoverage": "voice entry transport; platform role, permission and acoustic recognition limit availability",
+        "status": "partial",
+        "platform": "Android"
+      }
+    ],
+    "prioritizedGaps": [
+      {
+        "rank": 1,
+        "capability": "Read active reminders and recorded device schedule/action receipts in chat",
+        "status": "implemented-in-this-milestone",
+        "priorityReason": "Frequent hands-free status question, read-only and low risk, reuses the authenticated reminder query and gives clear evidence limits.",
+        "validation": "Production chat route with synthetic provider output and disposable PostgreSQL; no mutation; account isolation asserted."
+      },
+      {
+        "rank": 2,
+        "capability": "Create reminders through provider plans and cancel them through owning-device action receipts",
+        "status": "partial-provider-create; device-local-cancel",
+        "priorityReason": "Creation reuses account-scoped authenticated persistence with idempotency; cancellation must reach the exact device that owns its notification ID and remains a local explicit action."
+      },
+      {
+        "rank": 3,
+        "capability": "Query and control Focus timer state through the shared device workflow",
+        "status": "implemented-shared-contract; browser synthetic-plan acceptance passed; Android hardware pending",
+        "priorityReason": "High hands-free value; Focus start/control/status and task-link snapshots share typed provider/routine device contracts, local timer handlers, claims and state receipts.",
+        "validation": "tests/skar-device-provider-browser-acceptance.mjs exercises the request-specific typed plan through the visible authenticated browser chat, production executor, claimed-device route, actual browser Focus state and durable PostgreSQL receipts. Separate local controls are checked in the same run. Synthetic provider; no Android hardware."
+      },
+      {
+        "rank": 4,
+        "capability": "General audio controls (track, ambience, volume and playback state) as typed device capabilities",
+        "status": "partial-shared-subset; browser synthetic-plan acceptance passed for music; Android ambience and hardware pending",
+        "priorityReason": "Common hands-free use; shared contract covers music playback/status/volume and supported ambience toggles/status while platform adapters remain distinct.",
+        "validation": "Music play/pause/next/previous/status/volume/seek/shuffle/repeat and supported ambience state/toggle share bounded contracts where exposed. Focused tests cover action schemas, server semantic validation, client adapter mapping and state-matched receipts. The browser acceptance verifies actual Web Audio music state plus durable receipt for its original actions; provider/routine exact track selection, Android ambience and physical Android remain unverified."
+      },
+      {
+        "rank": 5,
+        "capability": "Assistant coverage for habit occurrence skip/restore and broader task lifecycle parity",
+        "status": "partial-occurrence-skip-restore-implemented",
+        "priorityReason": "Exact dated occurrence skip/restore reuses the version-checked service; broader task parity, account-local date semantics and integration evidence remain open."
+      },
+      {
+        "rank": 6,
+        "capability": "Fam membership/role administration through assistant",
+        "status": "intentionally-restricted-or-missing",
+        "priorityReason": "Lower frequency and higher social/account impact; role changes, leave, transfer and delete require strong confirmation."
+      },
+      {
+        "rank": 7,
+        "capability": "Analytics detail, Fam analytics and reward balance/spend queries/actions",
+        "status": "partial-fam-analytics-implemented",
+        "priorityReason": "Fam analytics reads now require an exact or selected membership; cached XP/coins/rank are readable, while reward spending requires a separate authorized action."
+      },
+      {
+        "rank": 8,
+        "capability": "Appearance settings, sync conflict repair and broader account settings",
+        "status": "partial",
+        "priorityReason": "Mostly device/UI or conflict-sensitive behavior; keep credentials and destructive account actions outside assistant."
+      }
+    ],
+    "uiOperations": [
+      {
+        "domain": "tasks",
+        "operation": "Create quest / backlog item",
+        "uiEntryPoint": [
+          "DailyBoard.tsx"
+        ],
+        "assistantCoverage": [
+          "tasks.create"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "local cached write where available; sync may be pending",
+        "authorizationAndConfirmation": "direct explicit add action",
+        "reversibilityAndRecovery": "delete is separate and approval-gated",
+        "evidence": "Task service + offline queue tests; no complete UI parity E2E."
+      },
+      {
+        "domain": "tasks",
+        "operation": "Edit task details and priority",
+        "uiEntryPoint": [
+          "DailyBoard.tsx"
+        ],
+        "assistantCoverage": [
+          "tasks.update"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "offline queue supports selected fields; server approval path online",
+        "authorizationAndConfirmation": "review/approve for assistant priority edits",
+        "reversibilityAndRecovery": "versioned receipt/undo where supported",
+        "evidence": "Task transaction and approval tests; UI parity partial."
+      },
+      {
+        "domain": "tasks",
+        "operation": "Complete or reopen task",
+        "uiEntryPoint": [
+          "DailyBoard.tsx"
+        ],
+        "assistantCoverage": [
+          "tasks.complete",
+          "tasks.progress.undo"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "offline task queue then sync",
+        "authorizationAndConfirmation": "explicit checkbox/action; assistant reopen requires approval",
+        "reversibilityAndRecovery": "progress can be undone with receipt path",
+        "evidence": "Task service and transaction tests; XP concurrency tests."
+      },
+      {
+        "domain": "tasks",
+        "operation": "Delete task",
+        "uiEntryPoint": [
+          "DailyBoard.tsx"
+        ],
+        "assistantCoverage": [
+          "tasks.delete"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server mutation; offline tombstone/sync path may apply",
+        "authorizationAndConfirmation": "confirmation and assistant approval",
+        "reversibilityAndRecovery": "not universally reversible",
+        "evidence": "Task API and approval tests; broad UI replay not verified."
+      },
+      {
+        "domain": "tasks",
+        "operation": "Search/filter/sort task lists",
+        "uiEntryPoint": [
+          "DailyBoard.tsx",
+          "BacklogPanel.tsx"
+        ],
+        "assistantCoverage": [
+          "tasks.search",
+          "tasks.search.offline"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "cached local read or online server read",
+        "authorizationAndConfirmation": "explicit query; read only",
+        "reversibilityAndRecovery": "not applicable",
+        "evidence": "Search unit tests; cached view may be stale."
+      },
+      {
+        "domain": "tasks",
+        "operation": "Create/update recurring habit",
+        "uiEntryPoint": [
+          "WeeklyPlanner.tsx",
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "habits.create.offline",
+          "habits.repeat-days.update.offline",
+          "tasks.create",
+          "tasks.update"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "local queue and server sync; online provider path",
+        "authorizationAndConfirmation": "explicit weekdays; ambiguity must clarify",
+        "reversibilityAndRecovery": "update may be versioned; occurrence exception bounded",
+        "evidence": "Recurrence and offline queue tests; UI-to-assistant parity partial."
+      },
+      {
+        "domain": "tasks",
+        "operation": "Skip/restore one habit occurrence",
+        "uiEntryPoint": [
+          "WeeklyPlanner.tsx"
+        ],
+        "assistantCoverage": [
+          "habits.occurrence.skip.restore.offline"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "offline queue and sync",
+        "authorizationAndConfirmation": "exact habit/date required",
+        "reversibilityAndRecovery": "same date can be restored",
+        "evidence": "Occurrence tests; cross-device reconciliation not fully verified."
+      },
+      {
+        "domain": "tasks",
+        "operation": "Move/schedule tasks and import timetable",
+        "uiEntryPoint": [
+          "WeeklyPlanner.tsx",
+          "ScheduleTaskModal.tsx",
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "schedule.plan.preview",
+          "schedule.plan.apply",
+          "schedule.timetable.preview",
+          "tasks.bulk_move.preview"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "local task writes queue; previews/approval server-side",
+        "authorizationAndConfirmation": "preview and explicit approval",
+        "reversibilityAndRecovery": "receipt rollback bounded by versions",
+        "evidence": "Schedule/provider/DB approval tests; physical import/OCR acceptance open."
+      },
+      {
+        "domain": "tasks",
+        "operation": "Copy/paste task between lists",
+        "uiEntryPoint": [
+          "TaskClipboardControls.tsx"
+        ],
+        "assistantCoverage": [
+          "missing"
+        ],
+        "status": "missing",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "local clipboard/task editor; sync on write",
+        "authorizationAndConfirmation": "user initiates; time clash is validated by paste flow",
+        "reversibilityAndRecovery": "copy is read-only; pasted task is a new action",
+        "evidence": "UI component and service tests; assistant paste parity not verified."
+      },
+      {
+        "domain": "focus",
+        "operation": "Start, pause, resume, reset Focus timer",
+        "uiEntryPoint": [
+          "FocusView.tsx",
+          "TaskTimer.tsx"
+        ],
+        "assistantCoverage": [
+          "local focus commands",
+          "one-off provider and saved-routine claimed-device controls"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "device-local timer",
+        "authorizationAndConfirmation": "explicit control or authorized claimed action",
+        "reversibilityAndRecovery": "pause/reset available; device state can be uncertain",
+        "evidence": "tests/skar-device-provider-browser-acceptance.mjs verifies Focus running/paused/resumed/adjusted/stopped browser state; linked start and state receipt are asserted through authenticated synthetic-provider workflow. Android hardware not tested."
+      },
+      {
+        "domain": "focus",
+        "operation": "Associate Focus with a task",
+        "uiEntryPoint": [
+          "FocusView.tsx",
+          "TaskTimer.tsx"
+        ],
+        "assistantCoverage": [
+          "routine tasks.priority.resolve + focus.start"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "device-local timer; provider path resolves server task",
+        "authorizationAndConfirmation": "exact task or highest-priority resolver; ambiguous target rejected",
+        "reversibilityAndRecovery": "association can be changed by user",
+        "evidence": "Browser UI assertion plus disposable PostgreSQL workflow/receipt assertion: tasks.priority.resolve result is linked to focus.start. Synthetic provider; Android hardware not tested."
+      },
+      {
+        "domain": "audio",
+        "operation": "Control music playback and track",
+        "uiEntryPoint": [
+          "AudioDock.tsx",
+          "useAudioDock.ts"
+        ],
+        "assistantCoverage": [
+          "assistant.audio.control (local)",
+          "routine audio.music.control"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "Android MediaSession or web player",
+        "authorizationAndConfirmation": "explicit command/control; provider device requires claim/receipt",
+        "reversibilityAndRecovery": "pause/resume; playback target can differ by platform",
+        "evidence": "tests/skar-device-provider-browser-acceptance.mjs verifies browser player changes and authenticated workflow receipt for compound pause; local chat checks status/volume/play/next/previous/pause. Synthetic provider; Android hardware not tested."
+      },
+      {
+        "domain": "audio",
+        "operation": "Play ambience simultaneously with music",
+        "uiEntryPoint": [
+          "AudioDock.tsx",
+          "useAudioDock.ts"
+        ],
+        "assistantCoverage": [
+          "missing provider capability",
+          "local UI audio engine"
+        ],
+        "status": "partial",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "Web Audio or app-local playback",
+        "authorizationAndConfirmation": "explicit local toggle",
+        "reversibilityAndRecovery": "independent channels stop separately",
+        "evidence": "Local engine tests; assistant parity/Android behavior partial."
+      },
+      {
+        "domain": "reminders",
+        "operation": "Create one-time/weekday notification",
+        "uiEntryPoint": [
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "assistant.reminders.create local UI flow"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "Android native notification plus server record",
+        "authorizationAndConfirmation": "explicit future time and OS permission",
+        "reversibilityAndRecovery": "cancel locally; delivery uncertain",
+        "evidence": "Policy/API tests; no OS delivery assertion."
+      },
+      {
+        "domain": "reminders",
+        "operation": "Inspect saved reminders and device receipt state",
+        "uiEntryPoint": [
+          "VoiceAssistantDock.tsx",
+          "GET /api/assistant/reminders"
+        ],
+        "assistantCoverage": [
+          "assistant.reminders.read"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server read; no offline provider call",
+        "authorizationAndConfirmation": "read only; account derived from auth",
+        "reversibilityAndRecovery": "not applicable",
+        "evidence": "Authenticated chat-route synthetic-provider DB integration."
+      },
+      {
+        "domain": "reminders",
+        "operation": "Cancel reminder on current device",
+        "uiEntryPoint": [
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "assistant.reminders.create local UI flow"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "device-local notification cancellation + server receipt",
+        "authorizationAndConfirmation": "explicit per-reminder button",
+        "reversibilityAndRecovery": "other device schedules may remain",
+        "evidence": "API/device receipt tests; physical notification state not verified."
+      },
+      {
+        "domain": "reminders",
+        "operation": "Create/list/disable proactive rules",
+        "uiEntryPoint": [
+          "AssistantRuleSettings.tsx",
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "bounded local rule commands",
+          "missing general provider capability"
+        ],
+        "status": "partial",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server rule and Android schedule reconciliation",
+        "authorizationAndConfirmation": "explicit phrase or settings action; version checks",
+        "reversibilityAndRecovery": "disable/soft-delete; notification delivery uncertain",
+        "evidence": "Policy/API integration and simulated receipt; hardware delivery open."
+      },
+      {
+        "domain": "routines",
+        "operation": "Draft/save/edit/enable/delete routines",
+        "uiEntryPoint": [
+          "AssistantRoutineSettings.tsx",
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "assistant.routines.draft",
+          "assistant.routines.manage"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server account storage",
+        "authorizationAndConfirmation": "explicit save/edit controls",
+        "reversibilityAndRecovery": "versioned edit and soft-delete semantics",
+        "evidence": "Routine route integration; provider natural language quality not quantified."
+      },
+      {
+        "domain": "routines",
+        "operation": "Preview/run/resume routine",
+        "uiEntryPoint": [
+          "AssistantRoutineSettings.tsx",
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "assistant.routines.run.preview",
+          "assistant.routines.manage"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server workflow plus claimed device",
+        "authorizationAndConfirmation": "explicit Run/resume confirmation",
+        "reversibilityAndRecovery": "receipt reconcile; uncertain native effect is not replayed",
+        "evidence": "Routine/DB integration; native actions simulated."
+      },
+      {
+        "domain": "assistant",
+        "operation": "Send text, voice, or attachment request",
+        "uiEntryPoint": [
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "assistant tools vary by scoped request",
+          "local parser available"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "online provider or local command path",
+        "authorizationAndConfirmation": "online consent, account auth, request validation",
+        "reversibilityAndRecovery": "cancel request; committed effects not rolled back",
+        "evidence": "Chat route/provider tests and local parser tests; live model quota varies."
+      },
+      {
+        "domain": "assistant",
+        "operation": "Approve/cancel pending proposal",
+        "uiEntryPoint": [
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "approval UI endpoints",
+          "no model-callable approval tool"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server action log/workflow",
+        "authorizationAndConfirmation": "explicit button; exact account/version/expiry",
+        "reversibilityAndRecovery": "cancel before commit; receipt reports race outcome",
+        "evidence": "Approval and workflow integrations; full chat UI acceptance partial."
+      },
+      {
+        "domain": "assistant",
+        "operation": "Inspect action receipt/workflow and undo supported action",
+        "uiEntryPoint": [
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "actions.undo.last",
+          "assistant.routines.manage"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server ledger",
+        "authorizationAndConfirmation": "request ID / target; undo itself may need approval",
+        "reversibilityAndRecovery": "bounded receipt-based recovery only",
+        "evidence": "Receipt and workflow DB tests; arbitrary undo absent."
+      },
+      {
+        "domain": "assistant",
+        "operation": "Manage consented preferences and chat sessions",
+        "uiEntryPoint": [
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "preference UI/API",
+          "assistant.sessions.sync"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "local context, optional account sync",
+        "authorizationAndConfirmation": "memory/session sync are explicit settings",
+        "reversibilityAndRecovery": "preference delete; session sync disable removes server copy",
+        "evidence": "Memory/session integration; not a general semantic memory tool."
+      },
+      {
+        "domain": "fam",
+        "operation": "Create/join/leave/delete Fam and manage membership",
+        "uiEntryPoint": [
+          "FamPageClient.tsx",
+          "FamDetailView.tsx"
+        ],
+        "assistantCoverage": [
+          "fam.memberships.read",
+          "mutation coverage missing/restricted"
+        ],
+        "status": "partial",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server only",
+        "authorizationAndConfirmation": "authenticated membership/role checks; high-impact controls explicit",
+        "reversibilityAndRecovery": "varies; ownership/delete not assistant exposed",
+        "evidence": "Fam API tests; no chat-to-admin E2E."
+      },
+      {
+        "domain": "fam",
+        "operation": "Invite member / respond to invite",
+        "uiEntryPoint": [
+          "PendingInvitesPanel.tsx",
+          "BrowseFamsPanel.tsx"
+        ],
+        "assistantCoverage": [
+          "fam.invites.propose",
+          "response UI-only"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server only",
+        "authorizationAndConfirmation": "explicit invite/respond UI and role check",
+        "reversibilityAndRecovery": "invite may be revoked by separate action",
+        "evidence": "Scoped assistant invite preview tests; full UI acceptance partial."
+      },
+      {
+        "domain": "fam",
+        "operation": "Create/vote/contribute to goals",
+        "uiEntryPoint": [
+          "FamGoalsPanel.tsx"
+        ],
+        "assistantCoverage": [
+          "fam.goals.propose",
+          "fam.goals.vote.propose",
+          "fam.goals.contribute.propose"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server only",
+        "authorizationAndConfirmation": "proposal/confirmation and membership checks",
+        "reversibilityAndRecovery": "vote/contribution effects are not generally reversible",
+        "evidence": "Capability/API tests; full chat journey partial."
+      },
+      {
+        "domain": "fam",
+        "operation": "Create/respond/contribute to challenge",
+        "uiEntryPoint": [
+          "ChallengesPanel.tsx"
+        ],
+        "assistantCoverage": [
+          "fam.challenges.propose",
+          "fam.challenges.respond.propose",
+          "fam.challenges.contribute.propose"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server only",
+        "authorizationAndConfirmation": "explicit preview/confirmation, recipient/membership checks",
+        "reversibilityAndRecovery": "contribution effects not generally reversible",
+        "evidence": "Scoped capability tests; full chat journey partial."
+      },
+      {
+        "domain": "fam",
+        "operation": "Browse activity, rankings, analytics and achievements",
+        "uiEntryPoint": [
+          "FamActivityFeed.tsx",
+          "FamRankTile.tsx",
+          "FamAnalyticsPanel.tsx",
+          "FamAchievementsPanel.tsx"
+        ],
+        "assistantCoverage": [
+          "fam.memberships.read only for scoped membership/XP",
+          "dedicated details missing"
+        ],
+        "status": "partial",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server only",
+        "authorizationAndConfirmation": "read only; membership required",
+        "reversibilityAndRecovery": "not applicable",
+        "evidence": "API/domain tests; assistant parity incomplete."
+      },
+      {
+        "domain": "analytics",
+        "operation": "View personal XP/activity/history",
+        "uiEntryPoint": [
+          "StatsPanel.tsx",
+          "ActivityChart.tsx"
+        ],
+        "assistantCoverage": [
+          "productivity.history.read"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server read; cached charts may lag",
+        "authorizationAndConfirmation": "read only",
+        "reversibilityAndRecovery": "not applicable",
+        "evidence": "Domain tests; full UI comparison not exhaustive."
+      },
+      {
+        "domain": "rewards",
+        "operation": "Receive XP/coins or view reward effect",
+        "uiEntryPoint": [
+          "RewardLayer.tsx",
+          "task completion flow"
+        ],
+        "assistantCoverage": [
+          "tasks.complete drives service",
+          "reward query detail partial"
+        ],
+        "status": "partial",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "server ledger after sync",
+        "authorizationAndConfirmation": "triggered by task completion; no assistant spend tool",
+        "reversibilityAndRecovery": "ledger correction limited",
+        "evidence": "Task transaction/concurrency tests."
+      },
+      {
+        "domain": "appearance",
+        "operation": "Select theme, show wallpaper, animate characters",
+        "uiEntryPoint": [
+          "ThemePicker.tsx",
+          "ThemeWallpaperToggle.tsx",
+          "CharacterMotionToggle.tsx"
+        ],
+        "assistantCoverage": [
+          "appearance.theme.select",
+          "appearance.local-toggles"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "local device preferences",
+        "authorizationAndConfirmation": "explicit local command/toggle",
+        "reversibilityAndRecovery": "change again locally",
+        "evidence": "Catalog/parser tests; visual themes not all device-acceptance-tested."
+      },
+      {
+        "domain": "settings",
+        "operation": "Provider, availability, voice, session sync settings",
+        "uiEntryPoint": [
+          "SettingsMenu.tsx",
+          "OpenRouterSettings.tsx",
+          "AssistantAvailabilitySettings.tsx"
+        ],
+        "assistantCoverage": [
+          "assistant.sessions.sync",
+          "other settings UI-only"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "account settings server; theme/voice local",
+        "authorizationAndConfirmation": "manual UI; credentials and account security restricted",
+        "reversibilityAndRecovery": "settings can be changed through same UI",
+        "evidence": "Settings/API tests; no assistant credential management."
+      },
+      {
+        "domain": "sync",
+        "operation": "Inspect outbox and resolve conflicts",
+        "uiEntryPoint": [
+          "SyncStatusBadge.tsx",
+          "taskApi.ts"
+        ],
+        "assistantCoverage": [
+          "sync.outbox.inspect read only",
+          "conflict repair missing"
+        ],
+        "status": "partial",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "local outbox then authenticated server",
+        "authorizationAndConfirmation": "inspection read-only; UI conflict resolution explicit",
+        "reversibilityAndRecovery": "conflict resolution versioned; no assistant retry",
+        "evidence": "Sync engine tests; cross-device conflict acceptance incomplete."
+      },
+      {
+        "domain": "navigation",
+        "operation": "Navigate tabs/pages",
+        "uiEntryPoint": [
+          "DashboardShell.tsx",
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "assistant.navigation.open"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "local UI state",
+        "authorizationAndConfirmation": "explicit destination only",
+        "reversibilityAndRecovery": "not applicable",
+        "evidence": "Parser/navigation tests; layout-specific visual behavior partial."
+      },
+      {
+        "domain": "auth",
+        "operation": "Sign in, profile completion, mobile exchange",
+        "uiEntryPoint": [
+          "AuthGate.tsx",
+          "login/complete-profile/mobile-auth pages"
+        ],
+        "assistantCoverage": [
+          "intentionally restricted",
+          "no assistant executor"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "authenticated server/network",
+        "authorizationAndConfirmation": "credential flow and platform confirmation",
+        "reversibilityAndRecovery": "account/session effects outside assistant",
+        "evidence": "Auth/security tests; external OAuth setup varies."
+      },
+      {
+        "domain": "native",
+        "operation": "Speech, wake phrase, OCR, clipboard/share, playback bridges",
+        "uiEntryPoint": [
+          "KarmaSpeech.java",
+          "KarmaWakeService.java",
+          "KarmaOcr.java",
+          "KarmaShare.java",
+          "KarmaPlayback.java"
+        ],
+        "assistantCoverage": [
+          "transport/local capability only except claimed Focus/music/reminder paths"
+        ],
+        "status": "implemented",
+        "target": "local-device-and/or-authenticated-server",
+        "offlineSupport": "Android native; some web fallbacks",
+        "authorizationAndConfirmation": "OS permission, assistant role or user gesture as applicable",
+        "reversibilityAndRecovery": "operation/platform dependent",
+        "evidence": "Build/source tests; hardware/acoustic/OS outcomes not verified in this batch. Android SpeechRecognizer does not expose app-controlled PCM for AEC; Vosk wake capture is a separate microphone owner. Acoustic barge-in is not implemented pending a single-owner capture design and hardware validation."
+      },
+      {
+        "domain": "reminders",
+        "operation": "Per-task deadline and overdue alerts",
+        "uiEntryPoint": [
+          "AssistantRuleSettings.tsx",
+          "mobile/main.tsx"
+        ],
+        "assistantCoverage": [
+          "assistant.task-deadline.notifications.local"
+        ],
+        "status": "implemented",
+        "target": "local-device",
+        "offlineSupport": "uses active account task snapshot; task mutations reconcile through the offline sync update event",
+        "authorizationAndConfirmation": "explicit local opt-in and Android notification permission",
+        "reversibilityAndRecovery": "stale schedule IDs cancelled on completion/deletion/reschedule/account switch; dismissed IDs are not replayed",
+        "evidence": "Pure schedule/reconciliation tests cover lead times, timezone, quiet hours, dedupe and task lifecycle. OS delivery/reboot/physical behavior unverified."
+      },
+      {
+        "domain": "assistant",
+        "operation": "Contextual Focus and schedule-gap suggestions",
+        "uiEntryPoint": [
+          "AssistantRuleSettings.tsx",
+          "mobile/main.tsx",
+          "Focus.tsx"
+        ],
+        "assistantCoverage": [
+          "assistant.contextual.suggestions.local"
+        ],
+        "status": "implemented",
+        "target": "local-device-advisory",
+        "offlineSupport": "cached task/schedule state; event-triggered and deterministic",
+        "authorizationAndConfirmation": "explicit opt-in; read-only suggestion; quiet hours and daily cap",
+        "reversibilityAndRecovery": "dismiss/cancel notification; no application mutation",
+        "evidence": "Pure tests cover event selection, caps, deduplication and quiet hours. Notification delivery and physical Android effects unverified."
+      },
+      {
+        "domain": "assistant",
+        "operation": "Structured offline intent and clause interpretation",
+        "uiEntryPoint": [
+          "VoiceAssistantDock.tsx"
+        ],
+        "assistantCoverage": [
+          "assistant.interpretation.structured.offline",
+          "existing local task/habit commands"
+        ],
+        "status": "implemented-bounded",
+        "target": "local-account-projection-and-outbox",
+        "offlineSupport": "deterministic local grammar and existing IndexedDB outbox",
+        "authorizationAndConfirmation": "mutations require complete supported clauses and exact unique task targets; unsupported/negated/ambiguous compounds queue nothing",
+        "reversibilityAndRecovery": "existing outbox mutation IDs, expected versions and sync recovery apply",
+        "evidence": "Focused parser/routing/outbox tests; software-level only, no live-model or physical acceptance."
+      }
+    ],
+    "uiOperationCount": 39
+  }
+}

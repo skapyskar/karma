@@ -1,0 +1,151 @@
+{
+  "runDate": "2026-12-13T07:08:46.633Z",
+  "environment": {
+    "app": "temporary local Next.js worktree",
+    "database": "karma_test",
+    "provider": "request-specific synthetic fixture",
+    "browser": "headless Chromium",
+    "connectionIndicator": "Playwright supplied synthetic connected/enabled state; authenticated chat API used the local fixture endpoint"
+  },
+  "voiceEntry": {
+    "mode": "synthetic browser SpeechRecognition transcript",
+    "transcriptReachedChatRoute": true,
+    "confidence": 0.98
+  },
+  "request": "Find my highest-priority task, start a 25-minute Focus session linked to it, then pause music.",
+  "providerTaskFollowUp": {
+    "searchMatched": true,
+    "followupMatched": true,
+    "followupPath": "provider re-resolution after cache miss",
+    "taskIdResolvedFromSearch": true,
+    "taskCompleted": true
+  },
+  "proposedPlan": {
+    "version": 1,
+    "objective": "Start Focus linked to the account's highest-priority open task, then pause music.",
+    "userConstraints": [
+      "Use the actual highest-priority task",
+      "Link Focus to that task",
+      "Pause music after Focus starts"
+    ],
+    "constraints": {
+      "maxSteps": 8,
+      "validateAllBeforeExecution": true
+    },
+    "steps": [
+      {
+        "id": "resolve-priority",
+        "capabilityId": "tasks.priority.resolve",
+        "input": {},
+        "dependsOn": []
+      },
+      {
+        "id": "start-focus",
+        "capabilityId": "focus.start",
+        "input": {
+          "minutes": 25,
+          "taskSelection": "highest_priority",
+          "taskId": {
+            "$result": {
+              "stepId": "resolve-priority",
+              "path": "task.id"
+            }
+          },
+          "taskTitle": {
+            "$result": {
+              "stepId": "resolve-priority",
+              "path": "task.title"
+            }
+          }
+        },
+        "dependsOn": [
+          "resolve-priority"
+        ]
+      },
+      {
+        "id": "pause-music",
+        "capabilityId": "audio.music.control",
+        "input": {
+          "channel": "music",
+          "action": "pause"
+        },
+        "dependsOn": [
+          "start-focus"
+        ]
+      }
+    ]
+  },
+  "preExecution": {
+    "planSteps": 0,
+    "targetTier": "S",
+    "taskMutationReceipts": 0
+  },
+  "browserEffects": {
+    "focus": "running",
+    "durationSeconds": 1500,
+    "linkedTaskTitle": "Synthetic top priority for Focus acceptance",
+    "music": "paused"
+  },
+  "workflow": {
+    "status": "COMMITTED",
+    "steps": [
+      {
+        "capabilityId": "tasks.priority.resolve",
+        "state": "COMPLETED"
+      },
+      {
+        "capabilityId": "focus.start",
+        "state": "COMPLETED"
+      },
+      {
+        "capabilityId": "audio.music.control",
+        "state": "COMPLETED"
+      }
+    ]
+  },
+  "durableReceipts": [
+    {
+      "capability": "focus.start",
+      "state": {
+        "state": "running",
+        "taskTitle": "Synthetic top priority for Focus acceptance",
+        "durationSeconds": 1500,
+        "remainingSeconds": 1500
+      }
+    },
+    {
+      "capability": "audio.music.control",
+      "state": {
+        "volume": 65,
+        "playing": false,
+        "shuffle": false,
+        "duration": 182.021224,
+        "repeatMode": "all",
+        "currentTime": 3.671655
+      }
+    }
+  ],
+  "browserControlChecks": [
+    "provider task search → cache-missing conversational reference → online re-resolution; PostgreSQL state verified",
+    "local task completion and latest-turn follow-up; PostgreSQL state verified",
+    "natural task reference clarification and selected completion; PostgreSQL state verified",
+    "compound metadata cache miss reaches provider; no task mutation before confirmation",
+    "Focus remaining-time query",
+    "Focus pause",
+    "Focus resume",
+    "Focus duration adjustment",
+    "Focus stop",
+    "Music status and volume",
+    "Music play, next, previous, and pause",
+    "conversational preference save/read/correction/removal; persisted row verified",
+    "Missing Focus handler reports unavailable without starting a timer",
+    "Missing audio handler reports unavailable without claiming a pause",
+    "provider network failure is disclosed; no task side effect",
+    "provider-disabled compound clarification; no request and no persisted mutation",
+    "online AI remains disabled until an account-level provider connection exists",
+    "memory-disabled ephemeral preference lifecycle; correction/removal and new-session expiry, no durable row",
+    "same-browser account switch; assistant backlog remains account-scoped"
+  ],
+  "provider": "synthetic fixture; no live model call",
+  "hardware": "Android not exercised"
+}

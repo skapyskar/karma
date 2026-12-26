@@ -92,3 +92,12 @@ src/lib/api.ts            ← route auth helper + daily habit seeding
 src/app/api/tasks/*       ← create / complete / uncomplete / update / delete
 src/app/dashboard/*       ← the HUD
 ```
+
+## Version 0.2.0
+
+Karma 0.2.0 incorporates the GitGud v4.0.0 foundation at
+`19411d8daa631efee16557aa0b4499d60ab56b5c`. The Android build uses
+`com.karma.app`. Set `KARMA_API_ORIGIN` to a dedicated Karma HTTPS origin
+before running `npm run mobile:build`. Configure separate Karma database,
+OAuth and assistant provider credentials. The local model bundle is optional
+and requires its own model files and license review.
