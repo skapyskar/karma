@@ -1,4 +1,4 @@
-import { TaskTier } from "../../prisma/generated/client";
+import type { TaskTier } from "../../prisma/generated/client";
 
 /**
  * ──────────────────────────────────────────────────────────────
@@ -126,6 +126,17 @@ export function rankForLevel(level: number): { title: string; next: { title: str
     }
   }
   return { title: current.title, next };
+}
+
+/** Format an account-scoped cached progress snapshot without implying server freshness. */
+export function formatProgressSummary(input: { xp: number; coins: number; streakDays: number; synced: boolean }): string {
+  const xp = Math.max(0, Math.floor(input.xp));
+  const coins = Math.max(0, Math.floor(input.coins));
+  const streakDays = Math.max(0, Math.floor(input.streakDays));
+  const progress = levelProgress(xp);
+  const rank = rankForLevel(progress.level);
+  const pending = input.synced ? "" : " Your device also has changes waiting to sync.";
+  return `Your last synced totals: level ${progress.level} · ${rank.title}, ${xp} XP, ${coins} coins, and a ${streakDays}-day streak. ${progress.remaining} XP to the next level.${pending}`;
 }
 
 /** Coins earned alongside XP (spendable currency, 1 coin per 10 XP). */

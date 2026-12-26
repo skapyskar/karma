@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { activeDeviceLostResponse, withActiveDeviceWrite } from "@/lib/activeDeviceRequest";
 import { requireUser } from "@/lib/api";
-import { FAM_FREE_LIMIT, FAM_CREATION_COST, spendCoins } from "@/lib/fam";
+import { FAM_FREE_LIMIT, FAM_CREATION_COST } from "@/lib/fam-constants";
 
 export async function POST(request: Request) {
   try {
@@ -17,28 +17,40 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Fam name is required (max 60 chars)" }, { status: 400 });
     }
 
-    const ownedCount = await prisma.fam.count({ where: { ownerId: user.id } });
-    const isFree = ownedCount < FAM_FREE_LIMIT;
-
-    if (!isFree) {
-      const spent = await spendCoins(user.id, FAM_CREATION_COST);
-      if (!spent) {
-        return NextResponse.json({ error: "Not enough coins to create another Fam" }, { status: 402 });
+    // Count, conditional debit, and creation must commit together. Serializable
+    // isolation detects competing quota reads; only known rolled-back conflicts
+    // are retried (never retry an ambiguous network/commit failure).
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const result = await withActiveDeviceWrite(user.id, async tx => {
+          const ownedCount = await tx.fam.count({ where: { ownerId: user.id } });
+          const costPaid = ownedCount < FAM_FREE_LIMIT ? 0 : FAM_CREATION_COST;
+          if (costPaid > 0) {
+            const spent = await tx.user.updateMany({
+              where: { id: user.id, coins: { gte: costPaid } },
+              data: { coins: { decrement: costPaid } },
+            });
+            if (spent.count !== 1) return null;
+          }
+          const fam = await tx.fam.create({
+            data: {
+              name, description, icon, ownerId: user.id,
+              memberships: { create: { userId: user.id, role: "OWNER" } },
+            },
+          });
+          return { fam, costPaid };
+        }, { isolationLevel: "Serializable" });
+        if (!result) return NextResponse.json({ error: "Not enough coins to create another Fam" }, { status: 402 });
+        return NextResponse.json({ success: true, ...result });
+      } catch (err) {
+        if (!(typeof err === "object" && err !== null && "code" in err && err.code === "P2034")) throw err;
+        if (attempt === 3) return NextResponse.json({ error: "Fam creation conflicted with another change. Please retry." }, { status: 409 });
       }
     }
-
-    const fam = await prisma.fam.create({
-      data: {
-        name,
-        description,
-        icon,
-        ownerId: user.id,
-        memberships: { create: { userId: user.id, role: "OWNER" } },
-      },
-    });
-
-    return NextResponse.json({ success: true, fam, costPaid: isFree ? 0 : FAM_CREATION_COST });
+    return NextResponse.json({ error: "Fam creation could not complete. Please retry." }, { status: 409 });
   } catch (err) {
+    const lost = activeDeviceLostResponse(err);
+    if (lost) return lost;
     console.error("Create fam error:", err);
     return NextResponse.json({ error: "Failed to create Fam" }, { status: 500 });
   }

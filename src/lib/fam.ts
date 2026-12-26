@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { dayStart } from "@/lib/dates";
-import type { FamRole, FamActivityType } from "../../prisma/generated/client";
+import type { FamRole, FamActivityType, Prisma } from "../../prisma/generated/client";
 
 export { FAM_FREE_LIMIT, FAM_CREATION_COST, DEFAULT_INVITE_EXPIRY_DAYS } from "./fam-constants";
 
 /** Fetch a user's membership row for a Fam, or null if they aren't a member. */
-export async function getMembership(userId: string, famId: string) {
-  return prisma.famMembership.findUnique({
+export async function getMembership(userId: string, famId: string, client: Pick<Prisma.TransactionClient, "famMembership"> = prisma) {
+  return client.famMembership.findUnique({
     where: { userId_famId: { userId, famId } },
   });
 }
@@ -19,12 +19,13 @@ export async function getMembership(userId: string, famId: string) {
 export async function requireRole(
   userId: string,
   famId: string,
-  allowed: FamRole[]
+  allowed: FamRole[],
+  client: Pick<Prisma.TransactionClient, "famMembership"> = prisma
 ): Promise<
   | { membership: NonNullable<Awaited<ReturnType<typeof getMembership>>>; error?: undefined }
   | { membership?: undefined; error: NextResponse }
 > {
-  const membership = await getMembership(userId, famId);
+  const membership = await getMembership(userId, famId, client);
   if (!membership) {
     return { error: NextResponse.json({ error: "Not a member of this Fam" }, { status: 403 }) };
   }
@@ -51,9 +52,10 @@ export async function logActivity(
   famId: string,
   type: FamActivityType,
   message: string,
-  actorId?: string
+  actorId?: string,
+  client: Pick<Prisma.TransactionClient, "famActivity"> = prisma
 ): Promise<void> {
-  await prisma.famActivity.create({
+  await client.famActivity.create({
     data: { famId, type, message, actorId: actorId ?? null },
   });
 }
@@ -78,26 +80,29 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
  * events that could plausibly change the outcome (goal completed, member joined) —
  * it's cheap and idempotent (unique constraint on famId+key guards double-unlocks).
  */
-export async function checkAndUnlockAchievements(famId: string): Promise<void> {
+export async function checkAndUnlockAchievements(
+  famId: string,
+  client: Pick<Prisma.TransactionClient, "famMembership" | "famGoal" | "famAchievement" | "user" | "famActivity"> = prisma
+): Promise<void> {
   const [xp, memberCount, completedGoalCount, alreadyUnlocked] = await Promise.all([
-    famLifetimeXP(famId),
-    prisma.famMembership.count({ where: { famId } }),
-    prisma.famGoal.count({ where: { famId, status: "COMPLETED" } }),
-    prisma.famAchievement.findMany({ where: { famId }, select: { key: true } }),
+    famLifetimeXP(famId, client),
+    client.famMembership.count({ where: { famId } }),
+    client.famGoal.count({ where: { famId, status: "COMPLETED" } }),
+    client.famAchievement.findMany({ where: { famId }, select: { key: true } }),
   ]);
 
   const unlockedKeys = new Set(alreadyUnlocked.map((a) => a.key));
   const ctx = { fam: { xp }, memberCount, completedGoalCount };
 
-  for (const def of ACHIEVEMENT_DEFS) {
-    if (unlockedKeys.has(def.key)) continue;
-    if (!def.check(ctx)) continue;
-    try {
-      await prisma.famAchievement.create({ data: { famId, key: def.key } });
-      await logActivity(famId, "ACHIEVEMENT_UNLOCKED", `Achievement unlocked: ${def.label}`);
-    } catch {
-      // Unique constraint race — another request already unlocked it, ignore.
-    }
+  const newlyEligible = ACHIEVEMENT_DEFS.filter(def => !unlockedKeys.has(def.key) && def.check(ctx));
+  if (!newlyEligible.length) return;
+  const inserted = await client.famAchievement.createMany({
+    data: newlyEligible.map(({ key }) => ({ famId, key })),
+    skipDuplicates: true,
+  });
+  if (!inserted.count) return;
+  for (const def of newlyEligible) {
+    await logActivity(famId, "ACHIEVEMENT_UNLOCKED", `Achievement unlocked: ${def.label}`, undefined, client);
   }
 }
 
@@ -249,8 +254,11 @@ export async function famHabitDistribution(famId: string): Promise<Array<{ categ
  * separately-maintained counter) — this is the actual source of truth
  * for anything that needs a real, current lifetime total.
  */
-export async function famLifetimeXP(famId: string): Promise<number> {
-  const members = await prisma.famMembership.findMany({
+export async function famLifetimeXP(
+  famId: string,
+  client: Pick<Prisma.TransactionClient, "famMembership" | "user"> = prisma
+): Promise<number> {
+  const members = await client.famMembership.findMany({
     where: { famId },
     include: { user: { select: { xp: true } } },
   });

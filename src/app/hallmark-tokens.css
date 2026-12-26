@@ -1,0 +1,44 @@
+/* Hallmark · v2.0.0 · theme: custom · Karma palette library · genre: modern-minimal · redesign: all surfaces · modes: 21 curated variants · signature: living mascot system */
+/* Hallmark · pre-emit critique: P4 H5 E4 S4 R5 V3 · weakest: V, the layout stays in place; reserve palette contrast for actions and give each preset its own original Karma mascot. */
+:root {
+  --field-font: system-ui, sans-serif;
+  --field-figures: ui-monospace, monospace;
+  --field-radius: .625rem;
+  --field-limit: 86rem;
+  --field-space: clamp(1rem, 4vw, 3.5rem);
+
+  /* Earthy Minimal is the safe pre-hydration default; the boot script replaces
+     these token values with the user's selected preset before first paint. */
+  --field-paper: #f8f6ee;
+  --field-sheet: #f0e9da;
+  --field-well: color-mix(in srgb, #f0e9da 93%, #2e3a2f);
+  --field-hover: color-mix(in srgb, #f0e9da 84%, #6b7f5b);
+  --field-ink: #2e3a2f;
+  --field-quiet: #59644f;
+  --field-muted: #53604a;
+  --field-rule: #d9c9b2;
+  --field-control: #59644f;
+  --field-action: #2e3a2f;
+  --field-action-wash: color-mix(in srgb, #2e3a2f 18%, #f0e9da);
+  --field-button: #6b7f5b;
+  --field-button-hover: #53674a;
+  --field-button-text: #060b05;
+  --field-reward: #2e3a2f;
+  --field-info: #2e3a2f;
+  --field-priority: #2e3a2f;
+  --field-night-ink: var(--field-ink);
+  --field-night-quiet: var(--field-quiet);
+  --field-night-action: var(--field-action);
+  --field-night-reward: var(--field-reward);
+  --field-night-info: var(--field-info);
+  --field-night-priority: var(--field-priority);
+  --field-danger: #a93432;
+  --field-scrim: color-mix(in srgb, #f8f6ee 82%, transparent);
+  --field-plate: var(--field-sheet);
+  --field-plate-rule: var(--field-rule);
+  --field-clear: transparent;
+  --field-scene: url("/wallpaper1.svg");
+}
+
+html[data-mode="light"] { color-scheme: light; }
+html[data-mode="dark"] { color-scheme: dark; }

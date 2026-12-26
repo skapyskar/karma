@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { activeDeviceLostResponse } from "@/lib/activeDeviceRequest";
+import { withFamMembershipTransaction } from "@/lib/famMembershipTransaction";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/api";
 import { requireRole, logActivity } from "@/lib/fam";
@@ -34,9 +36,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ fam
     if (error) return error;
     const { famId } = await params;
 
-    const roleCheck = await requireRole(user.id, famId, ["OWNER", "ADMIN", "MEMBER"]);
-    if (roleCheck.error) return roleCheck.error;
-
     const body = await request.json();
     const description = typeof body?.description === "string" ? body.description.trim() : "";
     const targetValue = Number(body?.targetValue);
@@ -48,14 +47,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ fam
       return NextResponse.json({ error: "targetValue must be a positive number" }, { status: 400 });
     }
 
-    const goal = await prisma.famGoal.create({
-      data: { famId, proposedById: user.id, description, targetValue },
+    return await withFamMembershipTransaction(user.id, famId, async tx => {
+      const roleCheck = await requireRole(user.id, famId, ["OWNER", "ADMIN", "MEMBER"], tx);
+      if (roleCheck.error) return roleCheck.error;
+
+      const goal = await tx.famGoal.create({
+        data: { famId, proposedById: user.id, description, targetValue },
+      });
+
+      await logActivity(famId, "GOAL_PROPOSED", `A goal was proposed: "${description}"`, user.id, tx);
+
+      return NextResponse.json({ success: true, goal });
     });
-
-    await logActivity(famId, "GOAL_PROPOSED", `A goal was proposed: "${description}"`, user.id);
-
-    return NextResponse.json({ success: true, goal });
   } catch (err) {
+    const lost = activeDeviceLostResponse(err);
+    if (lost) return lost;
     console.error("Propose goal error:", err);
     return NextResponse.json({ error: "Failed to propose goal" }, { status: 500 });
   }

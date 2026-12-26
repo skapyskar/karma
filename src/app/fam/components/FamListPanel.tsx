@@ -2,6 +2,7 @@
 
 import { Panel } from "../../components/ui";
 import { FamMembershipRow } from "../famApi";
+import Mascot from "../../components/Mascot";
 
 export default function FamListPanel({
   memberships,
@@ -15,14 +16,20 @@ export default function FamListPanel({
   return (
     <Panel title="My Fams" accent="neon">
       {memberships.length === 0 ? (
-        <p className="text-sm text-ink3">You haven&apos;t joined a Fam yet.</p>
+        <div className="field-fam-empty">
+          <div className="field-fam-companions" aria-hidden="true">
+            <Mascot pose="team" />
+          </div>
+          <strong>Your people make progress feel lighter.</strong>
+          <p>You haven&apos;t joined a Fam yet. Create one or accept an invite to build momentum together.</p>
+        </div>
       ) : (
         <div className="flex flex-col gap-2">
           {memberships.map((m) => (
             <button
               key={m.id}
               onClick={() => onSelect(m.fam.id)}
-              className={`chip chip-hover r-lg flex items-center gap-3 px-3.5 py-2.5 text-left transition-all ${
+              className={`chip chip-hover r-lg flex items-center gap-3 px-3.5 py-2.5 text-left transition-colors ${
                 selectedFamId === m.fam.id ? "border border-acc/60 shadow-[0_0_16px_var(--glow)]" : ""
               }`}
             >

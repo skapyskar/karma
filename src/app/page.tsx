@@ -1,107 +1,59 @@
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { TIER_LABELS, tierBaseXP } from "@/lib/gamification";
+import Image from "next/image";
 import Link from "next/link";
-import { Zap, Flame, Repeat, Trophy, ArrowRight, Sparkles } from "lucide-react";
-import { KarmaLogo } from "./components/KarmaLogo";
+import Mascot from "./components/Mascot";
+
+const tiers = ["S", "A", "B", "C"] as const;
+
+const features = [
+  { title: "XP for everything", body: "Every task has a tier and a reward. Beat your time limit for +25% XP." },
+  { title: "Streak multipliers", body: "Show up daily for up to a ×2 multiplier. Missing a day breaks the streak." },
+  { title: "Habits that respawn", body: "Weekly templates put habits back on your list on schedule, with bonus XP." },
+  { title: "Ranks and levels", body: "See your progress from Script Kiddie to The Compiler." },
+];
 
 export default async function Home() {
   const session = await getServerSession(authOptions);
-
-  const features = [
-    {
-      icon: Zap,
-      tint: "from-violet-500 to-fuchsia-500 shadow-fuchsia-500/30",
-      title: "XP for everything",
-      body: "Every task has a tier and a reward. Beat your time limit for +25% XP.",
-    },
-    {
-      icon: Flame,
-      tint: "from-amber-400 to-orange-500 shadow-orange-500/30",
-      title: "Streak multipliers",
-      body: "Show up daily and stack up to a ×2 multiplier. Miss a day, lose the flame.",
-    },
-    {
-      icon: Repeat,
-      tint: "from-cyan-400 to-sky-500 shadow-cyan-500/30",
-      title: "Habits that respawn",
-      body: "Weekly templates spawn fresh missions on schedule — with bonus XP.",
-    },
-    {
-      icon: Trophy,
-      tint: "from-emerald-400 to-teal-500 shadow-emerald-500/30",
-      title: "Ranks & levels",
-      body: "Climb from Script Kiddie to The Compiler. Your grind, visualized.",
-    },
-  ];
-
   return (
-    <main className="min-h-screen flex items-center justify-center relative overflow-hidden">
-      <div className="aurora" />
-      <div className="noise" />
+    <main className="field-site">
+      <header className="field-site-header field-container">
+        <div className="field-site-mark"><Image src="/skar-app-icon.png" alt="" width={36} height={36} priority /> Karma</div>
+      </header>
 
-      <div className="relative z-10 text-center px-6 py-16 max-w-5xl mx-auto">
-        <div className="animate-rise flex flex-col items-center gap-6">
-          <div className="animate-float">
-            <KarmaLogo className="w-24 h-24 md:w-28 md:h-28" />
-          </div>
-
-          <div className="inline-flex items-center gap-2 glass rounded-full px-4 py-1.5 text-xs font-medium text-ink2">
-            <Sparkles className="w-3.5 h-3.5 text-acc2" />
-            productivity, but it plays like a game
-          </div>
-
-          <h1 className="font-display text-6xl md:text-8xl font-extrabold tracking-tight leading-[0.95]">
-            <span className="text-ink">Level up</span>
-            <br />
-            <span className="grad-text">your life.</span>
-          </h1>
-
-          <p className="text-ink2 text-base md:text-lg max-w-xl leading-relaxed">
-            Turn your to-do list into a game you actually want to play — XP, streaks,
-            ranks, and habits that respawn.
+      <div className="field-stage field-container">
+        <div className="field-intro">
+          <h1>Make today<br />count.</h1>
+          <p>Finish quests, build streaks, and turn everyday work into XP.</p>
+          <Link href={session ? "/dashboard" : "/login"} className="field-action field-primary">
+            {session ? "Enter the game" : "Press start"}
+          </Link>
+          <p className="field-entry-note">
+            {session ? `Signed in as ${session.user?.name || session.user?.email}` : "Free to start with GitHub or Google."}
           </p>
+        </div>
 
-          <div className="flex flex-col items-center gap-3 mt-2">
-            <Link
-              href={session ? "/dashboard" : "/login"}
-              className="group inline-flex items-center gap-2.5 px-8 py-4 r-lg grad-primary text-white font-display font-bold text-lg glow-shadow hover:brightness-110 hover:-translate-y-0.5 transition-all"
-            >
-              {session ? "Enter the game" : "Press start"}
-              <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
-            </Link>
-            <p className="text-ink3 text-xs">
-              {session ? (
-                <span className="inline-flex items-center gap-2">
-                  <span className="w-2 h-2 bg-acc rounded-full animate-pulse" />
-                  signed in as {session.user?.name || session.user?.email}
-                </span>
-              ) : (
-                "free · sign in with GitHub or Google"
-              )}
-            </p>
+        <section className="field-reward-sheet" aria-labelledby="reward-title">
+          <div className="field-reward-heading">
+            <h2 id="reward-title">The quest ledger</h2>
+            <Mascot pose="welcome" className="field-hero-mascot" alt="Skar, the Karma snake mascot" />
           </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-16">
-          {features.map((f, i) => (
-            <div
-              key={f.title}
-              className="glass glass-hover r-xl p-5 text-left animate-rise"
-              style={{ animationDelay: `${120 + i * 80}ms` }}
-            >
-              <div
-                className={`w-11 h-11 r-lg bg-gradient-to-br ${f.tint} shadow-lg flex items-center justify-center mb-4`}
-              >
-                <f.icon className="w-5 h-5 text-white" />
-              </div>
-              <h3 className="font-display font-semibold text-ink text-[15px] mb-1.5">
-                {f.title}
-              </h3>
-              <p className="text-ink2 text-[13px] leading-relaxed">{f.body}</p>
-            </div>
-          ))}
-        </div>
+          <table>
+            <thead><tr><th scope="col">Tier</th><th scope="col">Priority</th><th scope="col">Base XP</th></tr></thead>
+            <tbody>{tiers.map(tier => <tr key={tier} data-tier={tier}>
+              <th scope="row">{tier}</th><td>{TIER_LABELS[tier]}</td><td>{tierBaseXP(tier)}</td>
+            </tr>)}</tbody>
+          </table>
+        </section>
       </div>
+
+      <section className="field-rules field-container" aria-labelledby="rules-title">
+        <h2 id="rules-title">How progress adds up</h2>
+        <dl>{features.map(({ title, body }) => <div key={title}>
+          <dt>{title}</dt><dd>{body}</dd>
+        </div>)}</dl>
+      </section>
     </main>
   );
 }

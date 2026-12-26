@@ -16,6 +16,7 @@
 # next.js
 /.next/
 /out/
+/public/skar-ocr/
 
 # production
 /build
@@ -30,9 +31,8 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# Local environment configuration
-.env*
-!.env.example
+# env files (can opt-in for committing if needed)
+.env
 
 # vercel
 .vercel
@@ -42,7 +42,6 @@ yarn-error.log*
 next-env.d.ts
 
 /src/generated/prisma
-/prisma/generated/
 
 .graphify_cache/
 
@@ -52,3 +51,10 @@ ds-bundle/
 .design-sync/.cache/
 .design-sync/learnings/
 .design-sync/node_modules
+
+/mobile-dist/
+/public/skar-ocr/
+
+/prisma/generated/
+.env*
+!.env.example

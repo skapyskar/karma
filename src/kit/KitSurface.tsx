@@ -1,27 +1,19 @@
 "use client";
 
 import React from "react";
+import { applyThemeSkin, DEFAULT_SKIN, type Skin } from "../app/components/theme";
 
-/**
- * App backdrop for kit consumers outside the Next app (previews, designs).
- * Paints the theme's base surface so ink/accent tokens read correctly;
- * skin/mode props mirror the data-attributes the app sets on <html>.
- */
+/** Small themed canvas for kit consumers and visual previews. */
 export function KitSurface({
-  skin = "aurora",
-  mode = "dark",
+  skin = DEFAULT_SKIN,
   padding = 24,
   children,
 }: {
-  skin?: "aurora" | "terminal" | "zen";
-  mode?: "dark" | "light";
+  skin?: Skin;
   padding?: number;
   children: React.ReactNode;
 }) {
-  React.useEffect(() => {
-    document.documentElement.dataset.skin = skin;
-    document.documentElement.dataset.mode = mode;
-  }, [skin, mode]);
+  React.useEffect(() => applyThemeSkin(skin), [skin]);
 
   return (
     <div

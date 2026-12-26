@@ -1,7 +1,9 @@
 "use client";
 
-import { Target, RefreshCw, X } from "lucide-react";
-import { efficiencyOf, possibleOf, DayLogLike } from "./efficiency";
+import { useEffect, useRef, useState } from "react";
+import { RefreshCw, X } from "lucide-react";
+import { dayKey } from "@/lib/dates";
+import { efficiencyOf, possibleOf, type DayLogLike } from "./efficiency";
 
 interface FullPerformanceGraphProps {
   dayLogs: DayLogLike[];
@@ -10,193 +12,63 @@ interface FullPerformanceGraphProps {
   isRefreshing?: boolean;
 }
 
-/** Expanded analytics view: 30-day efficiency line + headline stats. */
-export default function FullPerformanceGraph({
-  dayLogs,
-  onClose,
-  onRefresh,
-  isRefreshing,
-}: FullPerformanceGraphProps) {
-  const logs = [...dayLogs].reverse().slice(-30);
+export default function FullPerformanceGraph({ dayLogs, onClose, onRefresh, isRefreshing }: FullPerformanceGraphProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [selected, setSelected] = useState(29);
+  useEffect(() => { dialog.current?.showModal(); }, []);
 
-  const totalXP = logs.reduce((sum, log) => sum + log.totalXP, 0);
-  const totalTasks = logs.reduce((sum, log) => sum + log.tasksDone, 0);
-  const data = logs.map((log) => ({
-    date: log.date,
-    efficiency: efficiencyOf(log),
-    earnedXP: log.totalXP,
-    possibleXP: possibleOf(log),
-  }));
-  const avgEfficiency =
-    data.length > 0 ? Math.round(data.reduce((s, d) => s + d.efficiency, 0) / data.length) : 0;
-
-  const width = 800;
-  const height = 300;
-  const pad = { top: 20, right: 24, bottom: 36, left: 44 };
-  const gw = width - pad.left - pad.right;
-  const gh = height - pad.top - pad.bottom;
-
-  const points = data.map((d, i) => ({
-    x: pad.left + (i / Math.max(1, data.length - 1)) * gw,
-    y: pad.top + (1 - d.efficiency / 100) * gh,
-    ...d,
-  }));
-
-  const line = points.length ? `M ${points.map((p) => `${p.x} ${p.y}`).join(" L ")}` : "";
-  const area = points.length
-    ? `M ${points[0].x} ${height - pad.bottom} L ${points.map((p) => `${p.x} ${p.y}`).join(" L ")} L ${points[points.length - 1].x} ${height - pad.bottom} Z`
-    : "";
-
-  const fmt = (date: Date | string) => {
-    const d = new Date(date);
-    return `${d.getMonth() + 1}/${d.getDate()}`;
-  };
-
+  const now = new Date();
+  const byDay = new Map(dayLogs.map(log => [log.dateKey ?? dayKey(new Date(log.date)), log]));
+  const data = Array.from({ length: 30 }, (_, i) => {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29 + i);
+    const log = byDay.get(dayKey(date));
+    return { date, log, efficiency: log && possibleOf(log) > 0 ? efficiencyOf(log) : null };
+  });
+  const totalXP = data.reduce((sum, day) => sum + (day.log?.totalXP ?? 0), 0);
+  const totalTasks = data.reduce((sum, day) => sum + (day.log?.tasksDone ?? 0), 0);
+  const measured = data.flatMap(day => day.efficiency === null ? [] : [day.efficiency]);
+  const average = measured.length ? `${Math.round(measured.reduce((sum, value) => sum + value, 0) / measured.length)}%` : "—";
   const stats = [
-    { label: "avg efficiency", value: `${avgEfficiency}%`, cls: "grad-text" },
-    { label: "xp earned", value: totalXP.toLocaleString(), cls: "text-acc3" },
-    { label: "tasks cleared", value: totalTasks, cls: "text-acc2" },
+    { label: "Avg. efficiency", value: average },
+    { label: "XP earned", value: totalXP.toLocaleString() },
+    { label: "Tasks cleared", value: totalTasks.toLocaleString() },
   ];
+  const points = data.map((day, i) => ({
+    x: 2 + i * 296 / 29,
+    y: day.efficiency === null ? null : 3 + 114 * (1 - day.efficiency / 100),
+  }));
+  const line = points.map((point, i) => point.y === null ? "" :
+    `${i && points[i - 1].y !== null ? "L" : "M"}${point.x},${point.y}`).join(" ");
+  const detail = data[selected];
+  const format = (date: Date) => date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
-  return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex items-center justify-center p-4">
-      <div className="animate-rise glass r-xl shadow-[0_0_80px_var(--glow)] w-full max-w-4xl max-h-[85vh] overflow-y-auto">
-        <div
-          className="border-b border-line p-5 sticky top-0 backdrop-blur-xl z-10 flex justify-between items-center"
-          style={{ background: "color-mix(in srgb, var(--base) 85%, transparent)" }}
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 r-lg grad-primary glow-shadow flex items-center justify-center">
-              <Target className="w-5 h-5 text-white" />
-            </div>
-            <div>
-              <h2 className="font-display text-xl font-bold text-ink">Performance log</h2>
-              <p className="text-[11px] text-ink3">
-                last {logs.length} days · earned / possible XP
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5">
-            {onRefresh && (
-              <button
-                onClick={onRefresh}
-                disabled={isRefreshing}
-                className="p-2 r-md text-ink3 hover:text-ink hover:bg-[var(--chip-hover)] transition-all disabled:opacity-50"
-                title="Refresh"
-              >
-                <RefreshCw className={`w-4 h-4 ${isRefreshing ? "animate-spin" : ""}`} />
-              </button>
-            )}
-            <button
-              onClick={onClose}
-              className="p-2 r-md text-ink3 hover:text-rosy hover:bg-rosy/10 transition-all"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-3 gap-3 p-5 border-b border-line">
-          {stats.map((stat) => (
-            <div key={stat.label} className="chip r-lg p-4">
-              <div className="text-[10px] text-ink3 uppercase tracking-widest font-semibold mb-1">
-                {stat.label}
-              </div>
-              <div className={`font-display text-2xl font-extrabold ${stat.cls}`}>{stat.value}</div>
-            </div>
-          ))}
-        </div>
-
-        <div className="p-5">
-          {logs.length === 0 ? (
-            <div className="h-64 flex items-center justify-center text-ink3 text-sm">
-              no data yet — clear some tasks first
-            </div>
-          ) : (
-            <svg width="100%" viewBox={`0 0 ${width} ${height}`} className="overflow-visible">
-              <defs>
-                <linearGradient id="effFillFull" x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stopColor="var(--acc)" stopOpacity="0.35" />
-                  <stop offset="100%" stopColor="var(--acc)" stopOpacity="0" />
-                </linearGradient>
-                <linearGradient id="effStrokeFull" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="var(--acc)" />
-                  <stop offset="60%" stopColor="var(--acc2)" />
-                  <stop offset="100%" stopColor="var(--acc3)" />
-                </linearGradient>
-              </defs>
-              {[0, 25, 50, 75, 100].map((pct) => {
-                const y = pad.top + (1 - pct / 100) * gh;
-                return (
-                  <g key={pct}>
-                    <line x1={pad.left} y1={y} x2={width - pad.right} y2={y} stroke="var(--line)" />
-                    <text x={pad.left - 8} y={y + 4} fill="var(--ink3)" fontSize="10" textAnchor="end">
-                      {pct}%
-                    </text>
-                  </g>
-                );
-              })}
-
-              <path d={area} fill="url(#effFillFull)" />
-              <path
-                d={line}
-                fill="none"
-                stroke="url(#effStrokeFull)"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                style={{ filter: "drop-shadow(0 0 6px var(--glow))" }}
-              />
-
-              {points.map((p, i) => (
-                <g key={i} className="group">
-                  <circle
-                    cx={p.x}
-                    cy={p.y}
-                    r="4"
-                    fill="var(--acc2)"
-                    stroke="var(--base)"
-                    strokeWidth="1.5"
-                    className="cursor-pointer"
-                  />
-                  <g className="opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-                    <rect
-                      x={p.x - 52}
-                      y={p.y - 58}
-                      width="104"
-                      height="46"
-                      fill="var(--base)"
-                      stroke="var(--acc)"
-                      strokeOpacity="0.5"
-                      rx="10"
-                    />
-                    <text x={p.x} y={p.y - 43} fill="var(--acc)" fontSize="10" textAnchor="middle">
-                      {fmt(p.date)}
-                    </text>
-                    <text x={p.x} y={p.y - 30} fill="var(--ink)" fontSize="12" textAnchor="middle" fontWeight="bold">
-                      {p.efficiency.toFixed(1)}%
-                    </text>
-                    <text x={p.x} y={p.y - 18} fill="var(--ink3)" fontSize="9" textAnchor="middle">
-                      {p.earnedXP}/{p.possibleXP} XP
-                    </text>
-                  </g>
-                  {(i % 5 === 0 || i === points.length - 1) && (
-                    <text
-                      x={p.x}
-                      y={height - pad.bottom + 18}
-                      fill={i === points.length - 1 ? "var(--acc2)" : "var(--ink3)"}
-                      fontSize="10"
-                      textAnchor="middle"
-                    >
-                      {fmt(p.date)}
-                    </text>
-                  )}
-                </g>
-              ))}
-            </svg>
-          )}
-        </div>
-      </div>
+  return <dialog ref={dialog} className="performance-dialog" aria-labelledby="performance-title"
+    onClose={onClose} onCancel={event => { event.preventDefault(); onClose(); }}>
+    <div className="performance-header">
+      <div><h2 id="performance-title">Performance log</h2><p>Last 30 days · earned / possible XP</p></div>
+      {onRefresh && <button type="button" onClick={onRefresh} disabled={isRefreshing} aria-label="Refresh performance">
+        <RefreshCw size={18} className={isRefreshing ? "animate-spin" : ""} /></button>}
+      <button type="button" onClick={onClose} aria-label="Close performance log"><X size={20} /></button>
     </div>
-  );
+    <dl className="performance-metrics">
+      {stats.map(stat => <div key={stat.label}><dt>{stat.label}</dt><dd>{stat.value}</dd></div>)}
+    </dl>
+    <div className="performance-body">
+      <p className="performance-detail"><strong>{format(detail.date)}</strong><span>{detail.log
+        ? `${detail.log.totalXP} / ${possibleOf(detail.log)} XP` : "No activity recorded"}</span></p>
+      {measured.length > 0 ? <>
+        <div className="performance-chart">
+          <div className="performance-y-labels" aria-hidden="true">{[100, 75, 50, 25, 0].map(value => <span key={value}>{value}%</span>)}</div>
+          <svg role="img" aria-label="Daily efficiency, with gaps for days without scheduled XP" viewBox="0 0 300 120" preserveAspectRatio="none">
+            {[3, 31.5, 60, 88.5, 117].map(y => <line key={y} x1="0" x2="300" y1={y} y2={y} stroke="var(--line)" vectorEffect="non-scaling-stroke" />)}
+            <path d={line} fill="none" stroke="var(--field-info)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+            {points.map(({ x, y }, i) => y !== null && <circle key={i} cx={x} cy={y} r={i === selected ? 3 : 1.8} fill="var(--field-info)" />)}
+          </svg>
+        </div>
+        <input aria-label="Select performance day" type="range" min={0} max={29} value={selected}
+          aria-valuetext={format(detail.date)} onChange={event => setSelected(Number(event.target.value))} />
+        <div className="analysis-axis"><span>{format(data[0].date)}</span><span>Today</span></div>
+      </> : <p className="performance-empty">No scheduled XP to compare in this period.</p>}
+    </div>
+  </dialog>;
 }

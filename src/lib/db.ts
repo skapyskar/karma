@@ -9,7 +9,7 @@ const prismaClientSingleton = () => {
   const pool = new Pool(getDatabasePoolConfig(process.env));
 
   const adapter = new PrismaPg(pool);
-
+  
   return new PrismaClient({ adapter });
 };
 

@@ -2,7 +2,7 @@
 
 generator client {
   provider = "prisma-client"
-  output = "../prisma/generated"
+  output   = "../prisma/generated"
 }
 
 datasource db {
@@ -26,9 +26,9 @@ enum Category {
 }
 
 enum TaskType {
-  DAILY    // Created for today specifically
-  WEEKLY   // A template that repeats (e.g., Gym)
-  BACKLOG  // The "Dump" area
+  DAILY // Created for today specifically
+  WEEKLY // A template that repeats (e.g., Gym)
+  BACKLOG // The "Dump" area
 }
 
 enum FamRole {
@@ -71,67 +71,144 @@ enum FamChallengeStatus {
   DECLINED
 }
 
+enum ReminderStatus {
+  PENDING_DELIVERY
+  SCHEDULED
+  FAILED
+  CANCELLED
+}
+
 // -------------------- MODELS --------------------
 
+model TaskChangeClock {
+  userId   String @id
+  revision BigInt
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TaskChange {
+  userId   String
+  revision BigInt
+  taskId   String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, revision])
+}
+
+model SyncChangeClock {
+  userId   String @id
+  revision BigInt
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model SyncChange {
+  userId        String
+  revision      BigInt
+  entityType    String   @db.VarChar(64)
+  entityId      String   @db.VarChar(128)
+  operation     String   @db.VarChar(16)
+  entityVersion BigInt?
+  createdAt     DateTime @default(now())
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, revision])
+  @@index([userId, entityType, revision])
+}
+
 model User {
-  id            String    @id @default(cuid())
-  name          String?
-  email         String    @unique
-  emailVerified DateTime?
-  image         String?
+  activeDeviceLease ActiveDeviceLease?
+  taskChangeClock TaskChangeClock?
+  taskChanges     TaskChange[]
+  syncChangeClock SyncChangeClock?
+  syncChanges     SyncChange[]
+  id              String           @id @default(cuid())
+  name            String?
+  email           String           @unique
+  emailVerified   DateTime?
+  image           String?
 
   // --- Username + Password auth (links to OAuth identity) ---
-  username      String?   @unique
-  password      String?
+  username String? @unique
+  password String?
 
   // --- Gamification Stats ---
-  xp           Int       @default(0)
-  level        Int       @default(1)
-  coins        Int       @default(0)
-  honestyScore Int       @default(100)
+  xp           Int @default(0)
+  level        Int @default(1)
+  coins        Int @default(0)
+  honestyScore Int @default(100)
 
   // --- Streak Logic ---
   streakDays   Int       @default(0)
   multiplier   Float     @default(1.0)
   lastTaskDate DateTime?
 
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   // Relations
-  tasks           Task[]
-  dayLogs         DayLog[]
-  inventory       InventoryItem[]
-  accounts        Account[]
-  sessions        Session[]
-  famMemberships  FamMembership[]
-  ownedFams       Fam[]           @relation("FamOwner")
-  sentInvites     FamInvite[]     @relation("InvitedBy")
-  proposedGoals   FamGoal[]       @relation("GoalProposedBy")
-  goalVotes       FamGoalVote[]
-  famActivities   FamActivity[]
-  challengesSent     FamChallenge[] @relation("ChallengeChallenger")
-  challengesReceived FamChallenge[] @relation("ChallengeOpponent")
-  wonChallenges      FamChallenge[] @relation("ChallengeWinner")
+  tasks                Task[]
+  dayLogs              DayLog[]
+  inventory            InventoryItem[]
+  accounts             Account[]
+  sessions             Session[]
+  famMemberships       FamMembership[]
+  ownedFams            Fam[]                 @relation("FamOwner")
+  sentInvites          FamInvite[]           @relation("InvitedBy")
+  proposedGoals        FamGoal[]             @relation("GoalProposedBy")
+  goalVotes            FamGoalVote[]
+  famActivities        FamActivity[]
+  challengesSent       FamChallenge[]        @relation("ChallengeChallenger")
+  challengesReceived   FamChallenge[]        @relation("ChallengeOpponent")
+  wonChallenges        FamChallenge[]        @relation("ChallengeWinner")
+  syncMutations        SyncMutation[]
+  assistantLogs        AssistantActionLog[]
+  assistantWorkflows   AssistantWorkflow[]
+  assistantConnection  AssistantConnection?
+  assistantSettings    AssistantSettings?
+  assistantQualityReport AssistantQualityReport?
+  assistantSessions    AssistantSession[]
+  assistantMemories    AssistantMemory[]
+  assistantRoutines    AssistantRoutine[]
+  assistantRoutineRuns AssistantRoutineRun[]
+  assistantRules       AssistantRule[]
+  reminders            Reminder[]
+  taskTombstones       TaskTombstone[]
 
   @@index([email])
   @@index([username])
 }
 
-model Task {
-  id           String   @id @default(cuid())
-  userId       String
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+model TaskReward {
+  id       BigInt   @id @default(autoincrement())
+  taskId   String
+  task     Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  day      DateTime
+  tier     TaskTier
+  ticks    Int
+  xp       Int
+  coins    Int
+  finished Boolean
 
-  title        String
-  description  String?
+  @@index([taskId, id])
+}
+
+model Task {
+  rewards   TaskReward[]
+  reminders Reminder[]
+  id        String       @id @default(cuid())
+  userId    String
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  title       String
+  description String?
+  venue       String?
 
   // Type of mission
-  type         TaskType @default(DAILY)
+  type TaskType @default(DAILY)
 
   // Difficulty & Type
-  tier         TaskTier @default(C)
-  category     Category @default(LIFE)
+  tier     TaskTier @default(C)
+  category Category @default(LIFE)
 
   // Time Management
   plannedDate      DateTime
@@ -141,31 +218,33 @@ model Task {
   scheduledDate    DateTime? // For DAILY items (Which specific day is this for?)
 
   // Weekly Logic (For Templates)
-  repeatDays       String?   // Stores "0,2,4" (Sun, Tue, Thu) for Weekly templates
-  templateId       String?   // For DAILY instances spawned from a WEEKLY template
+  repeatDays String? // Stores "0,2,4" (Sun, Tue, Thu) for Weekly templates
+  templateId String? // For DAILY instances spawned from a WEEKLY template
 
   // Completion Status
-  isCompleted      Boolean   @default(false)
-  completedAt      DateTime?
+  isCompleted Boolean   @default(false)
+  isSkipped   Boolean   @default(false) // A skipped one-off occurrence of a WEEKLY template
+  completedAt DateTime?
 
   // Rewards Calculation
-  basePoints       Int       @default(10)
-  xpWorth          Int       @default(10)
-  isBonus          Boolean   @default(false) // If true, gives +10 XP (for Weekly tasks done on time)
-  timeBonus        Int       @default(0)
-  finalPoints      Int       @default(0)
+  basePoints  Int     @default(10)
+  xpWorth     Int     @default(10)
+  isBonus     Boolean @default(false) // If true, gives +10 XP (for Weekly tasks done on time)
+  timeBonus   Int     @default(0)
+  finalPoints Int     @default(0)
 
   // Duration & Expiry System
-  deadlineTime      DateTime?  // Time of day the task expires
-  allocatedDuration Int?       // Expected duration in minutes
-  durationMet       Boolean    @default(false)  // Did user complete within duration?
-  isExpired         Boolean    @default(false)  // Task was cut at deadline
+  deadlineTime      DateTime? // Time of day the task expires
+  allocatedDuration Int? // Expected duration in minutes
+  durationMet       Boolean   @default(false) // Did user complete within duration?
+  isExpired         Boolean   @default(false) // Task was cut at deadline
 
-  frequency         Int        @default(1)      // How many times to complete?
-  completedFrequency Int       @default(0)      // How many times completed so far?
+  frequency          Int @default(1) // How many times to complete?
+  completedFrequency Int @default(0) // How many times completed so far?
+  version            Int @default(1) // Optimistic concurrency version
 
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([userId, isCompleted])
   @@index([plannedDate])
@@ -173,36 +252,36 @@ model Task {
 }
 
 model DayLog {
-  id           String   @id @default(cuid())
-  userId       String
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  date         DateTime @db.Date
+  date DateTime @db.Date
 
-  totalXP      Int      @default(0)
-  tasksDone    Int      @default(0)
-  possibleXP   Int      @default(0)  // Total XP that could have been earned
+  totalXP    Int @default(0)
+  tasksDone  Int @default(0)
+  possibleXP Int @default(0) // Total XP that could have been earned
 
   // Anti-Cheat Metrics
-  cTierCount   Int      @default(0)
-  sTierCount   Int      @default(0)
+  cTierCount Int @default(0)
+  sTierCount Int @default(0)
 
-  streakAtEnd  Int      @default(0)
+  streakAtEnd Int @default(0)
 
   // Set once per day when active weekly templates are added to possibleXP
-  weeklySeeded Boolean  @default(false)
+  weeklySeeded Boolean @default(false)
 
   @@unique([userId, date])
   @@index([userId, date])
 }
 
 model InventoryItem {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  itemName  String
-  quantity  Int      @default(1)
+  itemName String
+  quantity Int    @default(1)
 
   updatedAt DateTime @updatedAt
 
@@ -210,19 +289,19 @@ model InventoryItem {
 }
 
 model Fam {
-  id          String   @id @default(cuid())
+  id          String  @id @default(cuid())
   name        String
   description String?
   icon        String?
 
-  ownerId     String
-  owner       User     @relation("FamOwner", fields: [ownerId], references: [id])
+  ownerId String
+  owner   User   @relation("FamOwner", fields: [ownerId], references: [id])
 
-  xp          Int      @default(0)
-  level       Int      @default(1)
+  xp    Int @default(0)
+  level Int @default(1)
 
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   memberships  FamMembership[]
   invites      FamInvite[]
@@ -236,11 +315,11 @@ model Fam {
 }
 
 model FamMembership {
-  id       String   @id @default(cuid())
-  userId   String
-  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  famId    String
-  fam      Fam      @relation(fields: [famId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  famId  String
+  fam    Fam    @relation(fields: [famId], references: [id], onDelete: Cascade)
 
   role     FamRole  @default(MEMBER)
   joinedAt DateTime @default(now())
@@ -250,20 +329,20 @@ model FamMembership {
 }
 
 model FamInvite {
-  id              String          @id @default(cuid())
-  famId           String
-  fam             Fam             @relation(fields: [famId], references: [id], onDelete: Cascade)
+  id    String @id @default(cuid())
+  famId String
+  fam   Fam    @relation(fields: [famId], references: [id], onDelete: Cascade)
 
   invitedUserId   String?
   invitedUsername String?
 
-  invitedById     String
-  invitedBy       User            @relation("InvitedBy", fields: [invitedById], references: [id])
+  invitedById String
+  invitedBy   User   @relation("InvitedBy", fields: [invitedById], references: [id])
 
-  status          FamInviteStatus @default(PENDING)
-  code            String          @unique @default(cuid())
-  expiresAt       DateTime
-  createdAt       DateTime        @default(now())
+  status    FamInviteStatus @default(PENDING)
+  code      String          @unique @default(cuid())
+  expiresAt DateTime
+  createdAt DateTime        @default(now())
 
   @@index([famId])
   @@index([invitedUserId])
@@ -271,34 +350,34 @@ model FamInvite {
 }
 
 model FamGoal {
-  id             String        @id @default(cuid())
-  famId          String
-  fam            Fam           @relation(fields: [famId], references: [id], onDelete: Cascade)
+  id    String @id @default(cuid())
+  famId String
+  fam   Fam    @relation(fields: [famId], references: [id], onDelete: Cascade)
 
-  proposedById   String
-  proposedBy     User          @relation("GoalProposedBy", fields: [proposedById], references: [id])
+  proposedById String
+  proposedBy   User   @relation("GoalProposedBy", fields: [proposedById], references: [id])
 
-  description    String
-  targetValue    Int
-  currentValue   Int           @default(0)
-  status         FamGoalStatus @default(PROPOSED)
+  description  String
+  targetValue  Int
+  currentValue Int           @default(0)
+  status       FamGoalStatus @default(PROPOSED)
 
-  createdAt      DateTime      @default(now())
-  activatedAt    DateTime?
-  completedAt    DateTime?
+  createdAt   DateTime  @default(now())
+  activatedAt DateTime?
+  completedAt DateTime?
 
-  votes          FamGoalVote[]
+  votes FamGoalVote[]
 
   @@index([famId, status])
 }
 
 model FamGoalVote {
-  id       String  @id @default(cuid())
-  goalId   String
-  goal     FamGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
-  userId   String
-  user     User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  approve  Boolean
+  id      String  @id @default(cuid())
+  goalId  String
+  goal    FamGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  userId  String
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  approve Boolean
 
   createdAt DateTime @default(now())
 
@@ -333,26 +412,26 @@ model FamActivity {
 // from an empty schema. ---
 
 model FamChallenge {
-  id            String              @id @default(cuid())
-  famId         String
-  fam           Fam                 @relation(fields: [famId], references: [id], onDelete: Cascade)
+  id    String @id @default(cuid())
+  famId String
+  fam   Fam    @relation(fields: [famId], references: [id], onDelete: Cascade)
 
   challengerId       String
-  challenger         User           @relation("ChallengeChallenger", fields: [challengerId], references: [id])
-  challengerProgress Int            @default(0)
+  challenger         User   @relation("ChallengeChallenger", fields: [challengerId], references: [id])
+  challengerProgress Int    @default(0)
 
-  opponentId         String
-  opponent           User           @relation("ChallengeOpponent", fields: [opponentId], references: [id])
-  opponentProgress   Int            @default(0)
+  opponentId       String
+  opponent         User   @relation("ChallengeOpponent", fields: [opponentId], references: [id])
+  opponentProgress Int    @default(0)
 
-  metric        String
-  target        Int
-  status        FamChallengeStatus  @default(PENDING)
-  winnerId      String?
-  winner        User?               @relation("ChallengeWinner", fields: [winnerId], references: [id])
+  metric   String
+  target   Int
+  status   FamChallengeStatus @default(PENDING)
+  winnerId String?
+  winner   User?              @relation("ChallengeWinner", fields: [winnerId], references: [id])
 
-  createdAt     DateTime            @default(now())
-  resolvedAt    DateTime?
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
 
   @@index([famId])
 }
@@ -368,12 +447,12 @@ model FamSeason {
 // Per-Fam per-day rollup — future base for Analytics charts and a weighted
 // global ranking algorithm (avg momentum, consistency %, etc. over time).
 model FamDailyStat {
-  id       String   @id @default(cuid())
-  famId    String
-  fam      Fam      @relation(fields: [famId], references: [id], onDelete: Cascade)
-  date     DateTime @db.Date
-  totalXP  Int      @default(0)
-  activeMemberCount Int @default(0)
+  id                String   @id @default(cuid())
+  famId             String
+  fam               Fam      @relation(fields: [famId], references: [id], onDelete: Cascade)
+  date              DateTime @db.Date
+  totalXP           Int      @default(0)
+  activeMemberCount Int      @default(0)
 
   @@unique([famId, date])
 }
@@ -381,18 +460,18 @@ model FamDailyStat {
 // --- NextAuth Models (Required) ---
 
 model Account {
-  id                 String  @id @default(cuid())
-  userId             String
-  type               String
-  provider           String
-  providerAccountId  String
-  refresh_token      String? @db.Text
-  access_token       String? @db.Text
-  expires_at         Int?
-  token_type         String?
-  scope              String?
-  id_token           String? @db.Text
-  session_state      String?
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -416,4 +495,319 @@ model VerificationToken {
   expires    DateTime
 
   @@unique([identifier, token])
+}
+
+// --- Offline Sync & Voice Assistant Audit Models ---
+
+model SyncMutation {
+  id               String   @id @default(cuid())
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientMutationId String
+  operation        String
+  entityType       String
+  entityId         String?
+  status           String   @default("APPLIED") // APPLIED | CONFLICT | REJECTED
+  responseJson     Json?
+  createdAt        DateTime @default(now())
+
+  @@unique([userId, clientMutationId])
+  @@index([userId, createdAt])
+}
+
+model AssistantActionLog {
+  id                   String             @id @default(cuid())
+  userId               String
+  user                 User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestId            String?
+  workflowId           String?
+  workflow             AssistantWorkflow? @relation(fields: [workflowId], references: [id], onDelete: SetNull)
+  operationId          String?
+  operationFingerprint String?
+  toolName             String
+  argsJson             Json
+  resultJson           Json?
+  undoJson             Json?
+  undone               Boolean            @default(false)
+  createdAt            DateTime           @default(now())
+
+  @@unique([userId, operationId])
+  @@index([userId, createdAt])
+  @@index([userId, requestId])
+  @@index([userId, workflowId])
+}
+
+model AssistantWorkflow {
+  id               String                   @id @default(cuid())
+  userId           String
+  user             User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestId        String
+  inputFingerprint String
+  status           String                   @default("RECEIVED")
+  outcomeJson      Json?
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+  completedAt      DateTime?
+  operations       AssistantActionLog[]
+  events           AssistantWorkflowEvent[]
+  steps            AssistantWorkflowStep[]
+
+  @@unique([userId, requestId])
+  @@index([userId, status, updatedAt])
+}
+
+model AssistantWorkflowEvent {
+  id          String            @id @default(cuid())
+  workflowId  String
+  workflow    AssistantWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  state       String
+  code        String
+  detailsJson Json?
+  createdAt   DateTime          @default(now())
+
+  @@index([workflowId, createdAt])
+}
+
+model AssistantWorkflowStep {
+  id               String            @id @default(cuid())
+  workflowId       String
+  workflow         AssistantWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  ordinal          Int
+  operationId      String?
+  capabilityId     String
+  inputFingerprint String
+  state            String            @default("RUNNING")
+  receiptId        String?
+  errorCode        String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  completedAt      DateTime?
+
+  @@unique([workflowId, ordinal])
+  @@unique([workflowId, operationId])
+  @@index([workflowId, state, ordinal])
+}
+
+model AssistantRoutine {
+  id             String                    @id @default(cuid())
+  userId         String
+  user           User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name           String
+  normalizedName String
+  version        Int                       @default(1)
+  enabled        Boolean                   @default(true)
+  stepsJson      Json
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
+  deletedAt      DateTime?
+  versions       AssistantRoutineVersion[]
+  runs           AssistantRoutineRun[]
+
+  @@index([userId, enabled, deletedAt])
+}
+
+model AssistantRoutineVersion {
+  id        String           @id @default(cuid())
+  routineId String
+  routine   AssistantRoutine @relation(fields: [routineId], references: [id], onDelete: Cascade)
+  version   Int
+  name      String
+  stepsJson Json
+  createdAt DateTime         @default(now())
+
+  @@unique([routineId, version])
+}
+
+model AssistantRoutineRun {
+  id             String            @id @default(cuid())
+  userId         String
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  routineId      String?
+  routine        AssistantRoutine? @relation(fields: [routineId], references: [id], onDelete: SetNull)
+  routineName    String
+  routineVersion Int
+  requestId      String
+  status         String            @default("RUNNING")
+  resultsJson    Json?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @default(now()) @updatedAt
+  completedAt    DateTime?
+
+  @@unique([userId, requestId])
+  @@index([userId, createdAt])
+  @@index([routineId, createdAt])
+}
+
+model AssistantRule {
+  id                String               @id @default(cuid())
+  userId            String
+  user              User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name              String               @db.VarChar(80)
+  triggerType       String               @db.VarChar(32)
+  actionType        String               @default("NOTIFY") @db.VarChar(24)
+  notificationTitle String               @db.VarChar(80)
+  notificationBody  String               @db.VarChar(240)
+  timeZone          String               @db.VarChar(80)
+  triggerTime       String?              @db.VarChar(5)
+  weekdays          String?              @db.VarChar(13)
+  quietHoursStart   String?              @db.VarChar(5)
+  quietHoursEnd     String?              @db.VarChar(5)
+  maxPerDay         Int                  @default(1)
+  enabled           Boolean              @default(true)
+  expiresAt         DateTime?
+  deletedAt         DateTime?
+  version           Int                  @default(1)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  events            AssistantRuleEvent[]
+
+  @@index([userId, enabled, triggerType, deletedAt])
+  @@index([userId, expiresAt, deletedAt])
+}
+
+model AssistantRuleEvent {
+  id          String        @id @default(cuid())
+  ruleId      String
+  rule        AssistantRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  eventKey    String        @db.VarChar(120)
+  triggerType String        @db.VarChar(32)
+  state       String        @default("CLAIMED") @db.VarChar(32)
+  outcome     String?       @db.VarChar(240)
+  occurredAt  DateTime
+  createdAt   DateTime      @default(now())
+  completedAt DateTime?
+
+  @@unique([ruleId, eventKey])
+  @@index([ruleId, occurredAt])
+  @@index([ruleId, state, occurredAt])
+}
+
+model AssistantConnection {
+  userId       String @id
+  user         User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  model        String
+  encryptedKey String
+}
+
+model AssistantSettings {
+  userId              String   @id
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  onlineEnabled       Boolean  @default(false)
+  memoryEnabled       Boolean  @default(false)
+  memoryAutoVersion   String?
+  sessionSyncEnabled  Boolean  @default(false)
+  sessionSyncVersion  String?
+  availabilityProfile Json?
+  updatedAt           DateTime @updatedAt
+}
+
+model AssistantSession {
+  id        String
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  starred   Boolean  @default(false)
+  messages  Json
+  updatedAt DateTime
+  createdAt DateTime @default(now())
+
+  @@id([userId, id])
+  @@index([userId, updatedAt])
+}
+
+model AssistantMemory {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind       String    @default("preference")
+  content    String    @db.VarChar(500)
+  scope      String    @default("general")
+  sourceType String    @default("explicit")
+  confidence Float     @default(1)
+  expiresAt  DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([userId, kind, updatedAt])
+  @@index([userId, expiresAt])
+}
+
+model Reminder {
+  id              String             @id @default(cuid())
+  userId          String
+  user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientRequestId String
+  title           String             @db.VarChar(200)
+  scheduledAt     DateTime
+  timeZone        String             @db.VarChar(100)
+  repeatDays      String?            @db.VarChar(13)
+  status          ReminderStatus     @default(PENDING_DELIVERY)
+  taskId          String?
+  task            Task?              @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  deliveries      ReminderDelivery[]
+
+  @@unique([userId, clientRequestId])
+  @@index([userId, status, scheduledAt])
+  @@index([taskId])
+}
+
+model ReminderDelivery {
+  id              String    @id @default(cuid())
+  reminderId      String
+  reminder        Reminder  @relation(fields: [reminderId], references: [id], onDelete: Cascade)
+  deviceId        String    @db.VarChar(64)
+  notificationId  Int
+  notificationIds Int[]     @default([])
+  status          String    @default("scheduled") @db.VarChar(24)
+  lastError       String?   @db.VarChar(240)
+  scheduledAt     DateTime?
+  deliveredAt     DateTime?
+  lastAction      String?   @db.VarChar(24)
+  lastActionAt    DateTime?
+  snoozedUntil    DateTime?
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([reminderId, deviceId])
+  @@unique([deviceId, notificationId])
+  @@index([reminderId, status])
+}
+
+model TaskTombstone {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  taskId    String
+  deletedAt DateTime @default(now())
+
+  @@unique([userId, taskId])
+  @@index([userId, deletedAt])
+}
+
+model AssistantQualityReport {
+  userId String @id
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  counts Json
+  submittedAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+model AuthAttemptLimit {
+  key       String   @id
+  count     Int
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+// Independent control-plane lease; no sync invalidation triggers.
+model ActiveDeviceLease {
+  userId     String   @id
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  holderHash String
+  leaseId    String
+  kind       String
+  expiresAt  DateTime @db.Timestamptz(3)
 }

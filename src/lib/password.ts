@@ -6,6 +6,7 @@ export interface PasswordRule {
 
 export const PASSWORD_RULES: PasswordRule[] = [
   { key: "length", label: "At least 8 characters", test: (p) => p.length >= 8 },
+  { key: "maxBytes", label: "At most 72 UTF-8 bytes", test: (p) => new TextEncoder().encode(p).length <= 72 },
   { key: "upper", label: "One uppercase letter", test: (p) => /[A-Z]/.test(p) },
   { key: "lower", label: "One lowercase letter", test: (p) => /[a-z]/.test(p) },
   { key: "number", label: "One number", test: (p) => /[0-9]/.test(p) },

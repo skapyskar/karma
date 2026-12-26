@@ -31,26 +31,28 @@ export default function FamDetailView({
   const [compareTarget, setCompareTarget] = useState<FamMemberDetail | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [notice, setNotice] = useState("");
 
   const me = members.find((m) => m.userId === currentUserId);
   const myRole = me?.role ?? "MEMBER";
   const canManage = myRole === "OWNER" || myRole === "ADMIN";
 
   const onKick = async (userId: string) => {
-    await kickMember(fam.id, userId);
-    onChanged();
+    const res = await kickMember(fam.id, userId);
+    if (res?.success) onChanged(); else setNotice("Could not remove member.");
   };
 
   const onLeave = async () => {
-    await leaveFam(fam.id);
+    const res = await leaveFam(fam.id);
     setConfirmLeave(false);
-    onDeparted();
+    if (res?.success) onDeparted(); else setNotice("Could not leave Fam.");
   };
 
   const onDelete = async () => {
-    await deleteFam(fam.id);
+    const res = await deleteFam(fam.id);
     setConfirmDelete(false);
-    onDeparted();
+    if (res?.success) onDeparted(); else setNotice("Could not delete Fam.");
   };
 
   return (
@@ -100,6 +102,10 @@ export default function FamDetailView({
         </div>
       </Panel>
 
+      <p role="status" className="text-sm text-ink3">{notice}</p>
+      {canManage && <SearchByUsernamePanel key={fam.id} famId={fam.id} account={currentUserId} />}
+      <HudButton type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "Hide Fam activity and stats" : "Load Fam activity and stats"}</HudButton>
+      {expanded && <>
       <div className="grid gap-4 lg:grid-cols-2">
         <FamGoalsPanel famId={fam.id} currentUserId={currentUserId} />
         <FamActivityFeed famId={fam.id} />
@@ -112,7 +118,7 @@ export default function FamDetailView({
 
       <FamAnalyticsPanel famId={fam.id} />
 
-      {canManage && <SearchByUsernamePanel famId={fam.id} />}
+      </>}
 
       {compareTarget && me && (
         <CompareModal a={me} b={compareTarget} onClose={() => setCompareTarget(null)} />

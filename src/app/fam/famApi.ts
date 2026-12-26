@@ -2,11 +2,11 @@
 
 /** Thin client for the /api/fam endpoints — mirrors dashboard/components/taskApi.ts's pattern. */
 
-async function call<T>(url: string, method: string, body?: unknown): Promise<T | null> {
+async function call<T>(url: string, method: string, body?: unknown, account?: string): Promise<T | null> {
   try {
     const res = await fetch(url, {
       method,
-      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+      headers: { ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(account ? { "X-Karma-Account": account } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const data = (await res.json().catch(() => null)) as T | { error: string } | null;
@@ -64,23 +64,30 @@ export function createFam(payload: { name: string; description?: string; icon?: 
   return call<{ success: boolean; fam: FamSummary; costPaid: number }>("/api/fam/create", "POST", payload);
 }
 
-export function inviteToFam(payload: { famId: string; username?: string }) {
-  return call<{ success: boolean; invite: { id: string; code: string } }>("/api/fam/invite", "POST", payload);
+export function inviteToFam(payload: { famId: string; username?: string }, account?: string) {
+  return call<{ success: boolean; invite: { id: string; code: string; expiresAt: string }; link?: string | null }>("/api/fam/invite", "POST", payload, account);
 }
 
-export function respondToInvite(payload: { inviteId: string; action: "accept" | "decline" }) {
-  return call<{ success: boolean }>("/api/fam/invite/respond", "POST", payload);
+export function respondToInvite(payload: { inviteId: string; action: "accept" | "decline" }, account?: string) {
+  return call<{ success: boolean }>("/api/fam/invite/respond", "POST", payload, account);
 }
 
-export function fetchMyFams() {
+export function previewFamInvite(inviteId: string, account: string) {
+  return call<{ success: boolean; fam: { name: string }; expiresAt: string }>("/api/fam/invite/preview", "POST", { inviteId }, account);
+}
+export function revokeFamInvite(inviteId: string, account?: string) {
+  return call<{ success: boolean }>("/api/fam/invite", "DELETE", { inviteId }, account);
+}
+
+export function fetchMyFams(account?: string) {
   return call<{ success: boolean; memberships: FamMembershipRow[]; pendingInvites: PendingInvite[] }>(
     "/api/fam/mine",
-    "GET"
+    "GET", undefined, account
   );
 }
 
-export function fetchFamDetail(famId: string) {
-  return call<{ success: boolean; fam: FamSummary; members: FamMemberDetail[] }>(`/api/fam/${famId}`, "GET");
+export function fetchFamDetail(famId: string, account?: string) {
+  return call<{ success: boolean; fam: FamSummary; members: FamMemberDetail[] }>(`/api/fam/${famId}`, "GET", undefined, account);
 }
 
 export function searchUsername(username: string) {

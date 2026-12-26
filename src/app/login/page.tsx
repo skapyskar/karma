@@ -16,9 +16,7 @@ export default async function LoginPage({ searchParams }: {
   const errorMessage = getAuthErrorMessage(Array.isArray(error) ? error[0] : error);
 
   return (
-    <main className="min-h-screen flex items-center justify-center relative overflow-hidden p-4">
-      <div className="aurora" />
-      <div className="noise" />
+    <main className="field-auth-page">
       <AuthGate errorMessage={errorMessage} />
     </main>
   );

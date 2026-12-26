@@ -8,7 +8,7 @@ import type { TaskTier } from "../../../prisma/generated/client";
 
 export const inputCls =
   "w-full chip r-md px-3.5 py-2.5 text-sm text-ink placeholder:text-ink3 " +
-  "focus:outline-none focus:border-acc/60 focus:ring-2 focus:ring-acc/25 transition-all";
+  "field-input focus:outline-none focus:ring-2 focus:ring-acc/25";
 
 export const labelCls = "block text-[11px] font-medium tracking-wide text-ink3 mb-1.5";
 
@@ -63,20 +63,17 @@ export function HudButton({
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant }) {
   const styles: Record<ButtonVariant, string> = {
-    primary: "grad-primary text-white glow-shadow hover:brightness-110 border border-white/10",
+    primary: "grad-primary border",
     ghost: "chip chip-hover text-ink2 hover:text-ink",
-    danger:
-      "bg-gradient-to-r from-rose-500 to-pink-600 text-white shadow-lg shadow-rose-500/25 hover:brightness-110 border border-white/10",
-    habit:
-      "bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-semibold shadow-lg shadow-cyan-500/25 hover:brightness-110 border border-white/10",
-    gold:
-      "bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-semibold shadow-lg shadow-amber-500/25 hover:brightness-110 border border-white/10",
+    danger: "field-secondary-action text-rosy",
+    habit: "field-secondary-action text-hab",
+    gold: "field-secondary-action text-gold",
   };
   return (
     <button
       {...props}
       className={
-        `r-md px-3.5 py-1.5 text-xs font-medium transition-all active:scale-[0.97] ` +
+        `r-md px-3.5 py-1.5 text-xs font-medium motion-safe:transition-transform active:scale-[0.97] ` +
         `hover:-translate-y-px disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-y-0 ` +
         `${styles[variant]} ${className}`
       }
@@ -97,21 +94,16 @@ export function Modal({
   accent?: "neon" | "danger" | "habit";
   wide?: boolean;
 }) {
-  const ring = {
-    neon: "shadow-[0_0_80px_var(--glow)]",
-    danger: "shadow-[0_0_80px_rgba(244,63,94,0.25)]",
-    habit: "shadow-[0_0_80px_rgba(34,211,238,0.2)]",
-  }[accent];
-
   return (
     <div
-      className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex items-center justify-center p-4"
+      className="field-overlay fixed inset-0 z-50 flex items-center justify-center p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}
     >
       <div
-        className={`animate-rise glass r-xl ${ring} w-full ${wide ? "max-w-3xl" : "max-w-md"} max-h-[85vh] overflow-y-auto p-6`}
+        data-accent={accent}
+        className={`field-dialog animate-rise glass r-xl w-full ${wide ? "max-w-3xl" : "max-w-md"} max-h-[85vh] overflow-y-auto p-6`}
       >
         {children}
       </div>

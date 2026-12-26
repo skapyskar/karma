@@ -9,6 +9,10 @@ const eslintConfig = defineConfig([
   globalIgnores([
     // Default ignores of eslint-config-next:
     ".next/**",
+    "public/skar-ocr/**",
+    "mobile-dist/**",
+    "android/app/src/main/assets/public/**",
+    "android/**/build/**",
     "out/**",
     "build/**",
     "next-env.d.ts",

@@ -3,11 +3,13 @@ import { authOptions } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { ensureTodayLog } from "@/lib/api";
-import { dayStart } from "@/lib/dates";
+import { activeDeviceEnforced } from "@/lib/activeDeviceRequest";
+import { dayKey, dayLogKey, dayStart } from "@/lib/dates";
 import { computeFamRankingScore, famMemberContribution, getFamGlobalRank } from "@/lib/fam";
 import { levelFromXP } from "@/lib/gamification";
 import RewardProvider from "../components/RewardLayer";
 import DashboardShell from "./components/DashboardShell";
+import ActiveDeviceGate from "../components/ActiveDeviceGate";
 import type { FamSummaryData } from "../fam/components/FamSummaryCard";
 
 export const dynamic = "force-dynamic";
@@ -31,7 +33,7 @@ export default async function DashboardPage() {
   // we already have, so they run concurrently with that chain instead of
   // paying their own sequential round trips.
   const [user, githubAccount, myMemberships] = await Promise.all([
-    ensureTodayLog(baseUser.id).then(() =>
+    (activeDeviceEnforced() ? Promise.resolve() : ensureTodayLog(baseUser.id)).then(() =>
       prisma.user.findUniqueOrThrow({
         where: { id: baseUser.id },
         include: {
@@ -128,8 +130,9 @@ export default async function DashboardPage() {
   }
 
   return (
+    <ActiveDeviceGate userId={user.id} enabled={activeDeviceEnforced()}>
     <RewardProvider>
-      <DashboardShell
+      <DashboardShell initialDay={dayKey()} cacheServerProps={!activeDeviceEnforced()}
         user={{
           id: user.id,
           name: user.name,
@@ -139,7 +142,7 @@ export default async function DashboardPage() {
           streakDays: user.streakDays,
           coins: user.coins,
         }}
-        dayLogs={user.dayLogs}
+        dayLogs={user.dayLogs.map(log => ({ ...log, dateKey: dayLogKey(log.date) }))}
         backlogTasks={user.tasks.filter((t) => t.type === "BACKLOG")}
         weeklyTemplates={user.tasks.filter((t) => t.type === "WEEKLY")}
         dailyTasks={user.tasks.filter((t) => t.type === "DAILY" && t.scheduledDate)}
@@ -147,5 +150,6 @@ export default async function DashboardPage() {
         famSummary={famSummary}
       />
     </RewardProvider>
+    </ActiveDeviceGate>
   );
 }

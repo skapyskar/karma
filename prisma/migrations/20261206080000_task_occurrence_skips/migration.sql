@@ -1,0 +1,2 @@
+ALTER TABLE "Task"
+ADD COLUMN "isSkipped" BOOLEAN NOT NULL DEFAULT false;

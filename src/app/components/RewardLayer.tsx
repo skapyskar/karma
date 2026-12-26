@@ -84,19 +84,11 @@ interface Toast extends RewardEvent {
 export default function RewardProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [levelUp, setLevelUp] = useState<{ level: number; rank?: string } | null>(null);
-  const [muted, setMuted] = useState(false);
   const idRef = useRef(0);
-
-  // Read persisted mute preference after mount (avoids hydration mismatch).
-  React.useEffect(() => {
-    setMuted(localStorage.getItem("karma-muted") === "1");
-  }, []);
-
+  const muted = React.useSyncExternalStore(subscribeMute, readMute, () => false);
   const toggleMuted = useCallback(() => {
-    setMuted((m) => {
-      localStorage.setItem("karma-muted", m ? "0" : "1");
-      return !m;
-    });
+    localStorage.setItem("karma-muted", readMute() ? "0" : "1");
+    window.dispatchEvent(new Event("karma:mute"));
   }, []);
 
   const celebrate = useCallback(
@@ -195,4 +187,14 @@ export default function RewardProvider({ children }: { children: React.ReactNode
       )}
     </RewardContext.Provider>
   );
+}
+
+function readMute() { return localStorage.getItem("karma-muted") === "1"; }
+function subscribeMute(refresh: () => void) {
+  window.addEventListener("storage", refresh);
+  window.addEventListener("karma:mute", refresh);
+  return () => {
+    window.removeEventListener("storage", refresh);
+    window.removeEventListener("karma:mute", refresh);
+  };
 }

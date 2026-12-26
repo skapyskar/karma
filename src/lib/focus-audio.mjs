@@ -1,4 +1,4 @@
-/** @typedef {{ playing?: boolean, loading?: boolean, error?: string | null, track?: number, customName?: string | null, currentTime?: number, duration?: number }} MusicUpdate */
+/** @typedef {{ playing?: boolean, loading?: boolean, error?: string | null, track?: number, customName?: string | null, currentTime?: number, duration?: number, shuffle?: boolean, repeatMode?: "off" | "one" | "all" }} MusicUpdate */
 /** @typedef {{ on?: boolean, loading?: boolean, error?: string | null }} AmbienceUpdate */
 
 // Media elements stream songs; separate Web Audio gains also work on mobile
@@ -18,6 +18,8 @@ export class FocusAudioEngine {
     this.music = null;
     this.ambience = new Map();
     this.track = 0;
+    this.shuffle = false;
+    this.repeatMode = "all";
     this.customUrl = null;
     this.musicVolume = 65;
     this.ambientMaster = 70;
@@ -52,7 +54,12 @@ export class FocusAudioEngine {
     const channel = this.makeChannel(this.options.tracks[this.track].src);
     channel.gain.gain.value = this.musicVolume / 100;
     channel.audio.onended = () => {
-      if (this.desiredMusic && !this.customUrl) this.selectTrack((this.track + 1) % this.options.tracks.length);
+      if (this.desiredMusic && !this.customUrl && this.repeatMode !== "one") {
+        if (this.repeatMode === "off") {
+          this.desiredMusic = false;
+          this.emitMusic({ playing: false, loading: false });
+        } else this.selectTrack(this.nextTrackIndex());
+      }
     };
     channel.audio.ontimeupdate = channel.audio.onloadedmetadata = () => {
       this.emitMusic({ currentTime: channel.audio.currentTime, duration: Number.isFinite(channel.audio.duration) ? channel.audio.duration : 0 });
@@ -74,14 +81,17 @@ export class FocusAudioEngine {
     this.emitMusic({ playing: true, loading: true, error: null });
     try {
       const { audio } = this.getMusic();
+      audio.loop = this.customUrl ? this.repeatMode !== "off" : this.repeatMode === "one";
       if (audio.error) audio.load();
       // Start both operations within the user's gesture, before awaiting either.
       await Promise.all([this.context.resume(), audio.play()]);
       if (!this.disposed && request === this.musicRequest) this.emitMusic({ playing: true, loading: false });
+      return !this.disposed && request === this.musicRequest && !audio.paused && !audio.error;
     } catch {
       if (this.disposed || request !== this.musicRequest) return;
       this.desiredMusic = false;
       this.emitMusic({ playing: false, loading: false, error: "Music could not start. Press play to retry, or choose another MP3." });
+      return false;
     }
   }
 
@@ -91,6 +101,17 @@ export class FocusAudioEngine {
     this.desiredMusic = false;
     this.music?.audio.pause();
     this.emitMusic({ playing: false, loading: false, error: null });
+    return !this.music || this.music.audio.paused;
+  }
+
+  musicSnapshot() {
+    const audio = this.music?.audio;
+    return { playing: Boolean(audio && !audio.paused && !audio.error), asset: audio?.src ?? "", currentTime: audio?.currentTime ?? 0,
+      duration: Number.isFinite(audio?.duration) ? audio.duration : 0, volume: this.musicVolume, shuffle: this.shuffle, repeatMode: this.repeatMode };
+  }
+
+  ambienceSnapshot() {
+    return Object.fromEntries(["rain", "fire", "wind", "ocean"].map(key => [key, Boolean(this.ambience.get(key)?.on && !this.ambience.get(key)?.audio.paused)]));
   }
 
   selectTrack(index) {
@@ -99,13 +120,33 @@ export class FocusAudioEngine {
     this.musicRequest++;
     const { audio } = this.getMusic();
     audio.pause();
-    audio.loop = false;
+    audio.loop = this.repeatMode === "one";
     audio.src = this.options.tracks[index].src;
     audio.load();
     this.releaseCustomUrl();
     this.track = index;
     this.emitMusic({ track: index, customName: null, currentTime: 0, duration: 0, error: null });
     if (resume) void this.playMusic();
+  }
+
+  nextTrackIndex() {
+    const count = this.options.tracks.length;
+    if (count <= 1) return this.track;
+    if (!this.shuffle) return (this.track + 1) % count;
+    return (this.track + 1 + Math.floor(Math.random() * (count - 1))) % count;
+  }
+
+  setShuffle(enabled) {
+    this.shuffle = Boolean(enabled);
+    this.emitMusic({ shuffle: this.shuffle });
+    return this.shuffle;
+  }
+
+  setRepeatMode(mode) {
+    this.repeatMode = mode;
+    if (this.music) this.music.audio.loop = this.customUrl ? mode !== "off" : mode === "one";
+    this.emitMusic({ repeatMode: mode });
+    return this.repeatMode;
   }
 
   async useCustomFile(file) {

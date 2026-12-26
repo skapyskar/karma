@@ -10,6 +10,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ famI
   try {
     const { user, error } = await requireUser();
     if (error) return error;
+    const account = request.headers.get("X-Karma-Account");
+    if (account && account !== user.id) return NextResponse.json({ error: "Session account changed" }, { status: 403 });
     const { famId } = await params;
 
     const roleCheck = await requireRole(user.id, famId, ["OWNER", "ADMIN", "MEMBER"]);

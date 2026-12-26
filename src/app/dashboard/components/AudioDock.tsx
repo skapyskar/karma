@@ -1,21 +1,36 @@
 "use client";
 
-import { useId, useRef } from "react";
-import { Play, Pause, SkipBack, SkipForward, CloudRain, Flame, Wind, Waves, Upload } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { Play, Pause, SkipBack, SkipForward, CloudRain, Flame, Wind, Waves, Upload, Music2, AudioLines } from "lucide-react";
 import { useAudioDock, AMB_KEYS, AMBIENCE, type AmbKey } from "./useAudioDock";
+import ThemeArtwork from "../../components/ThemeArtwork";
 
 const AMB_ICON: Record<AmbKey, typeof CloudRain> = { rain: CloudRain, fire: Flame, wind: Wind, ocean: Waves };
 const timeLabel = (seconds: number) => `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60).toString().padStart(2, "0")}`;
 
-export default function AudioDock() {
-  const { state, toggleMusic, prevTrack, nextTrack, pickTrack, setMusicVol, toggleSnd, setSndVol, setAmbVol, uploadMusic, useDefaultPlaylist, seek } = useAudioDock();
+export default function AudioDock({ ambienceOnly = false }: { ambienceOnly?: boolean }) {
+  const { state, toggleMusic, prevTrack, nextTrack, pickTrack, setMusicVol, toggleSnd, setSndVol, setAmbVol, uploadMusic, useDefaultPlaylist, seek } = useAudioDock({ ambienceOnly });
   const track = state.tracks[state.track];
   const uploadInput = useRef<HTMLInputElement>(null);
   const id = useId();
+  const [audioView, setAudioView] = useState<"music" | "ambience">("music");
   const name = state.customName ? state.customName.replace(/\.mp3$/i, "") : track.name;
 
   return (
     <section aria-label="Focus audio" className="glass r-xl p-3.5 flex flex-col gap-3">
+      <div className="field-audio-companion" aria-label="Focus companions">
+        <ThemeArtwork role="focus-skar" alt="Tock and Skar enjoying the music together" />
+      </div>
+      {!ambienceOnly && <div className="mobile-segments grid grid-cols-2" role="tablist" aria-label="Audio controls">
+        <button type="button" role="tab" aria-selected={audioView === "music"} className="r-md min-h-10 flex items-center justify-center gap-2 text-sm font-semibold" onClick={() => setAudioView("music")}>
+          <Music2 size={16} aria-hidden="true" />Music{state.playing && <span className="field-audio-live" aria-label="Music playing" />}
+        </button>
+        <button type="button" role="tab" aria-selected={audioView === "ambience"} className="r-md min-h-10 flex items-center justify-center gap-2 text-sm font-semibold" onClick={() => setAudioView("ambience")}>
+          <AudioLines size={16} aria-hidden="true" />Ambience{Object.values(state.snd).some(sound => sound.on) && <span className="field-audio-live" aria-label="Ambience playing" />}
+        </button>
+      </div>}
+      <p className="sr-only" aria-live="polite">Music and ambience have separate playback controls and can play together.</p>
+      <div hidden={ambienceOnly || audioView !== "music"} className="flex flex-col gap-3">
       <div className="flex items-center gap-2.5">
         <button
           onClick={toggleMusic}
@@ -54,8 +69,8 @@ export default function AudioDock() {
         <span className="text-[10px] tabular-nums text-ink3 w-8 text-right">{state.musicVol}%</span>
       </div>
 
-      <label htmlFor={`${id}-track`} className="sr-only">Choose a recording</label>
-      <select id={`${id}-track`} aria-label="Choose a recording" value={state.customName ? "custom" : state.track}
+      <label htmlFor={`${id}-track`} className="sr-only">Choose a song</label>
+      <select id={`${id}-track`} aria-label="Choose a song" value={state.customName ? "custom" : state.track}
         onChange={(e) => pickTrack(+e.target.value)} className="chip r-md w-full min-w-0 px-2.5 py-2 text-[11px] text-ink">
         {state.customName && <option value="custom" disabled>{state.customName}</option>}
         {state.tracks.map((song, index) => <option key={song.src} value={index}>{`${String(index + 1).padStart(2, "0")}. ${song.name} — ${song.artist}`}</option>)}
@@ -74,8 +89,8 @@ export default function AudioDock() {
       {state.customName && <p className="text-[10px] text-ink3">Your selected MP3 plays locally on this device.</p>}
       {state.loading && <p role="status" className="text-[10px] text-ink3">Loading music…</p>}
       {state.error && <p role="alert" className="text-[11px] text-rose-400">{state.error}</p>}
-
-      <div className="border-t border-line pt-3 flex flex-col gap-2">
+      </div>
+      <div hidden={!ambienceOnly && audioView !== "ambience"} className="border-t border-line pt-3 flex flex-col gap-2">
         {AMB_KEYS.map((key) => {
           const Icon = AMB_ICON[key];
           const sound = state.snd[key];

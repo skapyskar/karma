@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { activeDeviceLostResponse } from "@/lib/activeDeviceRequest";
 import { requireUser } from "@/lib/api";
 import { logActivity } from "@/lib/fam";
-import { CHALLENGE_WIN_XP, CHALLENGE_WIN_COINS } from "@/lib/fam-constants";
+import { CHALLENGE_WIN_COINS, CHALLENGE_WIN_XP } from "@/lib/fam-constants";
+import { validFamContributionOperationId, withFamContributionReceipt } from "@/lib/famContributionReceipt";
 
 export async function POST(request: Request, { params }: { params: Promise<{ challengeId: string }> }) {
   try {
@@ -12,74 +13,60 @@ export async function POST(request: Request, { params }: { params: Promise<{ cha
 
     const body = await request.json();
     const amount = Number(body?.amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      return NextResponse.json({ error: "amount must be a positive number" }, { status: 400 });
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 1000000000) {
+      return NextResponse.json({ error: "amount must be a positive whole number no greater than 1,000,000,000" }, { status: 400 });
+    }
+    const operationId = body?.operationId;
+    if (operationId !== undefined && !validFamContributionOperationId(operationId)) {
+      return NextResponse.json({ error: "operationId must be a UUID" }, { status: 400 });
     }
 
-    const challenge = await prisma.famChallenge.findUnique({ where: { id: challengeId } });
-    if (!challenge) {
-      return NextResponse.json({ error: "Challenge not found" }, { status: 404 });
-    }
-    if (challenge.status !== "ACTIVE") {
-      return NextResponse.json({ error: "This challenge isn't active" }, { status: 400 });
-    }
+    return await withFamContributionReceipt({ userId: user.id, operationId,
+      toolName: "fam_challenge_contribution", targetId: challengeId, amount }, async tx => {
+      const challenge = await tx.famChallenge.findUnique({ where: { id: challengeId } });
+      if (!challenge) return { status: 404, body: { error: "Challenge not found" } };
+      if (challenge.status !== "ACTIVE") return { status: 400, body: { error: "This challenge isn't active" } };
 
-    const isChallenger = challenge.challengerId === user.id;
-    const isOpponent = challenge.opponentId === user.id;
-    if (!isChallenger && !isOpponent) {
-      return NextResponse.json({ error: "You're not part of this challenge" }, { status: 403 });
-    }
+      const isChallenger = challenge.challengerId === user.id;
+      const isOpponent = challenge.opponentId === user.id;
+      if (!isChallenger && !isOpponent) return { status: 403, body: { error: "You're not part of this challenge" } };
 
-    const nextChallengerProgress = isChallenger
-      ? Math.min(challenge.target, challenge.challengerProgress + amount)
-      : challenge.challengerProgress;
-    const nextOpponentProgress = isOpponent
-      ? Math.min(challenge.target, challenge.opponentProgress + amount)
-      : challenge.opponentProgress;
+      const nextChallengerProgress = isChallenger
+        ? Math.min(challenge.target, challenge.challengerProgress + amount)
+        : challenge.challengerProgress;
+      const nextOpponentProgress = isOpponent
+        ? Math.min(challenge.target, challenge.opponentProgress + amount)
+        : challenge.opponentProgress;
+      const challengerWon = nextChallengerProgress >= challenge.target;
+      const opponentWon = nextOpponentProgress >= challenge.target;
+      const winnerId = challengerWon ? challenge.challengerId : opponentWon ? challenge.opponentId : null;
 
-    const challengerWon = nextChallengerProgress >= challenge.target;
-    const opponentWon = nextOpponentProgress >= challenge.target;
-    const winnerId = challengerWon ? challenge.challengerId : opponentWon ? challenge.opponentId : null;
-
-    // Guard on status so two concurrent contributions can't both cross the
-    // finish line — only the request that actually flips ACTIVE -> COMPLETED
-    // pays out the reward.
-    const updated = await prisma.famChallenge.updateMany({
-      where: { id: challengeId, status: "ACTIVE" },
-      data: {
-        challengerProgress: nextChallengerProgress,
-        opponentProgress: nextOpponentProgress,
-        status: winnerId ? "COMPLETED" : "ACTIVE",
-        winnerId,
-        resolvedAt: winnerId ? new Date() : null,
-      },
-    });
-    if (updated.count === 0) {
-      return NextResponse.json({ error: "This challenge isn't active" }, { status: 409 });
-    }
-
-    if (winnerId) {
-      const winner = await prisma.user.update({
-        where: { id: winnerId },
-        data: { coins: { increment: CHALLENGE_WIN_COINS }, xp: { increment: CHALLENGE_WIN_XP } },
-        select: { username: true, name: true },
+      const updated = await tx.famChallenge.updateMany({
+        where: { id: challengeId, status: "ACTIVE", challengerProgress: challenge.challengerProgress,
+          opponentProgress: challenge.opponentProgress },
+        data: { challengerProgress: nextChallengerProgress, opponentProgress: nextOpponentProgress,
+          status: winnerId ? "COMPLETED" : "ACTIVE", winnerId, resolvedAt: winnerId ? new Date() : null },
       });
-      const label = winner.username ? `@${winner.username}` : winner.name || "A member";
-      await logActivity(
-        challenge.famId,
-        "CHALLENGE_WON",
-        `${label} won the challenge "${challenge.metric}" (+${CHALLENGE_WIN_XP} XP, +${CHALLENGE_WIN_COINS} coins)`
-      );
-    }
+      if (!updated.count) return { status: 409, body: { error: "Challenge progress changed. Refresh Fam and preview the contribution again." } };
 
-    return NextResponse.json({
-      success: true,
-      challengerProgress: nextChallengerProgress,
-      opponentProgress: nextOpponentProgress,
-      winnerId,
+      if (winnerId) {
+        const winner = await tx.user.update({
+          where: { id: winnerId },
+          data: { coins: { increment: CHALLENGE_WIN_COINS }, xp: { increment: CHALLENGE_WIN_XP } },
+          select: { username: true, name: true },
+        });
+        const label = winner.username ? `@${winner.username}` : winner.name || "A member";
+        await logActivity(challenge.famId, "CHALLENGE_WON",
+          `${label} won the challenge "${challenge.metric}" (+${CHALLENGE_WIN_XP} XP, +${CHALLENGE_WIN_COINS} coins)`, user.id, tx);
+      }
+
+      return { status: 200, body: { success: true, challengerProgress: nextChallengerProgress,
+        opponentProgress: nextOpponentProgress, winnerId } };
     });
   } catch (err) {
+    const lost = activeDeviceLostResponse(err);
+    if (lost) return lost;
     console.error("Contribute to challenge error:", err);
-    return NextResponse.json({ error: "Failed to contribute" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to contribute. If the result is uncertain, retry the same confirmation." }, { status: 500 });
   }
 }

@@ -2,21 +2,22 @@ import { dayKey } from "@/lib/dates";
 
 export interface DayLogLike {
   date: Date | string;
+  dateKey?: string;
   totalXP: number;
 }
 
 /** date-key → totalXP for quick day lookups, missing days default to 0. */
 export function buildDayMap(dayLogs: DayLogLike[]): Map<string, number> {
   const map = new Map<string, number>();
-  for (const log of dayLogs) map.set(dayKey(new Date(log.date)), log.totalXP);
+  for (const log of dayLogs) map.set(log.dateKey ?? dayKey(new Date(log.date)), log.totalXP);
   return map;
 }
 
 /** Trailing `n` days of XP ending today, oldest first. */
-export function trailingDays(dayMap: Map<string, number>, n: number): number[] {
+export function trailingDays(dayMap: Map<string, number>, n: number, end = new Date()): number[] {
   const out: number[] = [];
   for (let i = n - 1; i >= 0; i--) {
-    const d = new Date();
+    const d = new Date(end);
     d.setDate(d.getDate() - i);
     out.push(dayMap.get(dayKey(d)) ?? 0);
   }

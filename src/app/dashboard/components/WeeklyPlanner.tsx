@@ -4,6 +4,7 @@ import React, { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Repeat, X, Clock, Plus } from "lucide-react";
 import type { Task } from "../../../../prisma/generated/client";
+import { CopyTaskButton, PasteTaskControl } from "./TaskClipboardControls";
 import {
   Panel,
   HudButton,
@@ -138,6 +139,7 @@ export default function WeeklyPlanner({ templates }: WeeklyPlannerProps) {
       }
     >
       <div className="h-full overflow-y-auto pr-1 space-y-2">
+        <PasteTaskControl type="WEEKLY" className="field-action" onPasted={() => router.refresh()} />
         {sorted.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-10 text-center">
             <div className="w-12 h-12 r-lg chip flex items-center justify-center mb-3">
@@ -158,6 +160,7 @@ export default function WeeklyPlanner({ templates }: WeeklyPlannerProps) {
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
+                  <CopyTaskButton task={template} />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-sm font-medium text-ink truncate">{template.title}</span>

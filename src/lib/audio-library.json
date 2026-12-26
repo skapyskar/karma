@@ -1,22 +1,22 @@
 {
   "tracks": [
     {
-      "name": "Rain",
+      "name": "Rain Background",
       "artist": "Mike Koenig",
       "src": "/audio/ambience/rain.mp3"
     },
     {
-      "name": "Fireplace",
+      "name": "fire_crackling.wav",
       "artist": "ceich93",
       "src": "/audio/ambience/fireplace.mp3"
     },
     {
-      "name": "Snow wind",
+      "name": "winter wind 01b.aiff",
       "artist": "klangfabrik",
       "src": "/audio/ambience/snow-wind.mp3"
     },
     {
-      "name": "Ocean",
+      "name": "Beach Waves",
       "artist": "Mike Koenig",
       "src": "/audio/ambience/ocean.mp3"
     }

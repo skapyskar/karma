@@ -59,6 +59,30 @@ test("finishing a default song advances to the next, then wraps the playlist", a
   engine.dispose();
 });
 
+test("repeat-one loops the current track and repeat-off stops at the end", async () => {
+  const { engine, players, music } = setup();
+  engine.setRepeatMode("one");
+  await engine.toggleMusic();
+  assert.equal(players[0].loop, true);
+  players[0].onended();
+  assert.equal(players[0].src, "/one.m4a");
+  engine.setRepeatMode("off");
+  players[0].onended();
+  assert.equal(music.at(-1).playing, false);
+  engine.dispose();
+});
+
+test("shuffle chooses another track and disables sequential next ordering", () => {
+  const { engine, music } = setup();
+  engine.setShuffle(true);
+  const next = engine.nextTrackIndex();
+  assert.equal(next, 1);
+  assert.equal(music.at(-1).shuffle, true);
+  engine.setShuffle(false);
+  assert.equal(music.at(-1).shuffle, false);
+  engine.dispose();
+});
+
 test("a rejected pending play cannot restart playback after pause", async () => {
   const { engine, players, music } = setup();
   engine.selectTrack(0);
@@ -84,6 +108,17 @@ test("local MP3 replacement can return to defaults and releases its object URL",
   assert.deepEqual(revoked, ["blob:local-music"]);
   engine.dispose();
   assert.equal(players[0].src, "");
+});
+
+test("repeat-off disables looping for a custom MP3 while all/one retain its single-file loop", async () => {
+  const { engine, players } = setup();
+  await engine.useCustomFile({ name: "my-song.mp3", type: "audio/mpeg" });
+  assert.equal(players[0].loop, true);
+  engine.setRepeatMode("off");
+  assert.equal(players[0].loop, false);
+  engine.setRepeatMode("one");
+  assert.equal(players[0].loop, true);
+  engine.dispose();
 });
 
 test("an ambience load failure can be retried without reloading the page", async () => {

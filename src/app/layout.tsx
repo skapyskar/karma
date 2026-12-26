@@ -1,4 +1,6 @@
 import "./globals.css";
+import "./hallmark-tokens.css";
+import "./hallmark.css";
 import Providers from "./providers";
 import ThemeProvider, { THEME_BOOT_SCRIPT } from "./components/theme";
 import type { Metadata } from "next";
@@ -28,7 +30,7 @@ export const metadata: Metadata = {
   description: "Gamified task management: earn XP, keep streaks, rank up.",
   keywords: ["productivity", "task management", "gamification", "XP", "streaks"],
   icons: {
-    icon: "/icon.svg",
+    icon: "/skar-app-icon.png",
   },
 };
 

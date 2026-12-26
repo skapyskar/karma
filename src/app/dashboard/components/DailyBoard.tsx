@@ -8,9 +8,10 @@ import { Panel, HudButton, ConfirmModal, Modal, ModalTitle, TierBadge, TIER_STYL
 import { useRewards } from "../../components/RewardLayer";
 import ScheduleTaskModal, { ScheduleValues } from "./ScheduleTaskModal";
 import TaskTimer from "./TaskTimer";
-import { completeTask, createTask, deleteTask, uncompleteTask, updateTask } from "./taskApi";
+import { completeTask, createTask, deleteTask, setHabitOccurrenceSkipped, uncompleteTask, updateTask } from "./taskApi";
 import { tierBaseXP } from "@/lib/gamification";
-import { dayKey, dayStart, todayAt, todayDayIndex } from "@/lib/dates";
+import { dayKey, dayStart, todayAt, todayDayIndex, taskPeriodLabel } from "@/lib/dates";
+import { CopyTaskButton, PasteTaskControl } from "./TaskClipboardControls";
 
 interface DailyBoardProps {
   dailyTasks: Task[];
@@ -45,10 +46,27 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
   const [deleting, setDeleting] = useState<BoardItem | null>(null);
   const [confirmDuration, setConfirmDuration] = useState<{ item: BoardItem; minutes: number } | null>(null);
   const [timerFor, setTimerFor] = useState<BoardItem | null>(null);
-  const [dismissed, setDismissed] = useState<string[]>([]);
+  const [assistantFocus, setAssistantFocus] = useState<{ taskId: string | null; taskTitle: string; minutes: number } | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
   const [showOverdue, setShowOverdue] = useState(true);
   const tempIdRef = useRef(0);
+
+  useEffect(() => {
+    const startAssistantFocus = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown>>).detail;
+      if (!detail || timerFor || assistantFocus) return;
+      const minutes = Number(detail.minutes);
+      if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 180) return;
+      detail.handled = true;
+      detail.state = { state: "running", remainingSeconds: minutes * 60, durationSeconds: minutes * 60,
+        taskId: typeof detail.taskId === "string" ? detail.taskId : null,
+        taskTitle: typeof detail.taskTitle === "string" ? detail.taskTitle : null };
+      setAssistantFocus({ taskId: typeof detail.taskId === "string" ? detail.taskId : null,
+        taskTitle: typeof detail.taskTitle === "string" ? detail.taskTitle : "Focus session", minutes });
+    };
+    window.addEventListener("karma:start-focus", startAssistantFocus);
+    return () => window.removeEventListener("karma:start-focus", startAssistantFocus);
+  }, [timerFor, assistantFocus]);
 
   // Reset optimistic state when fresh server data arrives (render-time reset).
   const [prevDaily, setPrevDaily] = useState(dailyTasks);
@@ -56,25 +74,6 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
     setPrevDaily(dailyTasks);
     setTasks(dailyTasks);
   }
-
-  // Per-day "skip habit" list; old days' keys are cleaned up as we go.
-  const todayStorageKey = `karma-dismissed-${dayKey()}`;
-  useEffect(() => {
-    try {
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const key = localStorage.key(i);
-        if (key?.startsWith("karma-dismissed-") && key !== todayStorageKey) {
-          localStorage.removeItem(key);
-        }
-      }
-      // Loading persisted client state after hydration must happen in an
-      // effect — a lazy initializer would mismatch the server-rendered HTML.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setDismissed(JSON.parse(localStorage.getItem(todayStorageKey) ?? "[]"));
-    } catch {
-      setDismissed([]);
-    }
-  }, [todayStorageKey]);
 
   const todayK = dayKey();
 
@@ -87,20 +86,20 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
         const days = t.repeatDays?.split(",").map(Number) ?? [];
         return (
           days.includes(todayDayIndex()) &&
-          !instancedTemplates.has(t.id) &&
-          !dismissed.includes(t.id)
+          !instancedTemplates.has(t.id)
         );
       })
       .map((task) => ({ task, isVirtualHabit: true }));
 
     const pendingItems: BoardItem[] = [
-      ...todays.filter((t) => !t.isCompleted).map((task) => ({ task, isVirtualHabit: false })),
+      ...todays.filter((t) => !t.isCompleted && !t.isSkipped).map((task) => ({ task, isVirtualHabit: false })),
       ...habitItems,
     ].sort((a, b) => {
-      // Sort by deadline's time-of-day (stored dates may be from any calendar day).
+      // Weekly timetable references and deadlines can be anchored to a different date.
       const minutesOf = (t: Task) => {
-        if (!t.deadlineTime) return Infinity;
-        const d = new Date(t.deadlineTime);
+        const time = t.plannedStartTime ?? t.deadlineTime;
+        if (!time) return Infinity;
+        const d = new Date(time);
         return d.getHours() * 60 + d.getMinutes();
       };
       const at = minutesOf(a.task);
@@ -116,7 +115,7 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
         (t) => t.scheduledDate && dayKey(new Date(t.scheduledDate)) < todayK && !t.isCompleted
       ),
     };
-  }, [tasks, weeklyTemplates, dismissed, todayK]);
+  }, [tasks, weeklyTemplates, todayK]);
 
   /* ── Actions ── */
 
@@ -129,6 +128,7 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
       userId: "",
       title: values.title,
       description: null,
+      venue: values.venue || null,
       type: "DAILY",
       tier: values.tier,
       category: values.category,
@@ -140,7 +140,9 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
       repeatDays: null,
       templateId: null,
       isCompleted: false,
+      isSkipped: false,
       completedAt: null,
+      version: 1,
       basePoints: 10,
       xpWorth: 10,
       isBonus: false,
@@ -159,6 +161,7 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
 
     const res = await createTask({
       title: values.title,
+      venue: values.venue || null,
       type: "DAILY",
       tier: values.tier,
       category: values.category,
@@ -248,9 +251,15 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
     setDeleting(null);
 
     if (isVirtualHabit) {
-      const next = [...dismissed, task.id];
-      setDismissed(next);
-      localStorage.setItem(todayStorageKey, JSON.stringify(next));
+      const instanceId = `local_${crypto.randomUUID()}`;
+      const skippedInstance = { ...task, id: instanceId, type: "DAILY", templateId: task.id,
+        plannedDate: dayStart(), scheduledDate: dayStart(), isSkipped: true,
+        isCompleted: false, completedFrequency: 0 } as Task;
+      const prev = tasks;
+      setTasks(current => [skippedInstance, ...current]);
+      const result = await setHabitOccurrenceSkipped({ taskId: task.id, instanceId, skipped: true });
+      if (result?.success) router.refresh();
+      else setTasks(prev);
       return;
     }
 
@@ -272,6 +281,7 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
     const res = await updateTask({
       taskId: id,
       scheduledDate: dayStart().toISOString(),
+      venue: values.venue || null,
       tier: values.tier,
       category: values.category,
       deadlineTime: todayAt(values.deadlineTime).toISOString(),
@@ -302,6 +312,7 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
     return (
       <div
         key={task.id}
+        data-task-id={task.id}
         className={`group relative r-lg chip chip-hover border-l-[3px] ${TIER_STYLE[task.tier].border} transition-all px-4 py-3 ${expired ? "opacity-45" : ""}`}
       >
         <div className="flex items-start gap-3">
@@ -326,6 +337,8 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-sm font-medium text-ink truncate">{task.title}</span>
+              {task.venue && <span className="text-xs text-ink2 truncate">{task.venue}</span>}
+              {"_pendingLocal" in task && task._pendingLocal === true && <span className="text-xs text-ink3">Pending sync</span>}
               {isHabit && (
                 <span className="flex items-center gap-1 text-[10px] font-semibold text-hab bg-hab/10 ring-1 ring-inset ring-hab/30 rounded-full px-2 py-0.5">
                   <Repeat className="w-3 h-3" /> habit
@@ -336,6 +349,7 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
             <div className="flex items-center gap-2.5 mt-1.5 flex-wrap text-[11px]">
               <TierBadge tier={task.tier} />
               <span className="text-ink3">{task.category}</span>
+              {task.plannedStartTime && task.plannedEndTime && <span>{taskPeriodLabel(task.plannedStartTime, task.plannedEndTime)}</span>}
               {expired ? (
                 <span className="text-rosy font-bold">expired · 0 XP</span>
               ) : (
@@ -361,7 +375,8 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
                   return (
                     <button
                       key={idx}
-                      disabled={!clickable}
+                      aria-label={filled ? `Undo completion ${idx + 1}` : `Log completion ${idx + 1}`}
+                      disabled={!clickable || (filled && isVirtualHabit)}
                       onClick={() => {
                         if (idx === done) requestComplete(item);
                         else if (filled && idx === done - 1 && !isVirtualHabit) handleUncomplete(task);
@@ -386,7 +401,8 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
             )}
           </div>
 
-          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <CopyTaskButton task={task} />
+          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
             {!expired && (
               <button
                 onClick={() => setTimerFor(item)}
@@ -422,9 +438,12 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
       accent="neon"
       className="h-full"
       right={
-        <HudButton variant="primary" className="flex items-center gap-1.5" onClick={() => setCreating(true)}>
-          <Plus className="w-3.5 h-3.5" /> New quest
+        <div className="field-inline-actions">
+        <PasteTaskControl type="DAILY" />
+        <HudButton variant="primary" className="field-icon-action" title="New quest" aria-label="New quest" onClick={() => setCreating(true)}>
+          <Plus className="w-4 h-4" />
         </HudButton>
+        </div>
       }
     >
       <div className="h-full overflow-y-auto pr-1 space-y-2">
@@ -477,6 +496,7 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
                         )}
                       </div>
                       <TierBadge tier={task.tier} />
+                      <CopyTaskButton task={task} />
                       <button
                         onClick={() => setDeleting({ task, isVirtualHabit: false })}
                         className="p-1.5 r-md text-rosy hover:bg-rosy/15 opacity-0 group-hover:opacity-100 transition-all"
@@ -518,7 +538,8 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
                             · not counted until rescheduled
                           </span>
                         </div>
-                        <div className="flex gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <CopyTaskButton task={task} />
+                        <div className="flex gap-1.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                           <HudButton variant="primary" onClick={() => setRescheduling(task)}>
                             Today
                           </HudButton>
@@ -559,6 +580,7 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
           taskTitle={rescheduling.title}
           initial={{
             tier: rescheduling.tier,
+            venue: rescheduling.venue ?? "",
             category: rescheduling.category,
             frequency: rescheduling.frequency || 1,
             duration: rescheduling.allocatedDuration,
@@ -575,8 +597,8 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
           body={
             deleting.isVirtualHabit ? (
               <>
-                <span className="text-ink font-medium">{deleting.task.title}</span> will be hidden
-                from today&apos;s board. The weekly habit stays intact.
+                <span className="text-ink font-medium">{deleting.task.title}</span> will be skipped
+                for today. The weekly habit stays intact and can be restored from Habits.
               </>
             ) : (
               <>
@@ -620,6 +642,7 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
 
       {timerFor && (
         <TaskTimer
+          taskId={timerFor.task.id}
           taskTitle={timerFor.task.title}
           initialMinutes={timerFor.task.allocatedDuration || 25}
           hasAllocatedDuration={!!timerFor.task.allocatedDuration}
@@ -630,6 +653,10 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
             if (item) void doComplete(item, true);
           }}
         />
+      )}
+      {assistantFocus && (
+        <TaskTimer taskId={assistantFocus.taskId} taskTitle={assistantFocus.taskTitle} initialMinutes={assistantFocus.minutes}
+          hasAllocatedDuration={false} autoStart onClose={() => setAssistantFocus(null)} />
       )}
     </Panel>
   );

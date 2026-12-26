@@ -1,42 +1,62 @@
 {
   "name": "karma",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "predev": "node scripts/prepare-ocr-assets.mjs",
     "build": "next build",
+    "prebuild": "node scripts/prepare-ocr-assets.mjs",
     "start": "next start",
     "lint": "eslint",
     "test": "node --test tests/*.test.mjs",
-    "db:check": "node scripts/check-db.mjs"
+    "db:check": "node scripts/check-db.mjs",
+    "mobile:build": "node scripts/build-mobile.mjs"
   },
   "dependencies": {
-    "@next/env": "16.1.0",
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/local-notifications": "^9.0.0",
+    "@capacitor/network": "^9.0.2",
     "@next-auth/prisma-adapter": "^1.0.7",
-    "@prisma/adapter-pg": "^7.2.0",
-    "@prisma/client": "^7.2.0",
-    "@prisma/config": "^7.2.0",
+    "@next/env": "16.5.3",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "@prisma/config": "7.10.1",
+    "@supabase/supabase-js": "^2.120.0",
     "@types/pg": "^8.16.0",
     "bcryptjs": "^3.0.3",
     "dotenv": "^17.2.3",
+    "google-auth-library": "11.4.1",
     "lucide-react": "^0.562.0",
-    "next": "16.1.0",
-    "next-auth": "^4.24.13",
+    "next": "16.5.3",
+    "next-auth": "4.24.15",
+    "pdfjs-dist": "5.5.207",
     "pg": "^8.16.3",
-    "prisma": "^7.2.0",
+    "prisma": "7.10.1",
     "react": "19.2.3",
     "react-dom": "19.2.3"
   },
   "devDependencies": {
+    "@capacitor/cli": "9.2.0",
     "@tailwindcss/cli": "^4.3.2",
     "@tailwindcss/postcss": "^4",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "esbuild": "^0.28.2",
     "eslint": "^9",
-    "eslint-config-next": "16.1.0",
+    "eslint-config-next": "16.5.3",
+    "jiti": "^2.7.0",
+    "playwright-core": "^1.65.2",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.1"
+    }
   }
 }

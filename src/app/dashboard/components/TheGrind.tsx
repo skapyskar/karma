@@ -1,22 +1,23 @@
 "use client";
 
 import React, { useMemo, useRef, useState } from "react";
+import DailyBoard from "./DailyBoard";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Lightbulb, X, ChevronUp } from "lucide-react";
+import { CheckCircle2, Lightbulb, SkipForward, X } from "lucide-react";
 import type { Task } from "../../../../prisma/generated/client";
 import type { TaskTier } from "../../../../prisma/generated/enums";
 import { ConfirmModal, HudButton, inputCls } from "../../components/ui";
 import { useRewards } from "../../components/RewardLayer";
-import { completeTask, createTask, deleteTask, uncompleteTask, updateTask } from "./taskApi";
+import { completeTask, createTask, deleteTask, setHabitOccurrenceSkipped, uncompleteTask, updateTask } from "./taskApi";
 import { tierBaseXP } from "@/lib/gamification";
-import { dayKey, dayStart } from "@/lib/dates";
+import { compareHabitSchedule, dayKey, dayStart, habitWeekdayLabel, taskPeriodLabel } from "@/lib/dates";
+import { CopyTaskButton, PasteTaskControl } from "./TaskClipboardControls";
 
 interface TheGrindProps {
-  level: number;
   weeklyTemplates: Task[];
   backlogTasks: Task[];
   dailyTasks: Task[];
-  onNavDash: () => void;
+  grindRef?: React.RefObject<HTMLDivElement | null>;
   dumpRef?: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -31,12 +32,14 @@ function last7Days(): Date[] {
   });
 }
 
-export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTasks, onNavDash, dumpRef }: TheGrindProps) {
+export default function TheGrind({ weeklyTemplates, backlogTasks, dailyTasks, grindRef, dumpRef }: TheGrindProps) {
   const router = useRouter();
   const { celebrate } = useRewards();
 
   const [habitText, setHabitText] = useState("");
   const [dumpText, setDumpText] = useState("");
+  const [habitVenue, setHabitVenue] = useState("");
+  const [dumpVenue, setDumpVenue] = useState("");
   const [busyIds, setBusyIds] = useState<string[]>([]);
   const [deletingHabit, setDeletingHabit] = useState<Task | null>(null);
   const [deletingDump, setDeletingDump] = useState<Task | null>(null);
@@ -90,7 +93,7 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
     instances.find((t) => t.templateId === habitId && t.scheduledDate && dayKey(new Date(t.scheduledDate)) === todayK);
 
   const habitRows = useMemo(() => {
-    return templates.map((habit) => {
+    return [...templates].sort(compareHabitSchedule).map((habit) => {
       const repeatDays = habit.repeatDays?.split(",").map(Number) ?? [];
       const done = completedDays.get(habit.id) ?? new Set<string>();
       const doneToday = done.has(todayK);
@@ -111,9 +114,10 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
         else break;
       }
 
-      return { habit, dots, doneToday, streak };
+      const occurrence = instances.find((task) => task.templateId === habit.id && task.scheduledDate && dayKey(new Date(task.scheduledDate)) === todayK);
+      return { habit, dots, doneToday, skippedToday: occurrence?.isSkipped === true, streak };
     });
-  }, [templates, completedDays, week, todayK]);
+  }, [templates, instances, completedDays, week, todayK]);
 
   const habitsDoneToday = habitRows.filter((h) => h.doneToday).length;
 
@@ -154,16 +158,42 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
     setBusyIds((cur) => cur.filter((id) => id !== habit.id));
   };
 
+  const toggleHabitSkip = async (habit: Task, skipped: boolean) => {
+    if (busyIds.includes(habit.id)) return;
+    const occurrence = todayInstanceOf(habit.id);
+    if (skipped && occurrence?.isCompleted) return;
+    if (!skipped && occurrence?.isSkipped !== true) return;
+    const instanceId = skipped ? `local_${crypto.randomUUID()}` : occurrence!.id;
+    const previous = instances;
+    setBusyIds(current => [...current, habit.id]);
+    setInstances(current => skipped
+      ? [...current, { ...habit, id: instanceId, type: "DAILY", templateId: habit.id, scheduledDate: dayStart(),
+          plannedDate: dayStart(), isSkipped: true, isCompleted: false, completedFrequency: 0 } as Task]
+      : current.map(task => task.id === occurrence!.id ? { ...task, isSkipped: false } : task));
+    try {
+      const result = await setHabitOccurrenceSkipped({ taskId: habit.id, instanceId, skipped });
+      if (!result?.success) setInstances(previous);
+      else router.refresh();
+    } catch {
+      setInstances(previous);
+    } finally {
+      setBusyIds(current => current.filter(id => id !== habit.id));
+    }
+  };
+
   const addHabit = async () => {
     const title = habitText.trim();
     if (!title) return;
     setHabitText("");
+    const venue = habitVenue.trim() || null;
+    setHabitVenue("");
 
     const tempId = `temp-${++tempIdRef.current}`;
     const now = new Date();
     const optimistic = {
       id: tempId,
       title,
+      venue,
       type: "WEEKLY",
       tier: "C",
       category: "LIFE",
@@ -178,6 +208,7 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
     const todayISO = new Date().toISOString().slice(0, 10);
     const res = await createTask({
       title,
+      venue,
       type: "WEEKLY",
       tier: "C",
       category: "LIFE",
@@ -241,12 +272,15 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
     const title = dumpText.trim();
     if (!title) return;
     setDumpText("");
+    const venue = dumpVenue.trim() || null;
+    setDumpVenue("");
 
     const tempId = `temp-${++tempIdRef.current}`;
     const now = new Date();
     const optimistic = {
       id: tempId,
       title,
+      venue,
       type: "BACKLOG",
       tier: "C",
       category: "LIFE",
@@ -256,7 +290,7 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
     } as Task;
     setDumps((cur) => [optimistic, ...cur]);
 
-    const res = await createTask({ title, type: "BACKLOG" });
+    const res = await createTask({ title, venue, type: "BACKLOG" });
     if (res?.success) router.refresh();
     else setDumps((cur) => cur.filter((d) => d.id !== tempId));
   };
@@ -281,26 +315,12 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
   };
 
   return (
-    <section className="min-h-screen relative z-10 px-4 sm:px-9 pt-9 sm:pt-14 pb-24 lg:pb-11 flex flex-col gap-5" style={{ scrollSnapAlign: "start", scrollSnapStop: "always" }}>
-      <div className="flex items-end gap-4 flex-wrap">
-        <div>
-          <div className="text-[11px] tracking-[0.26em] text-ink3 font-bold">PAGE 02</div>
-          <h2 className="font-display font-extrabold tracking-tight mt-1" style={{ fontSize: "clamp(30px,3.6vw,44px)" }}>
-            The <span className="grad-text">Grind</span>
-          </h2>
-        </div>
-        <div className="flex-1" />
-        <span className="chip r-lg px-3.5 py-2 text-xs text-ink2">
-          Every check feeds <b className="grad-text-warm">Level {level}</b>
-        </span>
-        <HudButton variant="ghost" onClick={onNavDash} className="flex items-center gap-1.5 py-2">
-          <ChevronUp className="w-3.5 h-3.5" /> Back to dashboard
-        </HudButton>
-      </div>
-
-      <div className="flex flex-wrap gap-5 items-start">
-        {/* HABITS */}
-        <div className="glass r-xl p-5 flex-[1.35] min-w-0" style={{ flexBasis: 440 }}>
+    <>
+      <section ref={grindRef} className="desktop-snap-page desktop-list-page" aria-labelledby="habits-title">
+        <h1 id="habits-title">Habits</h1>
+        <div className="desktop-habits-grid">
+          <div className="desktop-quest-pane"><DailyBoard dailyTasks={dailyTasks} weeklyTemplates={weeklyTemplates} /></div>
+          <div className="glass desktop-list-card">
           <div className="flex items-center gap-2.5 mb-4">
             <span className="chip r-md w-[34px] h-[34px] grid place-items-center text-acc">
               <CheckCircle2 className="w-4 h-4" />
@@ -312,17 +332,18 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
             <span className="r-md text-[11px] font-extrabold text-acc bg-acc/12 px-2.5 py-1">
               {habitsDoneToday} / {habitRows.length} today
             </span>
+            <PasteTaskControl type="WEEKLY" />
           </div>
 
-          <div className="flex flex-col gap-2">
+          <div className="desktop-list-rows" tabIndex={0} aria-label="Habits list">
             {habitRows.length === 0 ? (
               <p className="text-sm text-ink3 py-4">No habits yet — forge one below.</p>
             ) : (
-              habitRows.map(({ habit, dots, doneToday, streak }) => (
+              habitRows.map(({ habit, dots, doneToday, skippedToday, streak }) => (
                 <div key={habit.id} className="chip chip-hover r-lg flex items-center gap-3.5 px-3.5 py-3">
                   <button
                     onClick={() => toggleHabit(habit, doneToday)}
-                    disabled={busyIds.includes(habit.id) || isTemp(habit.id)}
+                    disabled={busyIds.includes(habit.id) || isTemp(habit.id) || skippedToday}
                     title="Mark today"
                     className="w-[26px] h-[26px] rounded-lg grid place-items-center shrink-0 transition-all disabled:opacity-40"
                     style={{
@@ -338,11 +359,22 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
                   </button>
                   <div className="flex-1 min-w-0">
                     <div className={`text-sm font-semibold truncate ${doneToday ? "text-ink3 line-through" : "text-ink"}`}>{habit.title}</div>
+                    {habit.venue && <div className="text-xs text-ink2 truncate">{habit.venue}</div>}
+                    {habit.repeatDays && <div className="text-xs text-ink2">{skippedToday ? "Skipped today · " : ""}{habitWeekdayLabel(habit.repeatDays)}</div>}
+                    {habit.plannedStartTime && habit.plannedEndTime && <div className="text-xs text-ink2">{taskPeriodLabel(habit.plannedStartTime, habit.plannedEndTime)}</div>}
                     <div className="text-[11px] font-semibold mt-0.5">
                       <span className="text-acc">+{tierBaseXP(habit.tier)} XP</span>
                       <span className="text-ink3"> · {streak > 0 ? `${streak} day streak` : "streak broken — restart today"}</span>
                     </div>
                   </div>
+                  <button type="button" onClick={() => void toggleHabitSkip(habit, !skippedToday)}
+                    disabled={busyIds.includes(habit.id) || isTemp(habit.id) || (doneToday && !skippedToday)}
+                    aria-label={skippedToday ? `Restore ${habit.title} today` : `Skip ${habit.title} today`}
+                    title={skippedToday ? "Restore today" : "Skip today"}
+                    className="chip r-md grid size-8 shrink-0 place-items-center text-ink2 disabled:opacity-40">
+                    <SkipForward className="size-4" aria-hidden="true" />
+                  </button>
+                  <CopyTaskButton task={habit} />
                   <div className="flex gap-[5px] shrink-0">
                     {dots.map((d) => (
                       <span
@@ -373,7 +405,9 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
             )}
           </div>
 
-          <div className="flex gap-2.5 mt-3.5">
+          <input className={`${inputCls} mt-3`} aria-label="Habit venue" placeholder="Venue (optional)" maxLength={200}
+            value={habitVenue} onChange={e => setHabitVenue(e.target.value)} />
+          <div className="flex gap-2.5 mt-2">
             <input
               value={habitText}
               onChange={(e) => setHabitText(e.target.value)}
@@ -387,14 +421,17 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
           </div>
         </div>
 
-        {/* BRAIN DUMP */}
-        <div ref={dumpRef} className="glass r-xl p-5 flex-1 min-w-0" style={{ flexBasis: 320 }}>
+        </div>
+      </section>
+      <section ref={dumpRef} className="desktop-snap-page desktop-list-page" aria-labelledby="backlog-title">
+        <h1 id="backlog-title">Backlog</h1>
+        <div className="glass desktop-list-card desktop-backlog-card">
           <div className="flex items-center gap-2.5 mb-4">
             <span className="chip r-md w-[34px] h-[34px] grid place-items-center text-acc2">
               <Lightbulb className="w-4 h-4" />
             </span>
             <div className="flex-1">
-              <div className="font-display text-[17px] font-extrabold">Brain dump</div>
+              <div className="font-display text-[17px] font-extrabold">Tasks in backlog</div>
               <div className="text-[11.5px] text-ink3">get it out of your head — tier it later</div>
             </div>
             {doneDumps.length > 0 && (
@@ -402,8 +439,11 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
                 CLEAR DONE
               </button>
             )}
+            <PasteTaskControl type="BACKLOG" />
           </div>
 
+          <input className={`${inputCls} mb-2`} aria-label="Dump venue" placeholder="Venue (optional)" maxLength={200}
+            value={dumpVenue} onChange={e => setDumpVenue(e.target.value)} />
           <input
             value={dumpText}
             onChange={(e) => setDumpText(e.target.value)}
@@ -412,7 +452,7 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
             className={`${inputCls} border-dashed mb-3`}
           />
 
-          <div className="flex flex-col gap-2">
+          <div className="desktop-list-rows" tabIndex={0} aria-label="Backlog list">
             {sortedPendingDumps.map((t) => (
               <div key={t.id} className="chip chip-hover r-lg flex items-center gap-3 px-3.5 py-2.5">
                 <button
@@ -421,7 +461,10 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
                   className="w-[22px] h-[22px] rounded-lg grid place-items-center shrink-0 chip transition-all disabled:opacity-40"
                 />
                 <span className="flex-1 min-w-0 text-[13px] font-medium truncate">{t.title}</span>
+                {t.venue && <span className="text-xs text-ink2 truncate">{t.venue}</span>}
+                {t.plannedStartTime && t.plannedEndTime && <span className="text-xs text-ink2">{taskPeriodLabel(t.plannedStartTime, t.plannedEndTime)}</span>}
                 <span className="text-[10px] text-ink3 font-semibold shrink-0">+{tierBaseXP(t.tier)}</span>
+                <CopyTaskButton task={t} />
                 <button
                   onClick={() => cycleTier(t)}
                   disabled={isTemp(t.id)}
@@ -458,6 +501,7 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
                   </svg>
                 </button>
                 <span className="flex-1 min-w-0 text-[13px] font-medium truncate line-through text-ink3">{t.title}</span>
+                <CopyTaskButton task={t} />
                 <button
                   onClick={() => setDeletingDump(t)}
                   disabled={isTemp(t.id)}
@@ -475,11 +519,7 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
             {pendingDumps.length} open · S=100 · A=60 · B=30 · C=10 XP — tap the tier badge to re-rank
           </div>
         </div>
-      </div>
-
-      <div className="flex items-center gap-2.5 justify-center pt-2 text-ink3 text-[11px] tracking-[0.2em]">
-        KARMA · KEEP GRINDING
-      </div>
+      </section>
 
       {deletingHabit && (
         <ConfirmModal
@@ -517,6 +557,6 @@ export default function TheGrind({ level, weeklyTemplates, backlogTasks, dailyTa
           onCancel={() => setConfirmingClearDone(false)}
         />
       )}
-    </section>
+    </>
   );
 }

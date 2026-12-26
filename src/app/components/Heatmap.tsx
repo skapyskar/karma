@@ -8,7 +8,7 @@ interface HeatmapLog {
 }
 
 /**
- * Contribution-style heatmap of daily XP.
+ * GitHub-style contribution heatmap of daily XP — the "git" in KARMA.
  * Renders the last `weeks` weeks, current week rightmost.
  */
 export default function Heatmap({ dayLogs, weeks = 16 }: { dayLogs: HeatmapLog[]; weeks?: number }) {

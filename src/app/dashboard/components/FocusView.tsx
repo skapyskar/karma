@@ -1,5 +1,7 @@
 "use client";
 
+import { CopyTaskButton } from "./TaskClipboardControls";
+
 import React, { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Flame, Coins, Zap, Circle, CheckCircle2, Repeat } from "lucide-react";
@@ -196,6 +198,7 @@ export default function FocusView({
                       <Circle className="w-5 h-5" />
                     </button>
                     <span className="flex-1 min-w-0 text-sm text-ink truncate">{task.title}</span>
+                    <CopyTaskButton task={task} />
                     {isHabit && <Repeat className="w-3.5 h-3.5 text-hab shrink-0" />}
                     <span className={`text-[11px] font-semibold shrink-0 ${TIER_STYLE[task.tier].text}`}>
                       +{tierBaseXP(task.tier)}

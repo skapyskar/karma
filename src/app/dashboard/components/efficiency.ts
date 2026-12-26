@@ -2,6 +2,7 @@
 
 export interface DayLogLike {
   date: Date | string;
+  dateKey?: string;
   totalXP: number;
   tasksDone: number;
   possibleXP?: number;

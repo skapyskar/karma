@@ -11,7 +11,7 @@ export interface FamSummaryData {
   activeGoal: { id: string; description: string; currentValue: number; targetValue: number } | null;
 }
 
-/** Dashboard summary card — placed above the Momentum section on Overview; scrolls to the Fam page on click. */
+/** Highlights for the signed-in user’s Fam. */
 export default function FamSummaryCard({ fam, onOpen }: { fam: FamSummaryData; onOpen: () => void }) {
   return (
     <button onClick={onOpen} className="glass glass-hover r-xl p-4 flex flex-col gap-2.5 text-left w-full">

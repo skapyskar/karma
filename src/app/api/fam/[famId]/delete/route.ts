@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { activeDeviceLostResponse } from "@/lib/activeDeviceRequest";
+import { withFamMembershipTransaction } from "@/lib/famMembershipTransaction";
 import { requireUser } from "@/lib/api";
 import { requireRole } from "@/lib/fam";
 
@@ -9,13 +10,19 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ f
     if (error) return error;
     const { famId } = await params;
 
-    const roleCheck = await requireRole(user.id, famId, ["OWNER"]);
-    if (roleCheck.error) return roleCheck.error;
+    return await withFamMembershipTransaction(user.id, famId, async tx => {
+      const roleCheck = await requireRole(user.id, famId, ["OWNER"], tx);
+      if (roleCheck.error) return roleCheck.error;
 
-    // FamMembership/FamInvite cascade-delete via the schema's onDelete: Cascade.
-    await prisma.fam.delete({ where: { id: famId } });
-    return NextResponse.json({ success: true });
+      const fam = await tx.fam.findUniqueOrThrow({ where: { id: famId }, select: { ownerId: true } });
+      if (fam.ownerId !== user.id) return NextResponse.json({ error: "Ownership changed" }, { status: 409 });
+      // FamMembership/FamInvite cascade-delete via the schema's onDelete: Cascade.
+      await tx.fam.delete({ where: { id: famId } });
+      return NextResponse.json({ success: true });
+    });
   } catch (err) {
+    const lost = activeDeviceLostResponse(err);
+    if (lost) return lost;
     console.error("Delete fam error:", err);
     return NextResponse.json({ error: "Failed to delete Fam" }, { status: 500 });
   }

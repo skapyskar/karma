@@ -1,5 +1,8 @@
+import { consumeAuthAttempt } from "@/lib/authAttemptLimit";
+import { readBoundedJson } from "@/lib/boundedJson";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
+import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/db";
 import { normalizeUsername, validateUsername } from "@/lib/username";
 import { validatePassword } from "@/lib/password";
@@ -13,11 +16,13 @@ const WINDOW_MS = 60 * 60_000;
 // The placeholder email exists only because `User.email` is a required unique
 // column shared with the OAuth path; it's never shown to the user or used to
 // send mail. Username, not email, is this account's real identity.
-function placeholderEmail(username: string): string {
-  return `${username}@users.karma.local`;
+function placeholderEmail(): string {
+  return `${randomUUID()}@users.karma.local`;
 }
 
 export async function POST(req: NextRequest) {
+  const quota = await consumeAuthAttempt("signup-global");
+  if (quota !== "allowed") return NextResponse.json({ error: quota === "limited" ? "Too many attempts. Try again later." : "Sign-in temporarily unavailable." }, { status: quota === "limited" ? 429 : 503 });
   const rateLimit = checkRateLimit(`signup:${clientKeyFor(req)}`, MAX_ATTEMPTS, WINDOW_MS);
   if (!rateLimit.allowed) {
     return NextResponse.json(
@@ -26,7 +31,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const body = await req.json().catch(() => null);
+  const parsed = await readBoundedJson(req);
+  if ("status" in parsed) return NextResponse.json({ error: "Invalid or oversized request." }, { status: parsed.status });
+  const body = parsed.body;
   const rawUsername = typeof body?.username === "string" ? body.username : "";
   const password = typeof body?.password === "string" ? body.password : "";
 
@@ -46,7 +53,7 @@ export async function POST(req: NextRequest) {
   let user;
   try {
     user = await prisma.user.create({
-      data: { username, password: hashed, email: placeholderEmail(username), name: username },
+      data: { username, password: hashed, email: placeholderEmail(), name: username },
     });
   } catch (e: unknown) {
     if (typeof e === "object" && e !== null && "code" in e && e.code === "P2002") {

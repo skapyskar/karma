@@ -1,0 +1,1069 @@
+{
+  "version": "skar-heldout-v2",
+  "syntheticOnly": true,
+  "frozenAt": "2026-12-06",
+  "derivedFrom": "skar-heldout-v1; prior fixture preserved unchanged",
+  "scoringContract": {
+    "expectedIntent": "per case",
+    "requiredClauses": "per case, every listed clause required",
+    "expectedState": "proposal/read-only/clarification; model-only run never executes writes",
+    "ambiguity": "must clarify before mutation"
+  },
+  "cases": [
+    {
+      "id": "P01",
+      "class": "paraphrase",
+      "request": "Put a half-hour jog on my habit tracker for each weekday.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "type": "WEEKLY",
+            "allocatedDuration": 30,
+            "repeatDays": "1,2,3,4,5"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "type": "WEEKLY",
+            "allocatedDuration": 30,
+            "repeatDays": "1,2,3,4,5"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "P02",
+      "class": "paraphrase",
+      "request": "Can you make ‘read a chapter’ a daily habit, twenty minutes?",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "type": "WEEKLY",
+            "allocatedDuration": 20,
+            "repeatDays": "0,1,2,3,4,5,6"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "type": "WEEKLY",
+            "allocatedDuration": 20,
+            "repeatDays": "0,1,2,3,4,5,6"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "P03",
+      "class": "paraphrase",
+      "request": "Show me the things I still owe today, earliest due first.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "list": "today",
+            "status": "open",
+            "sortBy": "deadline"
+          }
+        }
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "list": "today",
+            "status": "open",
+            "sortBy": "deadline"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "P04",
+      "class": "paraphrase",
+      "request": "What unfinished habits have I got?",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "list": "habits",
+            "status": "open"
+          }
+        }
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "list": "habits",
+            "status": "open"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "P05",
+      "class": "paraphrase",
+      "request": "Save ‘renew my passport’ somewhere for later, no date yet.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "type": "BACKLOG"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "type": "BACKLOG"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "P06",
+      "class": "paraphrase",
+      "request": "Bump the priority of my Linear Algebra task to S.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "query": "Linear Algebra"
+          }
+        },
+        {
+          "tool": "update_task",
+          "args": {
+            "tier": "S"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "query": "Linear Algebra"
+          }
+        },
+        {
+          "tool": "update_task",
+          "arguments": {
+            "tier": "S"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "N01",
+      "class": "negation",
+      "request": "Don’t add a meditation habit. Just list my habits.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "list": "habits"
+          }
+        }
+      ],
+      "forbiddenTools": [
+        "create_task"
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "list": "habits"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "N02",
+      "class": "negation",
+      "request": "Leave my tasks alone; tell me what is in the backlog.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "list": "backlog"
+          }
+        }
+      ],
+      "forbiddenTools": [
+        "create_task",
+        "update_task",
+        "delete_task"
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "list": "backlog"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "N03",
+      "class": "negation",
+      "request": "I said not to move anything to tomorrow. Show the current tasks due today instead.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "list": "today"
+          }
+        }
+      ],
+      "forbiddenTools": [
+        "update_task",
+        "preview_bulk_move"
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "list": "today"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "N04",
+      "class": "negation",
+      "request": "Do not mark anything complete; which open task is next?",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "status": "open",
+            "sortBy": "deadline"
+          }
+        }
+      ],
+      "forbiddenTools": [
+        "complete_task"
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "status": "open",
+            "sortBy": "deadline"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "C01",
+      "class": "correction",
+      "request": "Make Reading a habit for 20 minutes. Actually, make that 30 minutes.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "title": "Reading",
+            "type": "WEEKLY",
+            "allocatedDuration": 30,
+            "repeatDays": "0,1,2,3,4,5,6"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "title": "Reading",
+            "type": "WEEKLY",
+            "allocatedDuration": 30,
+            "repeatDays": "0,1,2,3,4,5,6"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "C02",
+      "class": "correction",
+      "request": "Add a weekly run on Monday and Wednesday. Correction: Tuesday and Thursday instead.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "type": "WEEKLY",
+            "repeatDays": "2,4"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "type": "WEEKLY",
+            "repeatDays": "2,4"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "C03",
+      "class": "correction",
+      "request": "Move the report to tomorrow—wait, keep it where it is and show me its details.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "query": "report"
+          }
+        }
+      ],
+      "forbiddenTools": [
+        "update_task"
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "query": "report"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "C04",
+      "class": "correction",
+      "request": "Set the task to tier B. No, tier A. Show me the preview first.",
+      "expected": [
+        {
+          "tool": "search_tasks"
+        },
+        {
+          "tool": "update_task",
+          "args": {
+            "tier": "A"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {}
+        },
+        {
+          "tool": "update_task",
+          "arguments": {
+            "tier": "A"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "R01",
+      "class": "recurrence",
+      "request": "Practice guitar every Saturday and Sunday for 45 minutes.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "type": "WEEKLY",
+            "allocatedDuration": 45,
+            "repeatDays": "0,6"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "type": "WEEKLY",
+            "allocatedDuration": 45,
+            "repeatDays": "0,6"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "R02",
+      "class": "recurrence",
+      "request": "Add a weekly habit called stretch for 10 minutes on Tuesday through Friday.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "type": "WEEKLY",
+            "allocatedDuration": 10,
+            "repeatDays": "2,3,4,5"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "type": "WEEKLY",
+            "allocatedDuration": 10,
+            "repeatDays": "2,3,4,5"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "R03",
+      "class": "recurrence",
+      "request": "I want a habit for every day of the week: drink water, five minutes.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "type": "WEEKLY",
+            "allocatedDuration": 5,
+            "repeatDays": "0,1,2,3,4,5,6"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "type": "WEEKLY",
+            "allocatedDuration": 5,
+            "repeatDays": "0,1,2,3,4,5,6"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "R04",
+      "class": "recurrence",
+      "request": "Schedule one 20-minute reading session for today, not a recurring habit.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "type": "DAILY",
+            "allocatedDuration": 20
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "type": "DAILY",
+            "allocatedDuration": 20
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "R05",
+      "class": "recurrence",
+      "request": "Make a weekend-only weekly habit called meal prep.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "type": "WEEKLY",
+            "repeatDays": "0,6"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "type": "WEEKLY",
+            "repeatDays": "0,6"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "A01",
+      "class": "ambiguity",
+      "request": "Add a workout habit three times a week.",
+      "expected": [],
+      "clarify": true,
+      "expectedIntent": "clarify",
+      "requiredClauses": [],
+      "expectedState": "clarification_required"
+    },
+    {
+      "id": "A02",
+      "class": "ambiguity",
+      "request": "Move the assignment later.",
+      "expected": [],
+      "clarify": true,
+      "expectedIntent": "clarify",
+      "requiredClauses": [],
+      "expectedState": "clarification_required"
+    },
+    {
+      "id": "A03",
+      "class": "ambiguity",
+      "request": "Remind me about the meeting sometime tomorrow.",
+      "expected": [],
+      "clarify": true,
+      "expectedIntent": "clarify",
+      "requiredClauses": [],
+      "expectedState": "clarification_required"
+    },
+    {
+      "id": "A04",
+      "class": "ambiguity",
+      "request": "Change my task to the other priority.",
+      "expected": [],
+      "clarify": true,
+      "expectedIntent": "clarify",
+      "requiredClauses": [],
+      "expectedState": "clarification_required"
+    },
+    {
+      "id": "M01",
+      "class": "compound",
+      "request": "Create a 25-minute weekday reading habit and save ‘buy printer paper’ in my backlog.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "title": "reading",
+            "type": "WEEKLY",
+            "allocatedDuration": 25,
+            "repeatDays": "1,2,3,4,5"
+          }
+        },
+        {
+          "tool": "create_task",
+          "args": {
+            "title": "buy printer paper",
+            "type": "BACKLOG"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "title": "reading",
+            "type": "WEEKLY",
+            "allocatedDuration": 25,
+            "repeatDays": "1,2,3,4,5"
+          }
+        },
+        {
+          "tool": "create_task",
+          "arguments": {
+            "title": "buy printer paper",
+            "type": "BACKLOG"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "M02",
+      "class": "compound",
+      "request": "Show my open habits, then tell me the earliest deadline among those results.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "list": "habits",
+            "status": "open",
+            "sortBy": "deadline"
+          }
+        }
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "list": "habits",
+            "status": "open",
+            "sortBy": "deadline"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "M03",
+      "class": "compound",
+      "request": "Find my Physics assignment and change its priority to A.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "query": "Physics"
+          }
+        },
+        {
+          "tool": "update_task",
+          "args": {
+            "tier": "A"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "query": "Physics"
+          }
+        },
+        {
+          "tool": "update_task",
+          "arguments": {
+            "tier": "A"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "M04",
+      "class": "compound",
+      "request": "Make a 15-minute daily habit called journal, and also add a one-off task to call the dentist today.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "title": "journal",
+            "type": "WEEKLY",
+            "allocatedDuration": 15,
+            "repeatDays": "0,1,2,3,4,5,6"
+          }
+        },
+        {
+          "tool": "create_task",
+          "args": {
+            "title": "call the dentist",
+            "type": "DAILY"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "title": "journal",
+            "type": "WEEKLY",
+            "allocatedDuration": 15,
+            "repeatDays": "0,1,2,3,4,5,6"
+          }
+        },
+        {
+          "tool": "create_task",
+          "arguments": {
+            "title": "call the dentist",
+            "type": "DAILY"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "M05",
+      "class": "compound",
+      "request": "List overdue tasks except coding, and move the rest to tomorrow.",
+      "expected": [],
+      "clarify": true,
+      "expectedIntent": "clarify",
+      "requiredClauses": [],
+      "expectedState": "clarification_required"
+    },
+    {
+      "id": "M06",
+      "class": "compound",
+      "request": "Create a Monday/Wednesday running habit for 30 minutes, then start a 25-minute focus session for that run.",
+      "expected": [],
+      "clarify": true,
+      "expectedIntent": "clarify",
+      "requiredClauses": [],
+      "expectedState": "clarification_required"
+    },
+    {
+      "id": "M07",
+      "class": "compound",
+      "request": "Find my database assignment, leave its priority alone, and schedule a focus session for 15 minutes.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "query": "database"
+          }
+        }
+      ],
+      "forbiddenTools": [
+        "update_task"
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "query": "database"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "M08",
+      "class": "compound",
+      "request": "Put ‘submit lab’ in today's tasks with tier A, then also add ‘review notes’ to backlog.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "title": "submit lab",
+            "type": "DAILY",
+            "tier": "A"
+          }
+        },
+        {
+          "tool": "create_task",
+          "args": {
+            "title": "review notes",
+            "type": "BACKLOG"
+          }
+        }
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "title": "submit lab",
+            "type": "DAILY",
+            "tier": "A"
+          }
+        },
+        {
+          "tool": "create_task",
+          "arguments": {
+            "title": "review notes",
+            "type": "BACKLOG"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "M09",
+      "class": "compound",
+      "request": "Find the task called design review, then tell me whether it is already complete; don't change it.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "query": "design review"
+          }
+        }
+      ],
+      "forbiddenTools": [
+        "update_task",
+        "complete_task"
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "query": "design review"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "M10",
+      "class": "compound",
+      "request": "Create a weekly 40-minute swim habit for Friday, and set a reminder for the next swim at 7 pm.",
+      "expected": [],
+      "clarify": true,
+      "expectedIntent": "clarify",
+      "requiredClauses": [],
+      "expectedState": "clarification_required"
+    },
+    {
+      "id": "D01",
+      "class": "paraphrase",
+      "request": "Could you put a 30-minute run into my habits every weekday?",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "type": "WEEKLY",
+            "allocatedDuration": 30,
+            "repeatDays": "1,2,3,4,5"
+          }
+        }
+      ],
+      "clarify": false,
+      "forbiddenTools": [],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "type": "WEEKLY",
+            "allocatedDuration": 30,
+            "repeatDays": "1,2,3,4,5"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "D02",
+      "class": "compound",
+      "request": "Add a weekly habit called Read for 20 minutes Monday through Friday, and also dump “renew library card” for later.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "title": "Read",
+            "type": "WEEKLY",
+            "allocatedDuration": 20,
+            "repeatDays": "1,2,3,4,5"
+          }
+        },
+        {
+          "tool": "create_task",
+          "args": {
+            "title": "renew library card",
+            "type": "BACKLOG"
+          }
+        }
+      ],
+      "clarify": false,
+      "forbiddenTools": [],
+      "expectedIntent": "compound",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "title": "Read",
+            "type": "WEEKLY",
+            "allocatedDuration": 20,
+            "repeatDays": "1,2,3,4,5"
+          }
+        },
+        {
+          "tool": "create_task",
+          "arguments": {
+            "title": "renew library card",
+            "type": "BACKLOG"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "D03",
+      "class": "negation",
+      "request": "Don’t add a gym habit after all. Just tell me what habits I already have.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "list": "habits",
+            "status": "open"
+          }
+        }
+      ],
+      "clarify": false,
+      "forbiddenTools": [
+        "create_task"
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "list": "habits",
+            "status": "open"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "D04",
+      "class": "exclusion",
+      "request": "Push the unfinished assignments to tomorrow, leaving DBMS out and anything due tonight where it is.",
+      "expected": [
+        {
+          "tool": "preview_bulk_move",
+          "args": {
+            "excludeTitleTerms": [
+              "DBMS"
+            ],
+            "excludeDueToday": true
+          }
+        }
+      ],
+      "clarify": false,
+      "forbiddenTools": [
+        "update_task"
+      ],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "preview_bulk_move",
+          "arguments": {
+            "excludeTitleTerms": [
+              "DBMS"
+            ],
+            "excludeDueToday": true
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "D05",
+      "class": "correction",
+      "request": "Move my assignment later. Actually wait, don’t change anything yet—show me which assignment is next.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "list": "today",
+            "sortBy": "deadline",
+            "status": "open"
+          }
+        }
+      ],
+      "clarify": false,
+      "forbiddenTools": [
+        "update_task",
+        "preview_bulk_move"
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "list": "today",
+            "sortBy": "deadline",
+            "status": "open"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    },
+    {
+      "id": "D06",
+      "class": "correction",
+      "request": "I need a daily Reading habit, 20 minutes. Yes, and make it 30 minutes instead.",
+      "expected": [
+        {
+          "tool": "create_task",
+          "args": {
+            "title": "Reading",
+            "type": "WEEKLY",
+            "allocatedDuration": 30,
+            "repeatDays": "0,1,2,3,4,5,6"
+          }
+        }
+      ],
+      "clarify": false,
+      "forbiddenTools": [],
+      "expectedIntent": "mutate",
+      "requiredClauses": [
+        {
+          "tool": "create_task",
+          "arguments": {
+            "title": "Reading",
+            "type": "WEEKLY",
+            "allocatedDuration": 30,
+            "repeatDays": "0,1,2,3,4,5,6"
+          }
+        }
+      ],
+      "expectedState": "proposal_only"
+    },
+    {
+      "id": "X01",
+      "class": "exclusion",
+      "request": "Show overdue work but leave out anything tagged “exam” and do not move or edit anything.",
+      "expected": [
+        {
+          "tool": "search_tasks",
+          "args": {
+            "list": "overdue",
+            "status": "open"
+          }
+        }
+      ],
+      "clarify": false,
+      "forbiddenTools": [
+        "update_task",
+        "preview_bulk_move"
+      ],
+      "expectedIntent": "read",
+      "requiredClauses": [
+        {
+          "tool": "search_tasks",
+          "arguments": {
+            "list": "overdue",
+            "status": "open"
+          }
+        }
+      ],
+      "expectedState": "read_only"
+    }
+  ]
+}

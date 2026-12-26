@@ -27,3 +27,11 @@ export function validateUsername(username: string): string | null {
   }
   return null;
 }
+
+export function generatedUsername(name: string | null, suffix: string) {
+  if (!/^[a-f0-9]{10}$/.test(suffix)) throw new Error("Invalid username suffix");
+  const base = (name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 9).replace(/_+$/, "") || "member";
+  const username = `${base}_${suffix}`;
+  if (validateUsername(username)) throw new Error("Generated username is invalid");
+  return username;
+}

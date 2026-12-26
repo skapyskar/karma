@@ -1,6 +1,6 @@
 import type { FamSummaryData } from "./FamSummaryCard";
 
-/** Small inter-Fam ranking tile — placed in Overview's RIGHT column, in the gap between the week card and the Audio Dock. */
+/** The signed-in user’s Fam in the global rankings. */
 export default function FamRankTile({ fam, onOpen }: { fam: FamSummaryData; onOpen: () => void }) {
   return (
     <button onClick={onOpen} className="glass glass-hover r-xl p-4 flex items-center gap-3 text-left w-full">

@@ -6,10 +6,29 @@ import type { NextAuthOptions } from "next-auth";
 import { PrismaAdapter } from "@next-auth/prisma-adapter";
 import { prisma } from "@/lib/db";
 import { SESSION_COOKIE_NAME, SESSION_COOKIE_OPTIONS } from "@/lib/auth-session";
+import { ensureOAuthUsername } from "@/lib/accountUsername";
+import { OAUTH_PROFILE_WINDOW_MS, writeOAuthProfileProof } from "@/lib/oauthProfileProof";
+import type { Adapter } from "next-auth/adapters";
+
+const baseAdapter = PrismaAdapter(prisma as unknown as Parameters<typeof PrismaAdapter>[0]);
+// Only NextAuth-created OAuth sessions qualify; manual credentials sessions never do.
+const adapter: Adapter = {
+  ...baseAdapter,
+  async createSession(data) {
+    const linked = await prisma.account.findFirst({ where: { userId: data.userId, provider: { in: ["google", "github"] } }, select: { id: true } });
+    if (linked) await ensureOAuthUsername(data.userId);
+    return prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${data.userId} FOR UPDATE`;
+      const session = await tx.session.create({ data });
+      if (linked) await writeOAuthProfileProof(tx, data.userId, data.sessionToken, new Date(Math.min(data.expires.getTime(), Date.now() + OAUTH_PROFILE_WINDOW_MS)));
+      return session;
+    });
+  },
+};
 
 export const authOptions: NextAuthOptions = {
   // The generated client lives outside @prisma/client, so the adapter needs a cast.
-  adapter: PrismaAdapter(prisma as unknown as Parameters<typeof PrismaAdapter>[0]),
+  adapter,
 
   // Pin the session cookie name/options to a single source of truth (shared with
   // the manual credentials-login/signup routes) so read and write never disagree,
