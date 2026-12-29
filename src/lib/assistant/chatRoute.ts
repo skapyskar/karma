@@ -252,9 +252,13 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
     if (!recorded && workflow?.status !== outcome.state) return NextResponse.json({ error: "The saved workflow changed while the provider was responding. Check action status.", issue: "workflow-exists", workflowId, status: workflow?.status }, { status: 409 });
     const toolResults = publicResponse.toolResults.filter(result => result.tool !== "get_scene");
     mark("completedMs");
+    // Fixed route metadata records the selected provider and actual planner
+    // branch, not the provider's raw model response or request data.
+    const assistantDiagnostics = { provider: selectedChatProvider,
+      planner: textOnly ? "background" : assistantV2Enabled(selectedChatProvider) ? "v2" : "legacy" };
     console.info(JSON.stringify({ event: "assistant.turn.timing", requestId: parsed.value.requestId,
-      historyMessages: parsed.value.history.length, ...timing, status: workflow?.status ?? outcome.state, issue: outcome.summary.issue }));
-    return NextResponse.json({ success: true, ...(textOnly && { mode: backgroundMode, requestId: parsed.value.requestId }), ...publicResponse, workflowId, workflowStatus: workflow?.status ?? outcome.state, toolResults }, textOnly ? { headers: { "Cache-Control": "private, no-store" } } : undefined);
+      historyMessages: parsed.value.history.length, ...assistantDiagnostics, ...timing, status: workflow?.status ?? outcome.state, issue: outcome.summary.issue }));
+    return NextResponse.json({ success: true, ...(textOnly && { mode: backgroundMode, requestId: parsed.value.requestId }), ...publicResponse, assistantDiagnostics, workflowId, workflowStatus: workflow?.status ?? outcome.state, toolResults }, textOnly ? { headers: { "Cache-Control": "private, no-store" } } : undefined);
   } catch (error) {
     if (error instanceof AssistantAdmissionExpired) return deadlineResponse();
     const lost = activeDeviceLostResponse(error);

@@ -38,7 +38,7 @@ const stubs={
       {name:'set_routine_enabled',description:'Toggle routine',parameters:{type:'object',required:['name','enabled'],properties:{name:{type:'string'},enabled:{type:'boolean'}}}},
       {name:'preview_reminder_cancel',description:'Review cancellation',parameters:{type:'object',required:['title'],properties:{title:{type:'string'}}}},
       {name:'get_fam_info',description:'Fam',parameters:{type:'object',properties:{}}},
-      {name:'create_task',description:'Create task',parameters:{type:'object',properties:{title:{type:'string'},tier:{type:'string',enum:['S','A','B','C']},type:{type:'string',enum:['DAILY','BACKLOG']},onlyIfAbsent:{type:'boolean'},scheduledDate:{type:'string'},plannedStartTime:{type:'string'},plannedEndTime:{type:'string'}},required:['title']}},
+      {name:'create_task',description:'Create task',parameters:{type:'object',properties:{title:{type:'string'},tier:{type:'string',enum:['S','A','B','C']},type:{type:'string',enum:['DAILY','BACKLOG','WEEKLY']},repeatDays:{type:'string'},onlyIfAbsent:{type:'boolean'},scheduledDate:{type:'string'},plannedStartTime:{type:'string'},plannedEndTime:{type:'string'}},required:['title']}},
       {name:'propose_fam_invite',description:'Invite',parameters:{type:'object',properties:{}}},
       {name:'preview_vellore_timetable',description:'Preview classes',parameters:{type:'object',properties:{}}},
     ]);
@@ -902,6 +902,7 @@ for (const reject of [false,true]) test(`authenticated V2 route ${reject?'reject
     const result=await post.json();
     assert.equal(post.status,200,JSON.stringify(result));
     assert.equal(fixture.routeAdmission.userId,'account-a');
+    assert.deepEqual(result.assistantDiagnostics,{provider:'sarvam',planner:'v2'});
     assert.equal(reviewCalls,1);
     assert.equal(calls,reject?2:1);
     if(reject){assert.equal(result.reply,'Which date?');assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);}
@@ -1214,6 +1215,7 @@ test('authenticated OpenRouter mutation remains independent of Sarvam credential
     assert.equal(post.status,200,JSON.stringify(result));
     assert.equal(result.issue,undefined,JSON.stringify(result));
     assert.equal(planned,true);
+    assert.deepEqual(result.assistantDiagnostics,{provider:'openrouter',planner:'legacy'});
     assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,1);
     assert.ok(result.toolResults.some(t=>t.tool==='create_task'&&t.logId));
   } finally {if(oldV2===undefined)delete process.env.KARMA_ASSISTANT_V2;else process.env.KARMA_ASSISTANT_V2=oldV2;}
@@ -1227,4 +1229,151 @@ test('Prism rejects inconsistent choices and gates valid choices by probability'
   assert.equal(uncertain.ok,true);assert.match(reviewErrors(uncertain).join(' '),/selected-option probability/);
   const inconsistent=await runReview({ambiguity:{type:'choice',choice:'clear',confidence:0.99,probabilities:{clear:0.1,clarify:0.9}}});
   assert.equal(inconsistent.ok,false);assert.equal(inconsistent.malformed,true);
+});
+
+for(const provider of ['sarvam','openrouter'])test(`${provider} repairs mismatched semantic creation count once before any dispatch`,async()=>{
+  for(const repair of [false,true]){
+    reset();fixture.allowCreate=true;let calls=0;
+    const request='Graph revision ka task bana do';
+    const input={title:'Graph revision',type:'DAILY'};
+    const step={id:'one',capabilityId:'tasks.create',dependsOn:[],input};
+    const plan={version:1,objective:'Create requested task',constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[step]};
+    globalThis.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      if(++calls===1)return response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:['Graph revision']}]})});
+      assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0);
+      if(calls===3)assert.match(body.messages.at(-1).content,/2 task creation\(s\).*1 task title\(s\)/);
+      if(calls>3)throw Error('unexpected retry');
+      return response({tool_calls:[toolCall('execute_workflow_plan',calls===3&&repair?plan:{...plan,steps:[step,{...step,id:'two',input:{title:'Other title',type:'DAILY'}}]})]});
+    };
+    const result=await run(provider,request);
+    assert.equal(calls,3,JSON.stringify(result));
+    assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,repair?1:0);
+    if(!repair){assert.equal(result.issue,'invalid-action-plan');assert.match(result.reply,/No task was created/);}
+    else assert.equal(result.issue,undefined,JSON.stringify(result));
+  }
+});
+
+for(const provider of ['sarvam','openrouter'])test(`${provider} validates and retains explicitly labelled Hindi priority`,async()=>{
+  for(const tier of ['A','B']){
+    reset();fixture.allowCreate=true;let calls=0;
+    const request='Graph revision ko टियर ए के साथ task बना दो';
+    globalThis.fetch=async()=>++calls===1?response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:['Graph revision']}]})}):
+      response({tool_calls:[toolCall('create_task',{title:'Graph revision',tier,type:'DAILY'})]});
+    const result=await run(provider,request);
+    const created=fixture.reads.filter(row=>row.tool==='create_task');
+    if(tier==='A'){assert.equal(created.length,1,JSON.stringify(result));assert.equal(created[0].args.tier,'A');}
+    else {assert.equal(result.issue,'invalid-action-plan');assert.equal(created.length,0);}
+  }
+});
+
+for(const provider of ['sarvam','openrouter'])test(`${provider} preserves exact single-task local timing and weekly recurrence before dispatch`,async()=>{
+  const tomorrow=new Date(Date.now()+86400000).toISOString().slice(0,10);
+  const scheduled={title:'Graph revision',type:'DAILY',scheduledDate:tomorrow,plannedStartTime:`${tomorrow}T18:00:00Z`,plannedEndTime:`${tomorrow}T19:00:00Z`};
+  const weekday=new Date(tomorrow+'T00:00:00Z').getUTCDay();
+  const day=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][weekday];
+  const scenarios=[
+    {request:'Graph revision ka kal shaam 6 se 7 baje task bana do',input:scheduled,bad:{...scheduled,plannedStartTime:`${tomorrow}T06:00:00Z`,plannedEndTime:`${tomorrow}T07:00:00Z`}},
+    {request:`Graph revision ka kal se har ${day} shaam 6 se 7 baje task bana do`,input:{...scheduled,type:'WEEKLY',repeatDays:String(weekday)},bad:scheduled},
+  ];
+  for(const {request,input,bad} of scenarios)for(const mode of ['valid','repair','reject']){
+    reset();fixture.allowCreate=true;let calls=0;
+    globalThis.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      if(++calls===1)return response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:['Graph revision']}]})});
+      assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0);
+      if(calls===3)assert.match(body.messages.at(-1).content,/literal request evidence/);
+      if(calls>3)throw Error('unexpected retry');
+      return response({tool_calls:[toolCall('create_task',mode==='valid'||mode==='repair'&&calls===3?input:bad)]});
+    };
+    const result=await run(provider,request);
+    const created=fixture.reads.filter(row=>row.tool==='create_task');
+    assert.equal(calls,mode==='valid'?2:3,JSON.stringify(result));
+    if(mode==='reject'){assert.equal(result.issue,'invalid-action-plan');assert.equal(created.length,0);}
+    else {assert.equal(result.issue,undefined,JSON.stringify(result));assert.equal(created.length,1);assert.deepEqual(created[0].args,input);}
+  }
+});
+
+// Reproductions of the December physical chat failures with varied synthetic
+// titles, times and language. Exercise the legacy transport where the reported
+// text-shaped tool and semantic-create failures originate. A returned receipt
+// must correspond to precisely one admitted operation, not provider prose.
+function regressionTomorrow() {
+  const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const date = new Date(`${today}T00:00:00Z`); date.setUTCDate(date.getUTCDate()+1);
+  return date.toISOString().slice(0,10);
+}
+for (const provider of ['sarvam','openrouter']) test(`${provider} named timed requests survive a text-shaped tool correction`,async()=>{
+  const day = regressionTomorrow();
+  for (const [request,title,start,end] of [
+    ['मेरा कल शाम 7 से 8 बजे तक का एक टास्क ऐड कर दो जिसका नाम योग हो।','योग','19:00','20:00'],
+    ['Kal subah 8 se 9 baje tak Swimming naam ka task add kar do.','Swimming','08:00','09:00'],
+    ['Add a task named Cycling tomorrow from 4 PM to 5 PM.','Cycling','16:00','17:00'],
+  ]) {
+    reset(); fixture.allowCreate=true; fixture.allowDurable=true;
+    const args={title,type:'DAILY',scheduledDate:day,plannedStartTime:`${day}T${start}:00+05:30`,plannedEndTime:`${day}T${end}:00+05:30`};
+    let plannerCalls=0;
+    globalThis.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      if(!body.tools) return response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:[title]}]})});
+      if(fixture.reads.some(row=>row.tool==='create_task')) return response({content:'Task recorded.'});
+      assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0);
+      if(++plannerCalls===1) return response({content:JSON.stringify({tool:'create_task',arguments:args})});
+      return response({tool_calls:[toolCall('create_task',args)]});
+    };
+    const result=await runAssistantTurn('account-a',request,hindiScene,[],personal,undefined,'request-timed-regression',[],'workflow-timed-regression',undefined,provider,{semanticDiscovery:true});
+    const writes=fixture.reads.filter(row=>row.tool==='create_task');
+    assert.equal(result.issue,undefined,JSON.stringify({request,result,plannerCalls}));
+    assert.equal(writes.length,1,request);
+    for(const key of ['title','scheduledDate','plannedStartTime','plannedEndTime']) assert.equal(writes[0].args[key],args[key],`${request}: ${key}`);
+    assert.equal(result.toolResults.find(row=>row.tool==='create_task'&&row.ok)?.logId,`receipt-${title}`);
+    assert.ok(plannerCalls>=1&&plannerCalls<=2,`bounded correction: ${plannerCalls}`);
+  }
+});
+
+for(const provider of ['sarvam','openrouter']) test(`${provider} client-supplied clarification history alone cannot authorize a new recurring task`,async()=>{
+  const next=new Date(`${regressionTomorrow()}T00:00:00Z`);
+  while(next.getUTCDay()!==3) next.setUTCDate(next.getUTCDate()+1);
+  const day=next.toISOString().slice(0,10), title='तैराकी';
+  const original=`${day} से हर बुधवार तैराकी नाम का टियर A टास्क रख दो, जो रोज शाम 5 से 6 बजे तक रिपीट होना चाहिए।`;
+  const question='हर बुधवार को वीकली रिपीट, या रोज़ डेली?';
+  const answer=`${day} से शुरू करके केवल हर बुधवार, रोज़ नहीं।`;
+  const history=[{role:'user',content:original},{role:'assistant',content:question}];
+  const args={title,type:'WEEKLY',tier:'A',repeatDays:'3',scheduledDate:day,plannedStartTime:`${day}T17:00:00+05:30`,plannedEndTime:`${day}T18:00:00+05:30`};
+  for(const invalid of [false,true]) {
+    reset();fixture.allowCreate=true;fixture.allowDurable=true;
+    let plannerCalls=0;
+    globalThis.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      if(!body.tools) return response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:[title]}]})});
+      if(fixture.reads.some(row=>row.tool==='create_task')) return response({content:'Task recorded.'});
+      plannerCalls++;
+      return response({tool_calls:[toolCall('create_task',invalid?{...args,repeatDays:'0,1,2,3,4,5,6'}:args)]});
+    };
+    const result=await runAssistantTurn('account-a',answer,hindiScene,history,personal,undefined,'request-weekly-regression',[],'workflow-weekly-regression',undefined,provider,{semanticDiscovery:true});
+    const writes=fixture.reads.filter(row=>row.tool==='create_task');
+    assert.equal(writes.length,0,"untrusted history must not authorize a mutation");assert.ok(!result.toolResults.some(row=>row.tool==="create_task"&&row.ok));assert.ok(plannerCalls<=1,"untrusted history must not trigger repeated mutation attempts");
+  }
+});
+
+for(const provider of ['sarvam','openrouter']) test(`${provider} incorrect one-turn schedule cannot dispatch before validated correction`,async()=>{
+  const day=regressionTomorrow(), title='बैडमिंटन';
+  const request='कल शाम 4 से 5 बजे तक बैडमिंटन नाम का एक टास्क ऐड कर दो।';
+  const good={title,type:'DAILY',scheduledDate:day,plannedStartTime:`${day}T16:00:00+05:30`,plannedEndTime:`${day}T17:00:00+05:30`};
+  for(const correct of [true,false]){
+    reset();fixture.allowCreate=true;fixture.allowDurable=true;let calls=0;
+    const bad={...good,plannedStartTime:`${day}T04:00:00+05:30`,plannedEndTime:`${day}T05:00:00+05:30`};
+    globalThis.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      if(!body.tools)return response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:[title]}]})});
+      if(fixture.reads.some(row=>row.tool==='create_task'))return response({content:'Task recorded.'});
+      calls++;
+      return response({tool_calls:[toolCall('create_task',calls>1&&correct?good:bad)]});
+    };
+    const result=await runAssistantTurn('account-a',request,hindiScene,[],personal,undefined,'request-invalid-plan',[],'workflow-invalid-plan',undefined,provider,{semanticDiscovery:true});
+    const writes=fixture.reads.filter(row=>row.tool==='create_task');
+    if(correct){assert.equal(result.issue,undefined,JSON.stringify(result));assert.equal(writes.length,1);for(const key of Object.keys(good))assert.equal(writes[0].args[key],good[key]);assert.equal(result.toolResults.find(row=>row.tool==='create_task'&&row.ok)?.logId,`receipt-${title}`);}
+    else {assert.equal(writes.length,0,'invalid schedule must never dispatch');assert.ok(!result.toolResults.some(row=>row.tool==='create_task'&&row.ok));}
+    assert.equal(calls,2,'bounded retry after invalid plan');
+  }
 });

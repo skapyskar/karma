@@ -94,7 +94,7 @@ import { confirmedChatPrefix, browserSessionRevisions, getRevision, parseSession
 import { THEME_CATALOG, useTheme } from "@/app/components/theme";
 import { extractTimetableDocument, type ExtractedTimetableDocument } from "@/lib/assistant/documentExtractor";
 import { readCopyCheckpoints, saveCopyCheckpoints, resetCopyCheckpoints, selectDiagnosticCopy } from "@/lib/voice/diagnosticCopy";
-import { createSkarDiagnostics, type SkarDiagnosticCode, type SkarDiagnosticEvent } from "@/lib/voice/diagnostics";
+import { assistantDiagnosticContext, assistantDiagnosticIssue, createSkarDiagnostics, type SkarDiagnosticCode, type SkarDiagnosticEvent } from "@/lib/voice/diagnostics";
 import { approvalChangesForDisplay, approvalPreviewsForDisplay } from "@/lib/assistant/approvalPresentation";
 
 interface Approval {
@@ -3508,7 +3508,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         workflowId, pendingDeviceAction, ...replyStatus } = decodeOnlineAssistantReply(res.ok, res.status, data);
       let { issue, workflowStatus } = replyStatus;
       logDiagnostic({ kind: "chat", outcome: res.ok && !issue ? "succeeded" : "failed", requestId,
-        correlationId: wakeCorrelationId, ...(!res.ok || issue ? { code: issue === "provider-timeout" ? "timeout" as const : res.status >= 500 || res.ok ? "provider" as const : "other" as const } : {}) });
+        correlationId: wakeCorrelationId, assistantIssue: assistantDiagnosticIssue(issue), ...assistantDiagnosticContext(jsonObject(data)?.assistantDiagnostics), ...(!res.ok || issue ? { code: issue === "provider-timeout" ? "timeout" as const : res.status >= 500 || res.ok ? "provider" as const : "other" as const } : {}) });
       const taskSearchReferences = referencesFromTaskSearchResults(userId, results);
       if (workflowStatus) logDiagnostic({ kind: "workflow", outcome:
         ["COMMITTED", "COMPLETED", "SUCCEEDED"].includes(workflowStatus) ? "succeeded" :
@@ -4118,7 +4118,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     {diagnosticsAccountId === userId && diagnosticExportNotice && <p role="status" className="my-2 text-ink2">{diagnosticExportNotice}</p>}
     {diagnosticsAccountId === userId && diagnosticsEnabled && <ol className="mt-2 max-h-36 overflow-auto rounded border border-line p-2 text-[10px]" aria-label="Recent diagnostic events">
       {diagnosticEvents.slice(-20).reverse().map((event, index) => <li key={`${event.at}-${index}`}>
-        {new Date(event.at).toLocaleTimeString()} · {event.kind} · {event.outcome}{event.code ? ` · ${event.code}` : ""}
+        {new Date(event.at).toLocaleTimeString()} · {event.kind} · {event.outcome}{event.code ? ` · ${event.code}` : ""}{event.assistantIssue ? ` · ${event.assistantIssue}` : ""}{event.assistantProvider ? ` · ${event.assistantProvider}` : ""}{event.assistantPlanner ? ` · ${event.assistantPlanner}` : ""}
         {event.route ? ` · ${event.method ?? ""} ${event.route}` : ""}{event.httpStatus ? ` · HTTP ${event.httpStatus}` : ""}
         {event.durationMs !== undefined ? ` · ${event.durationMs} ms` : ""}
         {event.bridgeInMs !== undefined ? ` · bridge in ${event.bridgeInMs} ms` : ""}{event.bridgeOutMs !== undefined ? ` · bridge out ${event.bridgeOutMs} ms` : ""}

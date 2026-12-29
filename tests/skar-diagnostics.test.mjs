@@ -210,3 +210,33 @@ test("corrupt local journal recovers with a new generation",()=>{
   d.record({kind:"chat",outcome:"started"});
   const next=selectDiagnosticCopy(d.snapshot(),first,true);assert.equal(next.reset,true);assert.equal(next.events.length,1);
 });
+
+
+test("assistant failure diagnostics preserve exact safe issue classes, not payloads", () => {
+  const storage = memoryStorage();
+  const d = createSkarDiagnostics(storage, "account", () => 1000);
+  d.record({kind:"chat",outcome:"failed",assistantIssue:"invalid-tool-json"});
+  assert.deepEqual(d.read(), []);
+  d.setEnabled(true);
+  d.record({kind:"chat",outcome:"failed",code:"provider",assistantIssue:"invalid-tool-json",reply:"private text"});
+  d.record({kind:"chat",outcome:"failed",code:"provider",assistantIssue:"invalid-action-plan"});
+  d.record({kind:"chat",outcome:"failed",assistantIssue:"private provider output"});
+  d.record({kind:"chat",outcome:"succeeded",assistantIssue:"invalid-tool-json"});
+  d.record({kind:"api",outcome:"failed",assistantIssue:"invalid-tool-json"});
+  assert.deepEqual(d.read().map(event => event.assistantIssue), ["invalid-tool-json","invalid-action-plan",undefined,undefined,undefined]);
+  assert.deepEqual(d.snapshot().events.map(event => event.assistantIssue), ["invalid-tool-json","invalid-action-plan",undefined,undefined,undefined]);
+  assert.equal(JSON.stringify(d.snapshot()).includes("private"), false);
+  assert.deepEqual(createSkarDiagnostics(storage,"other",()=>1000).read(), []);
+});
+
+
+test("assistant diagnostic profile metadata is enum-only and cannot store provider payloads", () => {
+  const d = createSkarDiagnostics(memoryStorage(), "account", () => 1000);
+  d.setEnabled(true);
+  d.record({kind:"chat",outcome:"failed",assistantIssue:"invalid-action-plan",assistantProvider:"sarvam",assistantPlanner:"legacy",model:"private"});
+  d.record({kind:"chat",outcome:"succeeded",assistantProvider:"openrouter",assistantPlanner:"legacy"});
+  d.record({kind:"chat",outcome:"failed",assistantProvider:"private credential",assistantPlanner:"private model"});
+  d.record({kind:"api",outcome:"failed",assistantProvider:"sarvam",assistantPlanner:"legacy"});
+  assert.deepEqual(d.read().map(e=>[e.assistantProvider,e.assistantPlanner]), [["sarvam","legacy"],["openrouter","legacy"],[undefined,undefined],[undefined,undefined]]);
+  assert.equal(JSON.stringify(d.snapshot()).includes("private"), false);
+});

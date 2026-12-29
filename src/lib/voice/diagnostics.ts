@@ -5,6 +5,44 @@ export type SkarDiagnosticKind = "wake" | "recognition" | "chat" | "workflow" | 
 export type DiagnosticRoute = "account" | "fam-list" | "fam-detail" | "sync-pull" | "sync-push" | "rules" | "realtime-token" | "assistant-connection" | "assistant-chat" | "assistant-sessions" | "assistant-memory" | "assistant-availability" | "assistant-routines" | "assistant-workflow" | "assistant-cancel" | "assistant-receipt";
 export type SkarDiagnosticOutcome = "started" | "succeeded" | "failed" | "pending" | "cancelled" | "unknown" | "unsupported";
 export type SkarDiagnosticCode = "permission" | "timeout" | "no-speech" | "network" | "provider" | "other" | "session-transition" | "queue" | "dns" | "tls" | "confidence" | "no-reply" | "tts-unavailable" | "speech-cancelled";
+// Only fixed server issue codes, never raw provider messages, model responses,
+// request content, or arbitrary strings. Preserve the distinction between
+// malformed provider output and a rejected plan in the consent-gated log.
+const ASSISTANT_ISSUES = [
+  "invalid-tool-json", "invalid-action-plan", "invalid-planner-decision",
+  "truncated-reply", "provider-model-mismatch", "provider-timeout",
+  "provider-denied", "provider-filtered", "provider-error", "rate-limit",
+  "invalid-key", "insufficient-credit", "tool-budget", "unverified-action",
+  "outcome-unknown", "empty-reply", "cancelled", "request-cancelled",
+  "request-expired", "workflow-exists", "request-id-reused",
+  "pending-context-unavailable", "server-error", "invalid-intent-ledger", "entity-resolution-required",
+  "semantic-review-rejected", "semantic-review-unavailable", "semantic-reply-review-rejected",
+  "semantic-reply-review-unavailable", "unsupported-v2-model", "language-assistance-unavailable",
+  "provider-400", "provider-401", "provider-403", "provider-404", "provider-429",
+  "provider-500", "provider-502", "provider-503", "provider-504", "action-failed", "incomplete-answer",
+] as const;
+export type AssistantDiagnosticIssue = typeof ASSISTANT_ISSUES[number];
+const ASSISTANT_ISSUE_SET = new Set<string>(ASSISTANT_ISSUES);
+
+export function assistantDiagnosticIssue(value: unknown): AssistantDiagnosticIssue | undefined {
+  return typeof value === "string" && ASSISTANT_ISSUE_SET.has(value) ? value as AssistantDiagnosticIssue : undefined;
+}
+
+export function assistantDiagnosticContext(value: unknown): Pick<SkarDiagnosticEvent, "assistantProvider" | "assistantPlanner"> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const item = value as Record<string, unknown>;
+  return {
+    ...(item.provider === "sarvam" || item.provider === "openrouter" ? { assistantProvider: item.provider } : {}),
+    ...(item.planner === "legacy" || item.planner === "v2" || item.planner === "background" ? { assistantPlanner: item.planner } : {}),
+  };
+}
+function safeAssistantIssue(event: Record<string, unknown>) {
+  const issue = assistantDiagnosticIssue(event.assistantIssue);
+  if (event.kind !== "chat" && event.kind !== "workflow" && event.kind !== "background-chat") return {};
+  return { ...assistantDiagnosticContext({ provider: event.assistantProvider, planner: event.assistantPlanner }),
+    ...(event.outcome === "failed" && issue ? { assistantIssue: issue } : {}) };
+}
+
 export interface SkarDiagnosticEvent {
   at: number;
   kind: SkarDiagnosticKind;
@@ -13,6 +51,9 @@ export interface SkarDiagnosticEvent {
   correlationId?: string;
   speechConfidence?: number;
   code?: SkarDiagnosticCode;
+  assistantIssue?: AssistantDiagnosticIssue;
+  assistantProvider?: "sarvam" | "openrouter";
+  assistantPlanner?: "legacy" | "v2" | "background";
   route?: DiagnosticRoute;
   durationMs?: number;
   httpStatus?: number;
@@ -100,7 +141,7 @@ function normalizeEvents(value: unknown, now: number): SkarDiagnosticEvent[] {
     if (!Number.isSafeInteger(event.at) || Number(event.at) > now || now - Number(event.at) > SKAR_DIAGNOSTIC_RETENTION_MS ||
       !KINDS.has(event.kind as SkarDiagnosticKind) || !OUTCOMES.has(event.outcome as SkarDiagnosticOutcome)) return [];
     return [{
-      at: Number(event.at), kind: event.kind as SkarDiagnosticKind, outcome: event.outcome as SkarDiagnosticOutcome, ...safeTiming(event), ...safeSpeechConfidence(event),
+      at: Number(event.at), kind: event.kind as SkarDiagnosticKind, outcome: event.outcome as SkarDiagnosticOutcome, ...safeTiming(event), ...safeSpeechConfidence(event), ...safeAssistantIssue(event),
       ...(typeof event.requestId === "string" && SAFE_ID.test(event.requestId) ? { requestId: event.requestId } : {}),
       ...(typeof event.correlationId === "string" && SAFE_ID.test(event.correlationId) ? { correlationId: event.correlationId } : {}),
       ...(typeof event.code === "string" && CODES.has(event.code as SkarDiagnosticCode) ? { code: event.code as SkarDiagnosticCode } : {}),
@@ -152,7 +193,7 @@ export function createSkarDiagnostics(storage: Pick<Storage, "getItem" | "setIte
   const record = (event: Omit<SkarDiagnosticEvent, "at">) => {
     if (!enabled() || !KINDS.has(event.kind) || !OUTCOMES.has(event.outcome)) return;
     const safe: SkarDiagnosticEvent = {
-      at: clock(), kind: event.kind, outcome: event.outcome, ...safeTiming({ ...event }), ...safeSpeechConfidence({ ...event }),
+      at: clock(), kind: event.kind, outcome: event.outcome, ...safeTiming({ ...event }), ...safeSpeechConfidence({ ...event }), ...safeAssistantIssue({ ...event }),
       ...(event.requestId && SAFE_ID.test(event.requestId) ? { requestId: event.requestId } : {}),
       ...(event.correlationId && SAFE_ID.test(event.correlationId) ? { correlationId: event.correlationId } : {}),
       ...(event.code && CODES.has(event.code) ? { code: event.code } : {}),
