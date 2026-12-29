@@ -157,3 +157,45 @@ export function validateLiteralTaskSchedule(input: Record<string, unknown>, mess
   }
   return null;
 }
+
+/** Positive evidence for a standalone date + same-day clock interval. Unlike
+ * validateLiteralTaskSchedule, unknown text does not count as success. Caller
+ * must have already consumed the explicit operation, name and other options. */
+export function extractLiteralStandaloneDateAndClock(text: string, now: Date, timeZone: string):
+  { scheduledDate: string; startMinutes: number; endMinutes: number } | null {
+  const source = normalize(text);
+  const dateToken = /(?<![\p{L}\p{M}\p{N}])(?:(?:on)\s+)?(\d{4}-\d{2}-\d{2}|today|tomorrow|aaj|kal|आज|कल)(?:\s+को)?(?![\p{L}\p{M}\p{N}])/giu;
+  const dateMatches = [...source.matchAll(dateToken)];
+  if (dateMatches.length !== 1) return null;
+  const dateText = dateMatches[0][1];
+  const remaining = source.replace(dateToken, " ").trim();
+  // Require a complete clock-range clause, not a partial regex match with
+  // unexamined suffix. Day part and explicit AM/PM can be before/after it.
+  const clock = "\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?)?";
+  const clockUnit = "(?:बजे|baje)";
+  const rangePattern = new RegExp(
+    `^[\\s,]*(?:(?:${dayParts})(?:\\s+को)?\\s+)?(?:from\\s+|between\\s+)?${clock}\\s*${clockUnit}?\\s*(?:से|se|to|until|and|[-–—])\\s*${clock}\\s*${clockUnit}?(?:\\s+(?:तक(?:\\s+का)?|tak(?:\\s+ka)?|का|ke liye))?(?:\\s+(?:${dayParts}))?[\\s,]*$`, "iu");
+  // Bare "and" is not a range unless introduced by "between".
+  if (!rangePattern.test(remaining) || /\band\b/i.test(remaining) && !/\bbetween\b/i.test(remaining)) return null;
+  const range = clockEvidence(remaining);
+  if (!range || range === "ambiguous") return null;
+  // Reject contradictory explicit day part and clock suffix.
+  const periods = [...new Set([
+    ...matches(remaining, dayParts).map(item => part(item[0])),
+    ...remaining.matchAll(/(?:\d)\s*(a\.?m\.?|p\.?m\.?)(?![\p{L}\p{M}])/giu),
+  ].map(value => typeof value === "string" || value === undefined ? value : part(value[1])).filter(Boolean))];
+  if (periods.length > 1) return null;
+  // Hindi day parts near boundary hours are not sufficient on their own.
+  if (!/\d\s*(?:a\.?m\.?|p\.?m\.?)(?![\p{L}\p{M}])/iu.test(remaining)) {
+    if (matches(remaining, "सुबह|सवेरे|subah|savera|morning").length && (range.start < 4 * 60 || range.end > 12 * 60) ||
+        matches(remaining, "दोपहर|dopahar|afternoon").length && (range.start < 12 * 60 || range.end > 18 * 60) ||
+        matches(remaining, "शाम|shaam|sham|evening").length && (range.start < 16 * 60 || range.end > 23 * 60 + 59)) return null;
+  }
+  try {
+    const anchors = calendarAnchorsInTimeZone(now, timeZone);
+    const scheduledDate = /^(?:today|aaj|आज)$/u.test(dateText) ? anchors.today.date
+      : /^(?:tomorrow|kal|कल)$/u.test(dateText) ? anchors.tomorrow.date : dateText;
+    if (calendarDaysBetween(anchors.today.date, scheduledDate) < 0) return null;
+    return { scheduledDate, startMinutes: range.start, endMinutes: range.end };
+  } catch { return null; }
+}

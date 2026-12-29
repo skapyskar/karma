@@ -28,7 +28,7 @@ afterEach(()=>{
 const wire=(content)=>Response.json({model:'sarvam-105b',choices:[{message:{content},finish_reason:'stop'}]});
 const empty=JSON.stringify({domains:[],actions:[]});
 const title='चित्रकला';
-const request='कल शाम 5 बजे से 6 बजे तक “चित्रकला” नाम का टास्क बनाओ, टियर बी।';
+const request='कल शाम 5 बजे से 6 बजे तक चित्रकला का टास्क बनाओ, टियर बी।';
 function setEnv(){
   calls.length=0;
   process.env.SARVAM_API_KEY='fixture-only';

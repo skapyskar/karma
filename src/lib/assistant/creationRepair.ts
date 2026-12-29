@@ -3,11 +3,20 @@ import { jsonObject } from "./providerReply";
 
 /** This wire format permits only literal registered create_task arguments.
  * The app, not the model, supplies the workflow graph and metadata. */
-export function creationRepairFormat(capability: AssistantCapability | undefined, targetCount: number) {
+export function creationRepairFormat(capability: AssistantCapability | undefined, targetCount: number, explicitValues?: Readonly<Record<string, string>>) {
   if (!capability || capability.id !== "tasks.create" || capability.tool.name !== "create_task" ||
       !Number.isSafeInteger(targetCount) || targetCount < 1 || targetCount > 4) return undefined;
   const registered = capability.tool.parameters as { properties: Record<string, unknown>; required?: string[] };
-  const properties = Object.fromEntries(Object.entries(registered.properties).filter(([key]) => key !== "onlyIfAbsent"));
+  const fields = explicitValues && Object.keys(explicitValues);
+  // For a fully bound current request, the registered field schema is further
+  // constrained to the exact independently derived literals. This is dynamic
+  // evidence, not a fixed sample prompt or an authorization from the model.
+  const properties = Object.fromEntries(Object.entries(registered.properties).filter(([key]) => key !== "onlyIfAbsent" &&
+    (!fields || fields.includes(key))).map(([key, schema]) => [key, explicitValues
+      ? { ...(schema as Record<string, unknown>), enum: [explicitValues[key]] } : schema]));
+  if (fields && (fields.some(field => !Object.hasOwn(properties, field)) ||
+      (registered.required ?? ["title"]).some(field => !fields.includes(field)))) return undefined;
+  const required = fields ?? registered.required ?? ["title"];
   return { type: "json_schema", json_schema: {
     name: "karma_creation_repair", strict: true, schema: {
       type: "object", additionalProperties: false, required: ["action", "message", "tasks"],
@@ -16,16 +25,17 @@ export function creationRepairFormat(capability: AssistantCapability | undefined
         message: { type: "string", maxLength: 1000 },
         tasks: { type: ["array", "null"], minItems: targetCount, maxItems: targetCount,
           items: { type: "object", additionalProperties: false,
-            properties, required: registered.required ?? ["title"] } },
+            properties, required } },
       },
     },
   } };
 }
 
-export function parseCreationRepair(value: unknown, capability: AssistantCapability | undefined, targetCount: number):
+export function parseCreationRepair(value: unknown, capability: AssistantCapability | undefined, targetCount: number,
+  explicitValues?: Readonly<Record<string, string>>):
   { valid: false } | { valid: true; action: "CLARIFY"; message: string } |
   { valid: true; action: "PLAN"; plan: Record<string, unknown> } {
-  const format = creationRepairFormat(capability, targetCount);
+  const format = creationRepairFormat(capability, targetCount, explicitValues);
   const decision = jsonObject(value);
   if (!format || !decision || Object.keys(decision).sort().join(",") !== "action,message,tasks" ||
       typeof decision.message !== "string") return { valid: false };
@@ -39,6 +49,7 @@ export function parseCreationRepair(value: unknown, capability: AssistantCapabil
   for (const [index, task] of decision.tasks.entries()) {
     const input = jsonObject(task);
     if (!input || Object.keys(input).some(key => !Object.hasOwn(literalFields, key)) ||
+        (explicitValues && Object.keys(explicitValues).some(field => !Object.hasOwn(input, field))) ||
         Object.values(input).some(value => value === null || typeof value === "object") ||
         !validateCapabilityInput(capability, input).valid) return { valid: false };
     steps.push({ id: `create-${index + 1}`, capabilityId: "tasks.create", input, dependsOn: [] });
