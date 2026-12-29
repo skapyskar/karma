@@ -394,6 +394,7 @@ test("Sarvam language primitives reuse the authenticated service with current-tu
 test("Sarvam language admission accepts English, Hindi and Hinglish paraphrases with exact text grounding", async () => {
   process.env.KARMA_ASSISTANT_V2 = "false";
   process.env.SARVAM_API_KEY = "synthetic-sarvam";
+  process.env.SARVAM_MODEL = "sarvam-105b";
   db.assistantSettings = { findUnique: async () => ({ onlineEnabled: true, aiChatProvider: "sarvam" }) };
   const requests = [
     { message: "What language is नमस्ते?", tool: "identify_language", args: { text: "नमस्ते" } },
@@ -405,7 +406,7 @@ test("Sarvam language admission accepts English, Hindi and Hinglish paraphrases 
   ];
   for (const request of requests) {
     let providerCalls = 0, serviceCalls = 0;
-    globalThis.fetch = async (url) => {
+    globalThis.fetch = async (url, init) => {
       if (String(url).endsWith("/text-lid")) {
         serviceCalls++;
         return Response.json({ language_code: "hi-IN", script_code: "Deva" });
@@ -415,7 +416,16 @@ test("Sarvam language admission accepts English, Hindi and Hinglish paraphrases 
         return Response.json({ translated_text: "नमस्ते" });
       }
       providerCalls++;
-      if (providerCalls === 1) return completion({ content: JSON.stringify({ domains: ["language"] }) });
+      if (providerCalls === 1) {
+        // Model 105B discovery is now a strict, bounded classifier contract.
+        // It still grants only the language read scope, not any write action.
+        const body = JSON.parse(init.body);
+        assert.equal(body.response_format.json_schema.name, "karma_capability_discovery");
+        assert.equal(body.reasoning_effort, null);
+        return Response.json({ choices: [{ finish_reason: "stop", message: {
+          content: JSON.stringify({ domains: ["language"], actions: [] }),
+        } }] });
+      }
       if (providerCalls === 2) return completion({ tool_calls: [toolCall(request.tool, request.args)] });
       return completion({ content: "Sarvam completed the requested language operation." });
     };
