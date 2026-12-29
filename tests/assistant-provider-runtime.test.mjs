@@ -1076,10 +1076,12 @@ test("V2 corrects a rejected plan once with bounded escaped evidence and no effe
   let reviewed;
   globalThis.fetch = async (url, init) => {
     if (String(url).endsWith("/v2/systemone")) {
-      reviewed = JSON.parse(JSON.parse(init.body).state).plan;
+      const body=JSON.parse(init.body);
+      reviewed = JSON.parse(body.state).plan;
+      if(body.questions.ambiguity?.criteria?.corroborated) return Response.json({model:"sarvam-prism",answers:{ambiguity:{type:"choice",choice:"corroborated",confidence:0.95,probabilities:{corroborated:0.65,not_corroborated:0.35}}}});
       const uncertain = await prismApproved().json();
       uncertain.answers.ambiguity = { type: "choice", choice: "clear", confidence: 0.99, probabilities: { clear: 0.65, clarify: 0.35 } };
-      return Response.json(uncertain);
+      return Response.json({model:uncertain.model,answers:Object.fromEntries(Object.keys(body.questions).map(key=>[key,uncertain.answers[key]]))});
     }
     bodies.push({ body: JSON.parse(init.body), creates });
     const chosen = bodies.length === 1 ? invalid : plan;
@@ -1992,4 +1994,39 @@ test("V2 PLAN containing only reads still requires comprehensive semantic review
   assert.equal(calls, 2);
   assert.equal(reads, 0);
   assert.deepEqual(result.toolResults, []);
+});
+
+for(const mode of ["fallback","adverse","unavailable","unsupported"]) test("V2 scoped read " + mode + " uses one actual read and no unchecked model text", async () => {
+  process.env.KARMA_ASSISTANT_V2="true";process.env.SARVAM_MODEL="sarvam-105b";process.env.SARVAM_API_KEY="synthetic-sarvam";
+  const request="List my open tasks.", title="Synthetic चित्रकला", forbiddenText="Unverified model narrative";
+  let reads=0, calls=0, planReviews=0, replyReviews=0;
+  db.task.findMany=async()=>{reads++;return [{id:"private-test-id",title:mode==="unsupported"?"<invalid title>":title,type:"BACKLOG",tier:"C",
+    category:"LIFE",isCompleted:false,description:"private-note",venue:null,frequency:1,completedFrequency:0,version:1}];};
+  globalThis.fetch=async(url,init)=>{
+    const body=JSON.parse(init.body);
+    if(String(url).endsWith("/v2/systemone")){
+      if(body.questions.read_scope){planReviews++;assert.equal(reads,0);return prismReadApproved(body);}
+      assert.ok(body.questions.reply_grounding);replyReviews++;assert.equal(reads,1);
+      if(mode==="unavailable")return Response.json({error:"Synthetic reviewer unavailable"},{status:503});
+      const choice=mode==="adverse"?"fabricated_state_or_effect":"acceptable", options=Object.keys(body.questions.reply_grounding.criteria), probability=mode==="adverse"?.95:.7;
+      return Response.json({model:"sarvam-prism",answers:{reply_grounding:{type:"choice",choice,confidence:.95,
+        probabilities:Object.fromEntries(options.map(k=>[k,k===choice?probability:(1-probability)/(options.length-1)]))}}});
+    }
+    calls++;
+    if(calls===2)return strictCompletion({tool_calls:[toolCall("execute_workflow_plan",{action:"ANSWER",answer:forbiddenText})]});
+    return strictCompletion({tool_calls:[toolCall("execute_workflow_plan",{action:"READ",plan:{
+      version:1,objective:request,userConstraints:[],constraints:{maxSteps:8,validateAllBeforeExecution:true},
+      steps:[{id:"read",capabilityId:"tasks.search",input:{list:"all",status:"open"},dependsOn:[]}],
+    }})]},request);
+  };
+  const result=await actualRunAssistantTurn("account",request,scene,[],undefined,undefined,undefined,[],undefined,undefined,"sarvam");
+  assert.equal(reads,1);assert.equal(calls,2);assert.equal(planReviews,1);assert.equal(replyReviews,1);
+  assert.doesNotMatch(result.reply,/Unverified model narrative|private-test-id|private-note/);
+  if(mode==="fallback") {
+    assert.equal(result.issue,undefined,JSON.stringify(result));
+    assert.ok(result.reply.includes(title));
+  } else {
+    assert.equal(result.issue,mode==="unavailable"?"semantic-reply-review-unavailable":"semantic-reply-review-rejected");
+    assert.ok(!result.reply.includes(title));
+  }
 });

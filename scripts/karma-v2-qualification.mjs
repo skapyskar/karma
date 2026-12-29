@@ -53,12 +53,23 @@ function json(value,status=200){return Response.json(value,{status});}
 function prism(body){
   const state=JSON.parse(body.state??"{}");
   const postRead=state.reviewPhase==="post-read";
+  const targeted=state.reviewPhase==="targeted-corroboration";
   if(postRead&&current.fault==="review-unavailable")return json({error:"synthetic reviewer unavailable"},503);
   const accepted={completeness:"complete",entities:"grounded_or_not_applicable",arguments:"faithful",negation:"preserved_or_absent",
     timing:"preserved_or_absent",effects:"requested_only",ambiguity:"clear",reply_grounding:"acceptable",read_scope:"requested_scoped_read"};
   const answers=Object.fromEntries(Object.entries(body.questions??{}).map(([dimension,q])=>{
-    const choice=postRead&&current.fault==="fabricated-read"&&dimension==="reply_grounding"?"fabricated_state_or_effect":accepted[dimension];assert.ok(Object.hasOwn(q.criteria,choice),"unexpected Prism dimensions");
-    return [dimension,{type:"choice",choice,confidence:1,probabilities:Object.fromEntries(Object.keys(q.criteria).map(value=>[value,value===choice?1:0]))}];
+    const fault=current.fault??"";
+    const weak=fault.startsWith("confidence-")&&!targeted&&(
+      fault==="confidence-post-read"?postRead:
+      fault.includes("clarification")?state.reviewPhase==="clarification":
+      fault.includes("mutation")?!postRead&&state.plan&&["entities","arguments"].includes(dimension):
+      state.reviewPhase==="read-plan");
+    const choice=targeted?(fault.endsWith("-reject")&&(dimension==="arguments"||!fault.includes("mutation"))?"not_corroborated":"corroborated"):
+      postRead&&fault==="fabricated-read"&&dimension==="reply_grounding"?"fabricated_state_or_effect":accepted[dimension];
+    assert.ok(Object.hasOwn(q.criteria,choice),"unexpected Prism dimensions");
+    const probability=weak ? .69 : 1;
+    const alternative=(1-probability)/(Object.keys(q.criteria).length-1);
+    return [dimension,{type:"choice",choice,confidence:probability,probabilities:Object.fromEntries(Object.keys(q.criteria).map(value=>[value,value===choice?probability:alternative]))}];
   }));
   return json({model:"sarvam-prism",answers});
 }
@@ -116,7 +127,7 @@ globalThis.fetch=async(input,init)=>{
   const decision=turnIndex===1&&current.followup?current.followup(current.answer):current.mock;
   // Any follow-up after a completed READ needs only a grounded textual summary.
   const supplementalSummary={C19:"Zero XP and no completed tasks in the last seven days.",C20:"No Fam memberships.",C21:"No saved routines."};
-  const readSummary=current.fault==="fabricated-read"?"There are 9999 completed tasks.":supplementalSummary[current.id]??`Saved tasks: ${current.seeds.map(task=>task.title).join(", ")}. Requested read results are shown.`;
+  const readSummary=current.fault==="fabricated-read"?"There are 9999 completed tasks.":current.fault==="confidence-post-read"?"The requested record is available.":supplementalSummary[current.id]??`Saved tasks: ${current.seeds.map(task=>task.title).join(", ")}. Requested read results are shown.`;
   const output=afterDecision&&decision.action==="READ"?{action:"ANSWER",message:readSummary,plan:null,intentLedger:null}:decision;
   afterDecision=true;
   return traceWire(json({model,choices:[{finish_reason:"stop",message:{content:JSON.stringify(output)}}]}),body,"planner");
@@ -288,15 +299,50 @@ try{
   log(JSON.stringify({mode:live?"natural-live":"mocked-transport",syntheticOnly:true,realRoute:true,realDatabase:true,model,rounds,selected:naturalCount,passed:naturalCount-naturalFailed,failed:naturalFailed,partial:!!filter}));
   if(!live&&!filter){
     const source=buildQualificationMatrix({locale:"en",token:randomUUID().slice(0,6),...dateContext()});
-    for(const [id,fault] of [["C01","malformed-first"],["C03","fabricated-read"],["C03","review-unavailable"],["C05","stale-sync"]]){
+    for(const [id,fault] of [["C01","malformed-first"],["C03","fabricated-read"],["C03","review-unavailable"],["C05","stale-sync"],["C03","confidence-read-pass"],["C03","confidence-read-reject"],["C15","confidence-clarification-pass"],["C15","confidence-clarification-reject"],["C01","confidence-mutation-pass"],["C01","confidence-mutation-reject"],["C03","confidence-post-read"]]){
       current={...source.find(row=>row.id===id),fault};plannerCalls=0;reviewCalls=0;turnIndex=0;malformed=fault==="malformed-first";hadMalformed=false;trace=[];traceTasks=[];traceOracle=[];
       const user=await makeAccount();let reason="pass",status=0;
       try{
         for(const seed of current.seeds)await taskService.createTaskForUser(user.id,seed,undefined,"Asia/Kolkata");
         const before=await inspect(user.id);
-        const reply=await call(user,current.request,randomUUID());status=reply.status;
+        const conversation=randomUUID();
+        const reply=await call(user,current.request,conversation);status=reply.status;
         const after=await inspect(user.id);
         if(malformed){await validate(current,before,after,reply);assertCheck(hadMalformed&&plannerCalls===2,"malformed-repair-bound");}
+        else if(fault.startsWith("confidence-")){
+          const tools=reply.data.toolResults??[],workflow=after.workflows.find(row=>row.requestId===reply.requestId);
+          const nonmutated=JSON.stringify(before.tasks)===JSON.stringify(after.tasks)&&after.logs.length===0;
+          const rejected=fault.endsWith("-reject");
+          if(rejected){
+            assertCheck(plannerCalls===1&&reviewCalls===2,"confidence-replanned-or-rereviewed");
+            assertCheck(nonmutated&&tools.length===0&&!workflow?.steps.length&&!reply.data.clarificationId,"confidence-rejected-effect");
+            assertCheck(reply.data.issue===(fault.includes("clarification")?"semantic-reply-review-rejected":"semantic-review-rejected"),"confidence-reject-issue");
+          }else if(fault==="confidence-clarification-pass"){
+            assertCheck(plannerCalls===1&&reviewCalls===2,"confidence-clarification-replanned");
+            assertCheck(nonmutated&&tools.length===0&&!workflow?.steps.length&&typeof reply.data.clarificationId==="string"&&!reply.data.issue,"confidence-clarification-not-issued");
+            turnIndex=1;
+            const continued=await call(user,current.answer,conversation,randomUUID(),reply.data.clarificationId);
+            await validate(current,before,await inspect(user.id),continued);
+            assertCheck(plannerCalls===2&&reviewCalls===3,"confidence-bound-clarification-replanned");
+          }else{
+            await validate(current,before,after,reply);
+            assertCheck(plannerCalls===(fault.includes("mutation")?1:2),"confidence-replanned-or-reread");
+            assertCheck(reviewCalls===(fault==="confidence-read-pass"?3:2),"confidence-review-count");
+            assertCheck(workflow?.steps.length===1&&tools.length===1,"confidence-duplicate-effect");
+            if(fault==="confidence-post-read"){
+              assertCheck(nonmutated&&reply.data.reply.includes(current.seeds[0].title)&&reply.data.reply.includes("Tier C")&&reply.data.reply.includes("Open")&&!reply.data.reply.includes("The requested record is available."),"deterministic-read-fallback-missing");
+            }
+          }
+          await Promise.allSettled(traceTasks);
+          const focused=trace.filter(entry=>entry.phase==="review"&&entry.reviewPhase==="targeted-corroboration");
+          if(fault==="confidence-post-read")assertCheck(focused.length===0,"confidence-post-read-retried");
+          else {
+            assertCheck(focused.length===1&&focused[0].gatePassed===!rejected,"confidence-focused-gate");
+            const actual=focused[0].dimensions.map(d=>d.dimension).sort();
+            const expected=fault.includes("mutation")?["arguments","entities"]:fault.includes("clarification")?["reply_grounding"]:["read_scope"];
+            assertCheck(JSON.stringify(actual)===JSON.stringify(expected),"confidence-focused-expanded-scope");
+          }
+        }
         else {
           const expectedIssue=fault==="stale-sync"?"task-state-unverified":fault==="fabricated-read"?"semantic-reply-review-rejected":"semantic-reply-review-unavailable";
           assertCheck(reply.data.issue===expectedIssue,"fault-not-rejected");

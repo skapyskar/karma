@@ -849,7 +849,8 @@ function fixturePrismReply(choice='acceptable') {
   return Response.json({model:'sarvam-prism',answers:{reply_grounding:{type:'choice',choice,confidence:0.6,
     probabilities:Object.fromEntries(options.map(option=>[option,option===choice?0.95:0.01]))}}});
 }
-for (const reject of [false,true]) test(`authenticated V2 route ${reject?'rejects low-probability review before any dispatch':'plans with the full catalogue and preserves native titles'}`,async()=>{
+for (const mode of ["approved","rejected","corroborated"]) test(`authenticated V2 route ${mode==="rejected"?'rejects low-probability review before any dispatch':mode==="corroborated"?'admits independently corroborated same-plan review once':'plans with the full catalogue and preserves native titles'}`,async()=>{
+  const reject=mode==="rejected", weak=mode!=="approved";
   reset();fixture.allowCreate=true;fixture.allowDurable=true;
   const oldV2=process.env.KARMA_ASSISTANT_V2;
   process.env.KARMA_ASSISTANT_V2='true';process.env.SARVAM_MODEL='sarvam-105b';
@@ -857,7 +858,7 @@ for (const reject of [false,true]) test(`authenticated V2 route ${reject?'reject
   const tomorrow=new Date(Date.now()+86400000);
   const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(tomorrow);
   const title='ஜிம்';
-  let calls=0,reviewCalls=0;
+  let calls=0,reviewCalls=0,initialReviewedPlan;
   try {
     globalThis.fetch=async(url,init)=>{
       const body=JSON.parse(init.body);
@@ -865,11 +866,19 @@ for (const reject of [false,true]) test(`authenticated V2 route ${reject?'reject
         reviewCalls++;
         const reviewed=JSON.parse(body.state);
         assert.equal(reviewed.originalRequest,request);
-        if(body.questions.reply_grounding){assert.ok(reject);assert.equal(reviewed.firstTurnDecision.action,"CLARIFY");assert.deepEqual(fixture.reads,[]);return fixturePrismReply();}
         assert.equal(reviewed.plan.steps[0].input.title,title);
         assert.match(reviewed.context.trustedLocalDate,/^\d{4}-\d{2}-\d{2}$/);
         assert.deepEqual(fixture.reads,[]);
-        return fixturePrismReview(reject?{ambiguity:{type:'choice',choice:'clear',confidence:0.99,probabilities:{clear:0.65,clarify:0.35}}}:{});
+        if(reviewCalls===1) {
+          initialReviewedPlan=reviewed.plan;
+          return fixturePrismReview(weak?{ambiguity:{type:'choice',choice:'clear',confidence:0.99,probabilities:{clear:0.65,clarify:0.35}}}:{});
+        }
+        assert.ok(weak);
+        assert.deepEqual(reviewed.plan,initialReviewedPlan,"focused corroboration uses the identical validated graph");
+        assert.deepEqual(Object.keys(body.questions),["ambiguity"]);
+        const p=reject?0.65:0.9;
+        assert.equal(reviewed.reviewPhase,"targeted-corroboration");
+        return Response.json({model:"sarvam-prism",answers:{ambiguity:{type:"choice",choice:"corroborated",confidence:0.95,probabilities:{corroborated:p,not_corroborated:1-p}}}});
       }
       calls++;
       assert.equal(url,'https://api.sarvam.ai/v2/chat/completions');
@@ -891,10 +900,7 @@ for (const reject of [false,true]) test(`authenticated V2 route ${reject?'reject
       assert.ok(catalogue.some(item=>item.id==='assistant.navigation.open'));
       assert.ok(!ids.includes('assistant.navigation.open'));
       assert.match(body.messages[0].content,/local date is \d{4}-\d{2}-\d{2}, and timezone is Asia\/Kolkata/);
-      if(calls===2) {
-        assert.ok(reject);assert.match(body.messages[0].content,/uncertain selected-option probability/);
-        return strictResponse({tool_calls:[toolCall('execute_workflow_plan',{action:'CLARIFY',question:'Which date?'})]});
-      }
+      assert.equal(calls,1,"confidence-only review must never replan the same graph");
       return strictResponse({tool_calls:[toolCall('execute_workflow_plan',{action:'PLAN',
         intentLedger:{requested:[{id:'requested-create',capabilityId:'tasks.create',evidenceSource:'current',stepId:'create'}],prerequisites:[]},
         plan:{version:1,objective:'Synthetic scheduled creation',userConstraints:[],constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[{id:'create',capabilityId:'tasks.create',input:{title,scheduledDate:date},dependsOn:[]}]}})]});
@@ -905,9 +911,9 @@ for (const reject of [false,true]) test(`authenticated V2 route ${reject?'reject
     assert.equal(post.status,200,JSON.stringify(result));
     assert.equal(fixture.routeAdmission.userId,'account-a');
     assert.deepEqual(result.assistantDiagnostics,{provider:'sarvam',planner:'v2'});
-    assert.equal(reviewCalls,reject?2:1);
-    assert.equal(calls,reject?2:1);
-    if(reject){assert.equal(result.reply,'Which date? Please include your complete corrected request in the next message.');assert.equal(result.clarificationId,undefined);assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);}
+    assert.equal(reviewCalls,weak?2:1);
+    assert.equal(calls,1);
+    if(reject){assert.equal(result.issue,'semantic-review-rejected');assert.equal(result.clarificationId,undefined);assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);}
     else {assert.equal(result.issue,undefined,JSON.stringify(result));assert.equal(fixture.reads.length,1);assert.equal(fixture.reads[0].args.title,title);assert.equal(fixture.reads[0].args.scheduledDate,date);assert.ok(result.toolResults.some(item=>item.tool==='create_task'&&item.logId));}
   } finally {if(oldV2===undefined)delete process.env.KARMA_ASSISTANT_V2;else process.env.KARMA_ASSISTANT_V2=oldV2;}
 });
@@ -1226,7 +1232,12 @@ test('authenticated OpenRouter mutation remains independent of Sarvam credential
 
 test('Prism rejects inconsistent choices and gates valid choices by probability',async()=>{
   const {reviewAssistantPlan,reviewErrors}=await import('../src/lib/assistant/semanticReview.ts');
-  const runReview=overrides=>reviewAssistantPlan({apiKey:'synthetic',originalRequest:'synthetic',context:{},plan:{},fetcher:async()=>fixturePrismReview(overrides)});
+  const runReview=overrides=>reviewAssistantPlan({apiKey:'synthetic',originalRequest:'synthetic',context:{},plan:{},fetcher:async(_url,init)=>{
+    const body=JSON.parse(init.body), q=Object.keys(body.questions);
+    if(body.questions.ambiguity?.criteria?.corroborated) return Response.json({model:"sarvam-prism",answers:{ambiguity:{type:"choice",choice:"corroborated",confidence:0.95,probabilities:{corroborated:0.65,not_corroborated:0.35}}}});
+    const fixture=await fixturePrismReview(overrides).json();
+    return Response.json({model:fixture.model,answers:Object.fromEntries(q.map(key=>[key,fixture.answers[key]]))});
+  }});
   const good=await runReview({});assert.equal(good.ok,true);assert.deepEqual(reviewErrors(good),[]);
   const uncertain=await runReview({ambiguity:{type:'choice',choice:'clear',confidence:0.99,probabilities:{clear:0.65,clarify:0.35}}});
   assert.equal(uncertain.ok,true);assert.match(reviewErrors(uncertain).join(' '),/selected-option probability/);

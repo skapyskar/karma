@@ -8,7 +8,7 @@ const issueCodes=new Set(["invalid-planner-decision","invalid-tool-json","invali
 const plannerStages=new Set(["provider","decision","ledger","binding","admission","review","execution"]);
 const workflowStates=new Set(["RECEIVED","VALIDATING","EXECUTING","AWAITING_APPROVAL","WAITING_DEVICE","AUTHORIZED","COMMITTED","COMPLETED","FAILED","CONFLICT","CANCELLED","CANCEL_REQUESTED","OUTCOME_UNKNOWN"]);
 const reviewDimensions=new Set(["completeness","entities","arguments","negation","timing","effects","ambiguity","reply_grounding","read_scope"]);
-const acceptedReviewChoices=new Set(["complete","omission","extra_effect","ambiguous","grounded_or_not_applicable","mismatch","unresolved","faithful","unsupported","uncertain","preserved_or_absent","violated","requested_only","unwanted","clear","clarify","acceptable","fabricated_state_or_effect","evaded_supported_request","unsupported_claim_unfounded","authorization_violation","requested_scoped_read","omitted_requested_read","unrequested_or_overbroad_read","target_or_filter_mismatch","ambiguous_scope_or_unverified"]);
+const acceptedReviewChoices=new Set(["complete","omission","extra_effect","ambiguous","grounded_or_not_applicable","mismatch","unresolved","faithful","unsupported","uncertain","preserved_or_absent","violated","requested_only","unwanted","clear","clarify","acceptable","fabricated_state_or_effect","evaded_supported_request","unsupported_claim_unfounded","authorization_violation","requested_scoped_read","omitted_requested_read","unrequested_or_overbroad_read","target_or_filter_mismatch","ambiguous_scope_or_unverified","corroborated","not_corroborated"]);
 const knownTools=new Set(["create_task","search_tasks","get_task_details","update_task","complete_task","uncomplete_task","set_habit_occurrence","delete_task","duplicate_task","list_reminders","get_productivity","get_fam_info","list_routines","start_focus_session","get_scene"]);
 const safePaths=new Set(["tasks.0.id","tasks.0.version","task.id","task.version","task.title","task.isCompleted","sessionId","pendingDeviceAction.id"]);
 const record=value=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value:null;
@@ -70,7 +70,7 @@ export function summarizePlannerWire(responseBody,requestBody,{priorRequest,allo
 export function summarizeReviewWire(responseBody,requestBody){
   const env=record(responseBody),answers=record(env?.answers),questions=record(requestBody.questions)??{};
   let state;try{state=JSON.parse(requestBody.state??"{}");}catch{state={};}
-  const phase=["post-read","read-plan","clarification"].includes(state?.reviewPhase)?state.reviewPhase:state?.plan?"plan":"first-turn";
+  const phase=["post-read","read-plan","clarification","targeted-corroboration"].includes(state?.reviewPhase)?state.reviewPhase:state?.plan?"plan":"first-turn";
   const accepted={completeness:"complete",entities:"grounded_or_not_applicable",arguments:"faithful",negation:"preserved_or_absent",timing:"preserved_or_absent",effects:"requested_only",ambiguity:"clear",reply_grounding:"acceptable",read_scope:"requested_scoped_read"};
   let stage=!env?"invalid-json":env.model!=="sarvam-prism"?"model-mismatch":!answers?"missing-answers":!exactKeys(answers,Object.keys(questions))?"unexpected-dimensions":"typed-review";
   const dimensions=[...reviewDimensions].filter(key=>Object.hasOwn(questions,key)).map(key=>{
@@ -88,9 +88,9 @@ export function summarizeReviewWire(responseBody,requestBody){
     if(stage==="typed-review"&&(!consistent||!selectedMax))stage="inconsistent-probabilities";
     return {dimension:key,choice,confidence:confidence?Math.round(answer.confidence*100)/100:null,
       selectedProbability:Number.isFinite(probability)&&probability>=0&&probability<=1?Math.round(probability*100)/100:null,
-      aboveThreshold:Number.isFinite(probability)&&probability>=.8,acceptedChoice:choice===accepted[key]};
+      aboveThreshold:Number.isFinite(probability)&&probability>=.8,acceptedChoice:choice===(phase==="targeted-corroboration"?"corroborated":accepted[key])};
   });
-  return {reviewPhase:phase,modelMatch:typeof env?.model==="string"?env.model==="sarvam-prism":null,
+  return {reviewPhase:phase,...(phase==="targeted-corroboration"&&{reviewKind:safe(state?.reviewKind,new Set(["read-plan","mutation-plan","clarification"]))}),modelMatch:typeof env?.model==="string"?env.model==="sarvam-prism":null,
     answerCount:answers?Object.keys(answers).length:null,stage,dimensions,
     gatePassed:stage==="typed-review"&&dimensions.length>0&&dimensions.every(item=>item.aboveThreshold&&item.acceptedChoice)};
 }

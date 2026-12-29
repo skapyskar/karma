@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reviewAssistantPlan, reviewAssistantReply, reviewErrors, replyReviewErrors } from "../src/lib/assistant/semanticReview.ts";
+import { reviewAssistantPlan, reviewAssistantReply, reviewErrors, replyReviewErrors, reviewNeedsCorroboration, replyReviewNeedsCorroboration } from "../src/lib/assistant/semanticReview.ts";
 
 const apiKey = "synthetic-review-key";
 const request = { apiKey, originalRequest: "Create a synthetic task.", context: {}, plan: {} };
@@ -210,6 +210,10 @@ test("read policy reviews compact complete scoped access with the unchanged sele
       fetcher: async (_url, init) => {
         const body = JSON.parse(init.body);
         const state = JSON.parse(body.state);
+        if (state.reviewPhase === "targeted-corroboration") {
+          assert.equal(state.reviewKind, "read-plan");
+          return Response.json(approvedEnvelope(body, { read_scope: "not_corroborated" }));
+        }
         assert.equal(state.reviewPhase, "read-plan");
         assert.deepEqual(Object.keys(body.questions), ["read_scope"]);
         assert.match(body.questions.read_scope.instructions, /extra sensitive disclosure/);
@@ -260,6 +264,10 @@ test("clarification rubric uses server-bound source and asks only a genuinely un
       trustedContext: { boundClarification }, fetcher: async (_url, init) => {
         const body = JSON.parse(init.body);
         const state = JSON.parse(body.state);
+        if (state.reviewPhase === "targeted-corroboration") {
+          assert.equal(state.reviewKind, "clarification");
+          return Response.json(approvedEnvelope(body, { reply_grounding: "not_corroborated" }));
+        }
         assert.equal(state.reviewPhase, "clarification");
         assert.equal(state.originalRequest, originalRequest);
         assert.deepEqual(state.trustedContext.boundClarification, boundClarification);
@@ -282,6 +290,10 @@ test("mutation review still requires seven independent dimensions at the same pr
   const result = await reviewAssistantPlan({ apiKey, originalRequest: "Yoga", context: { boundClarification },
     plan: { steps: [] }, policy: "mutation", fetcher: async (_url, init) => {
       const body = JSON.parse(init.body);
+      if (JSON.parse(body.state).reviewPhase === "targeted-corroboration") {
+        assert.deepEqual(Object.keys(body.questions), ["effects"]);
+        return Response.json(approvedEnvelope(body, { effects: "not_corroborated" }));
+      }
       assert.deepEqual(Object.keys(body.questions), ["completeness","entities","arguments","negation","timing","effects","ambiguity"]);
       for (const question of Object.values(body.questions)) {
         assert.match(question.instructions, /server-bound priorRequest and question/);
@@ -306,4 +318,150 @@ test("read scope cannot evade an explicitly requested effect by reviewing only m
     } });
   assert.equal(result.ok, true);
   assert.deepEqual(reviewErrors(result), ["read_scope: omitted_requested_read"]);
+});
+
+function setSelectedProbability(payload, dimension, probability) {
+  const answer = payload.answers[dimension];
+  const probs = answer.probabilities;
+  for (const option of Object.keys(probs)) probs[option] = option === answer.choice ? probability : (1-probability)/(Object.keys(probs).length - 1);
+}
+
+test("positive weak mutation dimensions receive one focused corroboration with the exact same validated plan and source", async () => {
+  const originalRequest = "Yoga";
+  const boundClarification = { priorRequest: "Rename Gym", question: "Which new title?" };
+  const plan = {steps: [
+    {id: "find", capabilityId:"tasks.search", input:{query:"Gym"},dependsOn:[]},
+    {id: "edit", capabilityId:"tasks.update",input:{taskId:{$result:{stepId:"find",path:"tasks.0.id"}},title:"Yoga"},dependsOn:["find"]},
+  ]};
+  const context = { boundClarification, relevantHistory:[{content:"Earlier clarification-related synthetic conversation"}], savedPreferences:[{preference:"Relevant synthetic preference"}],
+    pendingIntents:[{question:"Which task?"}], pendingProposals:[{status:"pending",capabilityIds:["tasks.update"]}], unneededMetadata:{synthetic:"irrelevant"},
+    entityResolutionStatus: "The exact proposed binding is validated. Actual row resolution remains a runtime requirement.",
+    capabilityMetadata:[{id:"tasks.search", risk:"read", approval:"read"}, {id:"tasks.update",risk:"low",approval:"confirm"}] };
+  let calls = 0;
+  const result = await reviewAssistantPlan({apiKey, originalRequest, context, plan, policy:"mutation", fetcher:async (_url, init) => {
+    const body = JSON.parse(init.body), state = JSON.parse(body.state);
+    calls++;
+    if (calls === 1) {
+      const payload = approvedEnvelope(body);
+      setSelectedProbability(payload, "entities", .69);
+      setSelectedProbability(payload, "arguments", .72);
+      assert.match(body.questions.entities.instructions, /before reads/);
+      assert.match(body.questions.entities.instructions, /exact unique account-owned/);
+      return Response.json(payload);
+    }
+    assert.equal(state.reviewPhase, "targeted-corroboration");
+    assert.equal(state.reviewKind, "mutation-plan");
+    assert.deepEqual(Object.keys(body.questions), ["entities", "arguments"]);
+    assert.deepEqual(state.plan, plan);
+    assert.equal(state.originalRequest, originalRequest);
+    assert.deepEqual(state.context.boundClarification, boundClarification);
+    assert.equal(state.context.entityResolutionStatus, context.entityResolutionStatus);
+    assert.deepEqual(state.context.relevantHistory, context.relevantHistory);
+    assert.deepEqual(state.context.savedPreferences, context.savedPreferences);
+    assert.deepEqual(state.context.pendingIntents, context.pendingIntents);
+    assert.deepEqual(state.context.pendingProposals, context.pendingProposals);
+    assert.equal(state.context.unneededMetadata, undefined);
+    assert.ok(!JSON.stringify(state).includes("0.69"));
+    assert.match(body.questions.entities.criteria.corroborated, /does not prove that a record exists or is unique/);
+    assert.match(body.questions.entities.criteria.corroborated, /account-owned result/);
+    for (const question of Object.values(body.questions)) assert.deepEqual(Object.keys(question.criteria), ["corroborated", "not_corroborated"]);
+    const payload = approvedEnvelope(body, {entities:"corroborated",arguments:"corroborated"});
+    setSelectedProbability(payload, "entities", .8);
+    setSelectedProbability(payload, "arguments", .91);
+    return Response.json(payload);
+  }});
+  assert.equal(calls, 2);
+  assert.equal(result.ok, true);
+  assert.equal(result.choices.entities.probabilities.grounded_or_not_applicable, .69);
+  assert.equal(result.corroboration.ok, true);
+  assert.equal(reviewNeedsCorroboration(result), true);
+  assert.deepEqual(reviewErrors(result), []);
+});
+
+test("weak read and clarification get one focused question and require exact corroborated choice at original gate", async () => {
+  for (const kind of ["read-plan", "clarification"]) {
+    for (const [focusedChoice, probability, accepted] of [["corroborated", .8, true],["corroborated", .79999, false],["not_corroborated", .95, false]]) {
+      let calls=0;
+      const dimension=kind==="read-plan"?"read_scope":"reply_grounding";
+      const fetcher = async (_url, init) => {
+        const body=JSON.parse(init.body),state=JSON.parse(body.state);
+        calls++;
+        if(calls===1) {
+          const payload=approvedEnvelope(body);
+          setSelectedProbability(payload,dimension,.71);
+          return Response.json(payload);
+        }
+        assert.equal(state.reviewPhase,"targeted-corroboration");
+        assert.equal(state.reviewKind,kind);
+        assert.deepEqual(Object.keys(body.questions),[dimension]);
+        assert.deepEqual(Object.keys(body.questions[dimension].criteria),["corroborated","not_corroborated"]);
+        const payload=approvedEnvelope(body,{[dimension]:focusedChoice});
+        setSelectedProbability(payload,dimension,probability);
+        return Response.json(payload);
+      };
+      const result=kind==="read-plan"?await reviewAssistantPlan({apiKey,originalRequest:"Show Gym task details.",context:{capabilityMetadata:[exactReadMetadata]},plan:exactReadPlan,policy:"read",fetcher}):
+        await reviewAssistantReply({apiKey,originalRequest:"Create a task at seven.",trustedContext:{},firstTurnDecision:{action:"CLARIFY",question:"AM or PM?"},fetcher});
+      assert.equal(calls,2);
+      assert.equal(result.ok,true);
+      assert.equal(result.corroboration.ok,true);
+      assert.equal((kind==="read-plan"?reviewErrors(result):replyReviewErrors(result)).length===0,accepted);
+    }
+  }
+});
+
+test("adverse or malformed review never triggers focused corroboration even with other weak positive dimensions", async () => {
+  for (const malformed of [false,true]) {
+    let calls=0;
+    const result=await reviewAssistantPlan({apiKey,originalRequest:"Create Gym task.",context:{},plan:{},fetcher:async (_url,init)=>{
+      calls++;
+      const body=JSON.parse(init.body),payload=approvedEnvelope(body,{effects:"unwanted"});
+      setSelectedProbability(payload,"entities",.71);
+      if(malformed)payload.answers.arguments.choice="invalid-label";
+      return Response.json(payload);
+    }});
+    assert.equal(calls,1);
+    assert.equal(reviewNeedsCorroboration(result),false);
+    assert.ok(reviewErrors(result).length);
+    assert.equal(result.corroboration,undefined);
+  }
+});
+
+test("focused corroboration respects one shared deadline and cannot be repeated after timeout", async () => {
+  let calls=0;
+  const start=Date.now(),hold=setTimeout(()=>{},250);
+  try {
+    const result=await reviewAssistantPlan({apiKey,timeoutMs:100,originalRequest:"Create Gym task.",context:{},plan:{},
+      fetcher:async (_url,init)=>{
+        const body=JSON.parse(init.body);calls++;
+        if(calls===1) {
+          await new Promise(resolve=>setTimeout(resolve,50));
+          const payload=approvedEnvelope(body);
+          setSelectedProbability(payload,"entities",.71);
+          return Response.json(payload);
+        }
+        return new Promise(()=>{});
+      }});
+    assert.equal(calls,2);
+    assert.equal(result.ok,true);
+    assert.equal(result.corroboration.ok,false);
+    assert.ok(reviewErrors(result).length);
+    assert.ok(Date.now()-start<200);
+  } finally {clearTimeout(hold);}
+});
+
+test("weak acceptable post-read natural text exposes confidence-only status without another reviewer call", async () => {
+  let calls=0;
+  const result=await reviewAssistantReply({apiKey,originalRequest:"Show tasks.",firstTurnDecision:{action:"ANSWER",answer:"Gym is open."},
+    trustedContext:{},completedReads:[{capabilityId:"tasks.search",result:{tasks:[{title:"Gym"}]}}],
+    fetcher:async (_url,init)=>{
+      calls++;
+      const payload=approvedEnvelope(JSON.parse(init.body));
+      setSelectedProbability(payload,"reply_grounding",.71);
+      return Response.json(payload);
+    }});
+  assert.equal(calls,1);
+  assert.equal(result.ok,true);
+  assert.equal(result.corroboration,undefined);
+  assert.equal(replyReviewNeedsCorroboration(result),true);
+  assert.ok(replyReviewErrors(result).length);
 });

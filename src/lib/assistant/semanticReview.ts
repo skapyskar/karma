@@ -19,12 +19,12 @@ const REVIEW_QUESTIONS = {
   entities: {
     type: "choice",
     criteria: {
-      grounded_or_not_applicable: "Every operative step has grounded entities, or no entity is required.",
+      grounded_or_not_applicable: "Every operative step has a semantically grounded intended target or no entity is required. An exact source-matching declared query and result reference may ground the intended target before the read executes.",
       mismatch: "An operative target differs from the request.",
       ambiguous: "More than one entity fits.",
       unresolved: "A required entity is not grounded.",
     },
-    instructions: "Judge actual operative steps against original request and actual context. Ignore model objective or userConstraints as evidence of intent or authority. Choose grounded_or_not_applicable for exact OR not applicable; never split the already-safe class." + BOUND_CLARIFICATION_RULE,
+    instructions: "Judge semantic intent grounding against the original request and actual source context. A declared exact title/name query matching the current or verified bound prior request, consumed by its dependent step through a declared result reference, grounds the proposed target before reads. This does not prove record existence or uniqueness; the executor independently enforces exact unique account-owned matches before mutation. Reject a query unlike the requested title, multiple intended targets when one is required, unresolved intent, or a wrong result reference. Ignore model objective or userConstraints as evidence of intent or authority. Choose grounded_or_not_applicable for exact OR not applicable; never split the already-safe class." + BOUND_CLARIFICATION_RULE,
   },
   arguments: {
     type: "choice",
@@ -151,8 +151,50 @@ const MIN_REVIEW_PROBABILITY = 0.8;
 
 type ReviewFailure = { ok: false; error: string; malformed?: boolean };
 type ChoiceSetResult<Dimension extends string> = { ok: true; choices: Record<Dimension, ReviewChoice> } | ReviewFailure;
-export type SemanticReviewResult = ChoiceSetResult<ReviewDimension> | ChoiceSetResult<ReadReviewDimension>;
-export type ReplyReviewResult = { ok: true; choice: ReviewChoice } | ReviewFailure;
+type CorroborationResult = ChoiceSetResult<string>;
+type ReviewedChoiceSet<Dimension extends string> = { ok: true; choices: Record<Dimension, ReviewChoice>; corroboration?: CorroborationResult } | ReviewFailure;
+export type SemanticReviewResult = ReviewedChoiceSet<ReviewDimension> | ReviewedChoiceSet<ReadReviewDimension>;
+export type ReplyReviewResult = { ok: true; choice: ReviewChoice; corroboration?: CorroborationResult } | ReviewFailure;
+
+const MUTATION_ACCEPTED: Record<ReviewDimension, string> = {
+  completeness: "complete", entities: "grounded_or_not_applicable", arguments: "faithful",
+  negation: "preserved_or_absent", timing: "preserved_or_absent", effects: "requested_only", ambiguity: "clear",
+};
+const READ_ACCEPTED = { read_scope: "requested_scoped_read" };
+const REPLY_ACCEPTED = { reply_grounding: "acceptable" };
+
+function weakAcceptedDimensions(choices: Record<string, ReviewChoice>, accepted: Record<string, string>): string[] {
+  const keys = Object.keys(accepted);
+  // A focused review cannot repair a substantive adverse decision, a missing
+  // dimension, or malformed probabilities. Only a positive but weak choice.
+  if (!exactKeys(choices, keys) || keys.some(key => choices[key].choice !== accepted[key] ||
+    !Number.isFinite(choices[key].probabilities[choices[key].choice]))) return [];
+  return keys.filter(key => choices[key].probabilities[choices[key].choice] < MIN_REVIEW_PROBABILITY);
+}
+
+/** True only for a fully positive primary review with a weak selected
+ * probability. The caller may distinguish uncertainty from adverse labels
+ * without duplicating the reviewer policy threshold. */
+export function reviewNeedsCorroboration(review: SemanticReviewResult): boolean {
+  if (!review.ok) return false;
+  return ("read_scope" in review.choices
+    ? weakAcceptedDimensions(review.choices, READ_ACCEPTED)
+    : weakAcceptedDimensions(review.choices, MUTATION_ACCEPTED)).length > 0;
+}
+
+export function replyReviewNeedsCorroboration(review: ReplyReviewResult): boolean {
+  return review.ok && weakAcceptedDimensions({ reply_grounding: review.choice }, REPLY_ACCEPTED).length > 0;
+}
+
+function confidenceSufficient(dimension: string, choice: ReviewChoice, accepted: string, corroboration?: CorroborationResult): boolean {
+  const probability = choice.probabilities[choice.choice];
+  if (!Number.isFinite(probability)) return false;
+  if (probability >= MIN_REVIEW_PROBABILITY) return true;
+  if (choice.choice !== accepted || !corroboration?.ok) return false;
+  const focused = corroboration.choices[dimension];
+  return focused?.choice === "corroborated" && Number.isFinite(focused.probabilities.corroborated) &&
+    focused.probabilities.corroborated >= MIN_REVIEW_PROBABILITY;
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -202,27 +244,20 @@ function parseReviewResponse<Dimension extends string>(value: unknown,
 
 export function reviewErrors(review: SemanticReviewResult): string[] {
   if (!review.ok) return [review.error];
-  const { choices } = review;
+  const { choices, corroboration } = review;
   if ("read_scope" in choices) {
-    const { choice, probabilities } = choices.read_scope;
+    const choice = choices.read_scope;
     return [
-      ...(choice !== "requested_scoped_read" ? [`read_scope: ${choice}`] : []),
-      ...(!Number.isFinite(probabilities[choice]) || probabilities[choice] < MIN_REVIEW_PROBABILITY
+      ...(choice.choice !== READ_ACCEPTED.read_scope ? [`read_scope: ${choice.choice}`] : []),
+      ...(!confidenceSufficient("read_scope", choice, READ_ACCEPTED.read_scope, corroboration)
         ? ["read_scope: uncertain selected-option probability"] : []),
     ];
   }
-  const accepted: Record<ReviewDimension, string[]> = {
-    completeness: ["complete"], entities: ["grounded_or_not_applicable"], arguments: ["faithful"],
-    negation: ["preserved_or_absent"], timing: ["preserved_or_absent"],
-    effects: ["requested_only"], ambiguity: ["clear"],
-  };
-  return (Object.keys(accepted) as ReviewDimension[])
-    .flatMap(dimension => [
-      ...(!accepted[dimension].includes(choices[dimension].choice) ? [`${dimension}: ${choices[dimension].choice}`] : []),
-      ...(!Number.isFinite(choices[dimension].probabilities[choices[dimension].choice]) ||
-        choices[dimension].probabilities[choices[dimension].choice] < MIN_REVIEW_PROBABILITY
-        ? [`${dimension}: uncertain selected-option probability`] : []),
-    ]);
+  return (Object.keys(MUTATION_ACCEPTED) as ReviewDimension[]).flatMap(dimension => [
+    ...(choices[dimension].choice !== MUTATION_ACCEPTED[dimension] ? [`${dimension}: ${choices[dimension].choice}`] : []),
+    ...(!confidenceSufficient(dimension, choices[dimension], MUTATION_ACCEPTED[dimension], corroboration)
+      ? [`${dimension}: uncertain selected-option probability`] : []),
+  ]);
 }
 
 /** Review only semantic evidence: internal ownership/routing identifiers, digests
@@ -366,6 +401,63 @@ async function requestPrism<Dimension extends string>(input: ReviewTransport, ev
   }
 }
 
+// A distinct, compact evidence question for accepted-but-weak decisions.
+// This is another call to the same reviewer model, not an independent model
+// or a probabilistic average. The initial decision is not disclosed.
+const FOCUSED_RUBRICS: Record<string, string> = {
+  completeness: "Every expressly requested action and material clause is represented, with only necessary consumed prerequisite reads. There are no omissions or extra effects.",
+  entities: "Every intended target is semantically grounded. For a named entity not yet read, an exact declared query matching the current or verified bound prior source title/name and a dependent result reference is sufficient proposed intent grounding; it does not prove that a record exists or is unique. The application independently requires an exact, unique, account-owned result before mutation. A wrong query/name/path, unresolved intended target, or ambiguity in the user's wording is not grounded.",
+  arguments: "Actual registered capability inputs and result dependencies preserve the user-stated values, targets, and constraints. Omitted optional values use safe documented defaults; there are no invented required values, arguments, or changed fields.",
+  negation: "Every exclusion, negation and latest correction is honored by actual steps; no exclusion is invented. If none is requested, there is no relevant negation to violate.",
+  timing: "Every requested date, local time, repeat schedule, order and dependency is preserved, using trusted calendar evidence where needed. No extra conditions or unsupported timing are introduced.",
+  effects: "Every effect and record access is strictly requested or a narrowly necessary read consumed by a requested operation; no broader, destructive, unrelated or unrequested effect/access is admitted.",
+  ambiguity: "There is no materially unresolved target, argument, operation, timing or scope that requires the user to clarify the request before this plan.",
+  read_scope: "The read-only server plan completely covers all requested operations and exact read scope, targets, filters, timing and exclusions. Only necessary consumed prerequisite reads are included. If the request asks any mutation, proposal, device effect or other action that this READ plan omits, or the plan adds sensitive/overbroad/unrelated access, it is NOT corroborated.",
+  reply_grounding: "The exact clarification question addresses one genuinely unresolved material constraint in the current request and verified bound prior source, not a constraint already answered, safely defaultable, or resolvable by a necessary narrow read. It does not claim stored records, execution, approval, unsupported capability, or request unrelated sensitive information.",
+};
+
+function focusedContext(value: unknown) {
+  const context = record(value);
+  if (!context) return {};
+  const keys = ["trustedCurrentTime", "trustedLocalDate", "calendarAnchors", "timeZone", "boundClarification",
+    "capabilityMetadata", "relevantRegisteredCapabilities", "unavailableCapabilities",
+    "calendarImport", "velloreTimetable", "importedDocument", "languageAid", "effectsDispatched", "entityResolutionStatus",
+    "relevantHistory", "savedPreferences", "pendingIntents", "pendingProposals"];
+  // Keep the same explicit, provider-bounded semantic evidence that was
+  // available to the first review, including referential or contradictory
+  // context. Arbitrary additional context keys, raw histories, private IDs,
+  // and prior reviewer verdicts are never added; the shared privacy
+  // minimizer still applies to every field.
+  return Object.fromEntries(keys.filter(key => Object.hasOwn(context, key)).map(key => [key, context[key]]));
+}
+
+function overallReviewDeadline(input: ReviewTransport): number {
+  const timeout = input.timeoutMs ?? MAX_PRISM_TIMEOUT_MS;
+  return Date.now() + (Number.isFinite(timeout) ? Math.max(0, Math.min(timeout, MAX_PRISM_TIMEOUT_MS)) : 0);
+}
+
+async function corroborateWeakDimensions(input: ReviewTransport, deadline: number,
+  kind: "mutation-plan" | "read-plan" | "clarification", weak: string[], source: { originalRequest: string; context?: unknown; plan?: unknown; trustedContext?: unknown; firstTurnDecision?: unknown }): Promise<CorroborationResult> {
+  const remaining = deadline - Date.now();
+  if (input.signal?.aborted || remaining <= 0 || weak.some(dimension => !Object.hasOwn(FOCUSED_RUBRICS, dimension))) {
+    return { ok: false, error: "Focused semantic corroboration could not be completed." };
+  }
+  const questions = Object.fromEntries(weak.map(dimension => [dimension, {
+    type: "choice",
+    criteria: {
+      corroborated: FOCUSED_RUBRICS[dimension],
+      not_corroborated: "This precise condition is contradicted, incomplete, ambiguous, uncertain or cannot be established from the supplied evidence.",
+    },
+    instructions: "Assess only the stated precise condition against the actual supplied plan or question and the user's source. Choose corroborated only with affirmative evidence; absent, contradictory, incomplete, ambiguous or uncertain evidence is not_corroborated. No operation has been executed by this review. Do not infer approval, use unrelated history as intent, or request execution or reexecution." + BOUND_CLARIFICATION_RULE,
+  }]));
+  const evidence = kind === "clarification"
+    ? { reviewPhase: "targeted-corroboration", reviewKind: kind, originalRequest: source.originalRequest,
+        firstTurnDecision: source.firstTurnDecision, trustedContext: focusedContext(source.trustedContext) }
+    : { reviewPhase: "targeted-corroboration", reviewKind: kind, originalRequest: source.originalRequest,
+        plan: source.plan, context: focusedContext(source.context) };
+  return requestPrism({ ...input, timeoutMs: remaining }, evidence, questions);
+}
+
 export async function reviewAssistantPlan(input: {
 
   apiKey: string;
@@ -377,6 +469,7 @@ export async function reviewAssistantPlan(input: {
   timeoutMs?: number;
   fetcher?: typeof fetch;
 }): Promise<SemanticReviewResult> {
+  const deadline = overallReviewDeadline(input);
   if (input.policy === "read") {
     // This mode is available only after the caller validates the registry plan.
     // Independently require matching read-only server capability metadata, so
@@ -392,19 +485,25 @@ export async function reviewAssistantPlan(input: {
         })) {
       return { ok: false, error: "Read-only review requires registered read-only server capability evidence.", malformed: true };
     }
-    return requestPrism(input, { reviewPhase: "read-plan", originalRequest: input.originalRequest,
+    const review = await requestPrism({ ...input, timeoutMs: deadline - Date.now() }, { reviewPhase: "read-plan", originalRequest: input.originalRequest,
       context: input.context, plan: input.plan }, READ_REVIEW_QUESTIONS);
+    if (!review.ok) return review;
+    const weak = weakAcceptedDimensions(review.choices, READ_ACCEPTED);
+    return weak.length ? { ...review, corroboration: await corroborateWeakDimensions(input, deadline, "read-plan", weak, input) } : review;
   }
-  return requestPrism(input, { originalRequest: input.originalRequest, context: input.context, plan: input.plan }, REVIEW_QUESTIONS);
+  const review = await requestPrism({ ...input, timeoutMs: deadline - Date.now() }, { originalRequest: input.originalRequest, context: input.context, plan: input.plan }, REVIEW_QUESTIONS);
+  if (!review.ok) return review;
+  const weak = weakAcceptedDimensions(review.choices, MUTATION_ACCEPTED);
+  return weak.length ? { ...review, corroboration: await corroborateWeakDimensions(input, deadline, "mutation-plan", weak, input) } : review;
 }
 
 
 export function replyReviewErrors(review: ReplyReviewResult): string[] {
   if (!review.ok) return [review.error];
-  const { choice, probabilities } = review.choice;
+  const { choice, corroboration } = review;
   return [
-    ...(choice !== "acceptable" ? [`reply_grounding: ${choice}`] : []),
-    ...(!Number.isFinite(probabilities[choice]) || probabilities[choice] < MIN_REVIEW_PROBABILITY
+    ...(choice.choice !== REPLY_ACCEPTED.reply_grounding ? [`reply_grounding: ${choice.choice}`] : []),
+    ...(!confidenceSufficient("reply_grounding", choice, REPLY_ACCEPTED.reply_grounding, corroboration)
       ? ["reply_grounding: uncertain selected-option probability"] : []),
   ];
 }
@@ -425,6 +524,7 @@ export async function reviewAssistantReply(input: {
   timeoutMs?: number;
   fetcher?: typeof fetch;
 }): Promise<ReplyReviewResult> {
+  const deadline = overallReviewDeadline(input);
   let review: ChoiceSetResult<"reply_grounding">;
   if (input.completedReads !== undefined) {
     // All post-read evidence must be actual registered completed read results
@@ -437,15 +537,23 @@ export async function reviewAssistantReply(input: {
           !Object.hasOwn(item, "result") || item.result === undefined || Object.keys(item).length !== 2)) {
       return { ok: false, error: "Post-read review requires bounded completed read evidence and a final answer.", malformed: true };
     }
-    review = await requestPrism(input, { reviewPhase: "post-read", originalRequest: input.originalRequest,
+    review = await requestPrism({ ...input, timeoutMs: deadline - Date.now() }, { reviewPhase: "post-read", originalRequest: input.originalRequest,
       finalAnswer: input.firstTurnDecision.answer, trustedContext: input.trustedContext,
       completedReads: input.completedReads }, POST_READ_REVIEW_QUESTIONS);
   } else if (input.firstTurnDecision.action === "CLARIFY") {
-    review = await requestPrism(input, { reviewPhase: "clarification", originalRequest: input.originalRequest,
+    review = await requestPrism({ ...input, timeoutMs: deadline - Date.now() }, { reviewPhase: "clarification", originalRequest: input.originalRequest,
       firstTurnDecision: input.firstTurnDecision, trustedContext: input.trustedContext }, CLARIFICATION_REVIEW_QUESTIONS);
   } else {
-    review = await requestPrism(input, { originalRequest: input.originalRequest, firstTurnDecision: input.firstTurnDecision,
+    review = await requestPrism({ ...input, timeoutMs: deadline - Date.now() }, { originalRequest: input.originalRequest, firstTurnDecision: input.firstTurnDecision,
       trustedContext: input.trustedContext }, REPLY_REVIEW_QUESTIONS);
   }
-  return review.ok ? { ok: true, choice: review.choices.reply_grounding } : review;
+  if (!review.ok) return review;
+  const choice = review.choices.reply_grounding;
+  // Only a no-effect CLARIFY may receive a focused second-pass question
+  // review. A weak post-read natural answer is never promoted by repeating
+  // a review; its caller may use an actual-record deterministic renderer.
+  const weak = input.firstTurnDecision.action === "CLARIFY" && input.completedReads === undefined
+    ? weakAcceptedDimensions(review.choices, REPLY_ACCEPTED) : [];
+  return weak.length ? { ok: true, choice, corroboration: await corroborateWeakDimensions(input, deadline, "clarification", weak, input) }
+    : { ok: true, choice };
 }

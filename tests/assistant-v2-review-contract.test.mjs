@@ -25,6 +25,10 @@ async function runReview(mutate = () => {}) {
     fetcher: async (url, init) => {
       assert.equal(url, "https://api.sarvam.ai/v2/systemone");
       const body = JSON.parse(init.body);
+      if (JSON.parse(body.state).reviewPhase === "targeted-corroboration") {
+        return Response.json({ model: "sarvam-prism", answers: Object.fromEntries(Object.keys(body.questions).map(name =>
+          [name, { type: "choice", choice: "not_corroborated", confidence: .9, probabilities: { corroborated: .1, not_corroborated: .9 } }])) });
+      }
       const answers = Object.fromEntries(Object.entries(approved).map(([name, choice]) => {
         const options = Object.keys(body.questions[name].criteria);
         assert.ok(options.includes(choice));

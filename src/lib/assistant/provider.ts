@@ -45,7 +45,8 @@ import { untrustedProviderBlock } from "./providerContext";
 import { parseLocalCommand, parseReminderCancellation, recoverLocalActionVerbCorrection } from "./localCommands";
 import { requestBackgroundText } from "./backgroundTextProvider";
 import { explicitWorkflowRequestCancellationId, explicitWorkflowRequestResumeId, workflowCancellationIntent, workflowResumeIntent } from "./workflowCancellation";
-import { reviewAssistantPlan, reviewErrors, reviewAssistantReply, replyReviewErrors } from "./semanticReview";
+import { reviewAssistantPlan, reviewErrors, reviewAssistantReply, replyReviewErrors, reviewNeedsCorroboration, replyReviewNeedsCorroboration } from "./semanticReview";
+import { renderDeterministicScopedReads } from "./scopedReadFallback";
 import { validateV2IntentLedger, type V2IntentEvidence } from "./intentLedger";
 import { v2PlannerWireSchema } from "./v2PlannerWire";
 import type { BoundV2Clarification } from "./v2Clarification";
@@ -1501,6 +1502,9 @@ export async function runAssistantTurn(
     Array.isArray(item.capabilityIds) && item.capabilityIds.every(id => typeof id === "string")).slice(0, 5);
   const turnDeadline = requestTime.getTime() + 50_000;
   let toolCallsUsed = 0;
+  // Set only after a full reviewed, successful V2 READ execution. This is
+  // actual dispatch evidence, never model output or cached/request history.
+  let completedScopedReads: Array<{ capabilityId: string; result: unknown; input: unknown }> | null = null;
   const apiKey = provider === "openrouter" ? personal?.apiKey : provider === "sarvam" ? process.env.SARVAM_API_KEY?.trim() : process.env.AI_API_KEY;
   const toolResults: AssistantResponse["toolResults"] = [];
   let latestTaskSearchIds: Set<string> | null = null;
@@ -2387,7 +2391,9 @@ The authenticated app bound one current continuation to a pending clarification.
             }
             const replyIssues = replyReviewErrors(replyReview);
             if (replyIssues.length) {
-              if (requestV2Correction(step, "First-turn semantic reply review requires correction: " + replyIssues.join("; "))) continue;
+              // Corroboration evaluated the same decision, not a new request. Do
+              // not regenerate an already reviewed positive-but-uncertain decision.
+              if (!replyReview.corroboration && !replyReviewNeedsCorroboration(replyReview) && requestV2Correction(step, "First-turn semantic reply review requires correction: " + replyIssues.join("; "))) continue;
               return failure("semantic-reply-review-rejected", decision.action === "CLARIFY" ? "Please restate your complete request, including the details you want me to use. No action was started." : "I couldn't verify this answer against your request. No action was started.");
             }
           }
@@ -2414,8 +2420,20 @@ The authenticated app bound one current continuation to a pending clarification.
               });
               if (signal?.aborted || Date.now() >= turnDeadline) return failure(signal?.aborted ? "cancelled" : "provider-timeout",
                 "The scoped reads ran, but I couldn't verify a summary before the request stopped. No changes were made.");
-              if (!review.ok || replyReviewErrors(review).length) return failure(review.ok ? "semantic-reply-review-rejected" : "semantic-reply-review-unavailable",
-                "I retrieved the requested records, but couldn't verify a reliable summary of them. No changes were made.");
+              if (!review.ok || replyReviewErrors(review).length) {
+                // The read-plan and its entire scoped result are already
+                // independently admitted. Only a positive but insufficiently
+                // confident narrative review may use a deterministic safe
+                // record rendering. Never show the rejected model text,
+                // retry the read, or render an adverse/invalid review.
+                if (review.ok && completedScopedReads && !review.corroboration && replyReviewNeedsCorroboration(review)) {
+                  const fallback = renderDeterministicScopedReads(completedScopedReads,
+                    { timeZone: requestTimeZone, languageCode: options.sourceLanguageCode });
+                  if (fallback) return withReadScope({ reply: fallback, toolResults });
+                }
+                return failure(review.ok ? "semantic-reply-review-rejected" : "semantic-reply-review-unavailable",
+                  "I retrieved the requested records, but couldn't verify a reliable summary of them. No changes were made.");
+              }
             }
           }
           if (decision.action === "ANSWER") {
@@ -2506,7 +2524,9 @@ The authenticated app bound one current continuation to a pending clarification.
               capabilityMetadata: proposed.plan.steps.map(item => ({ id: item.capability.id, description: item.capability.tool.description,
                 inputSchema: item.capability.tool.parameters, outputSchema: item.capability.outputSchema ?? null,
                 executionLocation: item.capability.target, risk: item.capability.risk, approval: item.capability.policy,
-                permissions: item.capability.requiredPermissions, recovery: item.capability.recovery ?? "none" })) },
+                permissions: item.capability.requiredPermissions, recovery: item.capability.recovery ?? "none",
+                ...(v2CapabilityBindings(item.capability.id) && { requiredResultBindings: v2CapabilityBindings(item.capability.id),
+                  entityResolutionStatus: "Structural source binding checked; actual exact unique account record still requires runtime verification." }) })) },
             plan: { objective: proposed.plan.objective, userConstraints: proposed.plan.userConstraints,
               steps: proposed.plan.steps.map(({ id, capabilityId, input, dependsOn, when }) => ({ id, capabilityId, input, dependsOn, ...(when && { when }) })) },
             signal, timeoutMs: remainingMs,
@@ -2519,7 +2539,10 @@ The authenticated app bound one current continuation to a pending clarification.
           const reviewIssues = reviewErrors(review);
           if (reviewIssues.length) {
             const reviewError = `Prism semantic review requires correction: ${reviewIssues.join("; ")}`;
-            if (requestV2Correction(step, reviewError)) continue;
+            // A focused second review of the unchanged plan is the bounded
+            // resolution for confidence-only uncertainty. Replanning the same
+            // already reviewed graph would not establish new evidence.
+            if (!review.corroboration && !reviewNeedsCorroboration(review) && requestV2Correction(step, reviewError)) continue;
             return withReadScope({ issue: "semantic-review-rejected", plannerStage,
               reply: "I couldn't safely verify that plan against your request. Which exact actions, targets, or timing should I use?", toolResults });
           }
@@ -2540,17 +2563,26 @@ The authenticated app bound one current continuation to a pending clarification.
           if (signal?.aborted || Date.now() >= turnDeadline) return failure(signal?.aborted ? "cancelled" : "provider-timeout", "The request stopped before dispatch. No action was started.");
           plannerStage = "execution";
         }
+        const scopedReadExecution = v2PlannerEnabled && decision?.action === "READ" &&
+          proposed.plan.steps.every(item => item.capability.policy === "read" && item.capability.risk === "read" && item.capability.target === "server");
+        const actualScopedReads: Array<{ capabilityId: string; result: unknown; input: unknown }> = [];
         const execution = await executeValidatedWorkflowPlan({ plan: proposed.plan, signal, executionGrounding, execute: async (plannedStep, args, evidence) => {
           toolCallsUsed++;
           const operationId = assistantOperationId(requestId, "openai", step, proposed.plan.steps.indexOf(plannedStep));
           const exec = await dispatch(plannedStep.capability.tool.name, args, operationId,
             planBinding ? { ...planBinding, planStepId: plannedStep.id } : undefined, evidence.taskSearchScope);
           toolResults.push({ tool: plannedStep.capability.tool.name, ...exec });
+          if (scopedReadExecution && exec.ok) actualScopedReads.push({ capabilityId: plannedStep.capability.id, input: args, result: exec.result });
           const payload = jsonObject(exec.result);
           return { ok: exec.ok, result: exec.result, outcomeUnknown: payload?.outcomeUnknown === true,
             ...(payload?.pendingDeviceAction ? { pause: "WAITING_DEVICE" as const } :
               payload?.requiresConfirmation === true ? { pause: "WAITING_APPROVAL" as const } : {}) };
         } });
+        if (scopedReadExecution && execution.status === "COMPLETED" &&
+            execution.outcomes.length === proposed.plan.steps.length && execution.outcomes.every(outcome => outcome.status === "COMPLETED") &&
+            actualScopedReads.length === proposed.plan.steps.length && toolResults.length === actualScopedReads.length) {
+          completedScopedReads = actualScopedReads;
+        }
         const outcomeSummary = { objective: proposed.plan.objective, outcomes: execution.outcomes,
           approvalRequired: execution.status === "WAITING_APPROVAL" };
         if (v2PlannerEnabled) {

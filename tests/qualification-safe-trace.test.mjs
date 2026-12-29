@@ -46,3 +46,12 @@ test("read review scope is separate from mutation review and reports no extra la
   const reject=summarizeReviewWire(answer("unrequested_or_overbroad_read"),request);
   assert.equal(reject.reviewPhase,"read-plan");assert.equal(reject.gatePassed,false);
 });
+
+test("focused review reports only corroboration labels and fixed review kind",()=>{
+  const request={state:JSON.stringify({reviewPhase:"targeted-corroboration",reviewKind:"mutation-plan",private:secret}),questions:{arguments:{criteria:{corroborated:"yes",not_corroborated:"no"}}}};
+  const result=choice=>({model:"sarvam-prism",answers:{arguments:{type:"choice",choice,confidence:1,probabilities:{corroborated:choice==="corroborated"?1:0,not_corroborated:choice==="corroborated"?0:1}}}});
+  const pass=summarizeReviewWire(result("corroborated"),request);
+  assert.equal(pass.reviewPhase,"targeted-corroboration");assert.equal(pass.reviewKind,"mutation-plan");assert.equal(pass.gatePassed,true);
+  assert.equal(summarizeReviewWire(result("not_corroborated"),request).gatePassed,false);
+  assert.doesNotMatch(JSON.stringify(pass),new RegExp(secret));
+});
