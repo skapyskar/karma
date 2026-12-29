@@ -153,3 +153,29 @@ test('classifier false-positive cannot turn negated or quoted hypothetical reque
     assert.ok(native<=1,'no unbounded native retries');
   }
 });
+
+test('conflicting calendar co-reference explains the mismatch instead of generic discovery error',async()=>{
+  for(const mode of ['empty','selected','unavailable']){
+    setEnv();let classifier=0;
+    const {calendarAnchorsInTimeZone}=await jiti.import('../src/lib/dates.ts');
+    const dates=calendarAnchorsInTimeZone(new Date(),'Asia/Kolkata');
+    const localToday=new Date(dates.today.date+'T12:00:00Z');
+    const wrongDate=new Intl.DateTimeFormat('hi-IN',{day:'numeric',month:'long',timeZone:'UTC'}).format(localToday);
+    const message='मुझे कल शाम को 6 से 7 बजे तक का अभ्यास का टाइम रखना है। कल है '+wrongDate+'। हर बुधवार को यह टास्क रिपीट होना चाहिए।';
+    globalThis.fetch=async(_url,init)=>{
+      classifier++;
+      const body=JSON.parse(init.body);
+      assert.equal(body.response_format?.json_schema?.name,'karma_capability_discovery');
+      assert.equal(body.tools,undefined);
+      if(mode==='unavailable')return Response.json({error:{code:'invalid_request_error'}},{status:400});
+      return wire(mode==='selected'?JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:['अभ्यास']}]}):empty);
+    };
+    const result=await run(message);
+    assert.equal(classifier,mode==='empty'?2:1);
+    assert.equal(result.issue,undefined,JSON.stringify(result));
+    assert.match(result.reply,/दिन और तारीख में अंतर/);
+    assert.ok(result.reply.includes(dates.today.date));
+    assert.ok(result.reply.includes(dates.tomorrow.date));
+    assertNoEffects(result);
+  }
+});

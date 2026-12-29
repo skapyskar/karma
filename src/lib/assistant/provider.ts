@@ -24,7 +24,7 @@ import { capabilitiesForDiscoveredContext, LOCAL_ASSISTANT_CAPABILITIES, normali
 import { discoverProviderSelection } from "./capabilityDiscoveryTransport";
 import { readBoundedProviderJson } from "./boundedProviderBody";
 import { normalizeScheduledTaskTitle } from "./taskTitleNormalization";
-import { hasConflictingTaskRecurrence, hasTaskScheduleReference, validateLiteralTaskSchedule } from "./taskScheduleEvidence";
+import { hasConflictingTaskRecurrence, hasConflictingRelativeDateAssertion, hasTaskScheduleReference, validateLiteralTaskSchedule } from "./taskScheduleEvidence";
 import { DEFAULT_OPENROUTER_MODEL } from "./openRouterModels";
 import { SARVAM_CHAT_ENDPOINT, SARVAM_DEFAULT_MODEL, sharedSarvamModel, assistantV2Enabled } from "./sarvamConfig";
 import { ASSISTANT_HISTORY_MAX_MESSAGES, ASSISTANT_MESSAGE_MAX_LENGTH } from "./chatLimits";
@@ -1574,6 +1574,21 @@ export async function runAssistantTurn(
     : { domains: baselineDomains, actionIds: [], actionTargets: {} };
   const semanticWriteCapabilityIds = new Set(semanticSelection.actionIds);
   const semanticActionTargets = { ...semanticSelection.actionTargets };
+  // The classifier may fail on genuinely conflicting calendar evidence. A
+  // recognized co-reference contradiction is a no-effect clarification, not
+  // authority to select a tool, infer the intended date, or persist a plan.
+  const dateDiscoveryUnavailable = "discoveryUnavailable" in semanticSelection && semanticSelection.discoveryUnavailable;
+  if (!v2PlannerEnabled && !importedDocument && !calendarImport.found && !signal?.aborted &&
+      (semanticActionTargets["tasks.create"]?.length || dateDiscoveryUnavailable && hasTaskScheduleReference(userMessage)) &&
+      hasConflictingRelativeDateAssertion(userMessage, requestTime, requestTimeZone, semanticActionTargets["tasks.create"] ?? [])) {
+    const hindi = options.sourceLanguageCode === "hi-IN" || /[\u0900-\u097f]/u.test(userMessage);
+    const anchors = calendarAnchorsInTimeZone(requestTime, requestTimeZone);
+    return withReadScope({ reply: hindi
+      ? `आपके बताए दिन और तारीख में अंतर है। आज ${anchors.today.date} है और कल ${anchors.tomorrow.date} है। कृपया शुरुआत की सही तारीख, टास्क का नाम, समय और दोहराने के दिन के साथ पूरा अनुरोध फिर भेजें। कोई बदलाव नहीं हुआ।`
+      : `The relative day and calendar date disagree. Today is ${anchors.today.date}; tomorrow is ${anchors.tomorrow.date}. Please resend the complete task request with the correct first date, title, time and repeat days. Nothing was changed.`,
+      toolResults });
+  }
+
   // The recognized contradiction alone cannot authorize any tool. An explicit
   // creation selection permits an immediate question; a read-only/uncertain
   // selection only gets a fallback if the provider cannot answer.

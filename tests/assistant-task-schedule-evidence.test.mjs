@@ -61,3 +61,20 @@ test("recurrence conflicts distinguish a repeat weekday from a start date and ne
   assert.equal(hasTaskScheduleReference("Explain the word “task”"),false);
   assert.equal(valid(task("Study","18:00","19:00",{type:"WEEKLY",repeatDays:"0,1,2,3,4,5,6"}),"Add Study every day starting Wednesday tomorrow from 6 PM to 7 PM"),null);
 });
+
+test("explicit relative-date assertions detect local midnight rollover; spoken weekdays still validate",async()=>{
+  const {hasConflictingRelativeDateAssertion}=await import("../src/lib/assistant/taskScheduleEvidence.ts");
+  const midnight=new Date("2026-12-29T19:16:14Z");
+  assert.equal(hasConflictingRelativeDateAssertion("कल शाम 6 से 7 बजे अभ्यास का टास्क रखो। कल है 30 दिसंबर और वेडनेसडे। हर वेडनेसडे रिपीट हो।",midnight,zone),true);
+  assert.equal(hasConflictingRelativeDateAssertion("कल है 30 दिसंबर",midnight,"UTC"),false);
+  assert.equal(hasConflictingRelativeDateAssertion("tomorrow is December 31, 2026",midnight,zone),false);
+  assert.equal(hasConflictingRelativeDateAssertion("tomorrow is December 31, 2027",midnight,zone),true);
+  assert.equal(hasConflictingRelativeDateAssertion("tomorrow is January 1",now,zone),false);
+  assert.equal(hasConflictingRelativeDateAssertion("Create a task named “tomorrow is January 2”",now,zone),false);
+  assert.equal(hasConflictingRelativeDateAssertion("Create a task tomorrow ending on January 2",now,zone),false);
+  const message="कल शाम 6 से 7 बजे अभ्यास का टास्क रखो। कल है 1 जनवरी। हर वेडनेसडे रिपीट हो।";
+  const correct=task("अभ्यास","18:00","19:00",{type:"WEEKLY",repeatDays:"3"});
+  assert.equal(valid(correct,message),null);
+  assert.match(valid({...correct,repeatDays:"4"},message),/repeat days/);
+  assert.match(valid(correct,message.replace("1 जनवरी","2 जनवरी")),/dates conflict/);
+});

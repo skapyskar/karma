@@ -15,6 +15,42 @@ const weekdayLabels = Array.from({ length: 7 }, (_, day) =>
   ["en-US", "hi-IN"].flatMap(locale => ["long", "short"].map(width =>
     normalize(new Intl.DateTimeFormat(locale, { weekday: width as "long" | "short", timeZone: "UTC" })
       .format(new Date(Date.UTC(2024, 0, 7 + day)))))));
+// Common transliterations of English weekday names in Hindi speech transcripts.
+// These are calendar vocabulary, not task titles or request templates.
+const spokenWeekdays = [
+  ["संडे", "सन्डे"], ["मंडे", "मन्डे"], ["ट्यूसडे", "ट्यूजडे"],
+  ["वेडनेसडे", "वेंसडे", "वेड्नेसडे"], ["थर्सडे", "थर्जडे"],
+  ["फ्राइडे", "फ़्राइडे"], ["सैटरडे", "सैटर्डे"],
+];
+for (const [day, labels] of spokenWeekdays.entries()) weekdayLabels[day].push(...labels);
+
+const monthLabels = Array.from({ length: 12 }, (_, month) =>
+  ["en-US", "hi-IN"].flatMap(locale => ["long", "short"].map(width =>
+    normalize(new Intl.DateTimeFormat(locale, { month: width as "long" | "short", timeZone: "UTC" })
+      .format(new Date(Date.UTC(2024, month, 1)))))));
+monthLabels[11].push("दिसम्बर");
+monthLabels[8].push("सितम्बर");
+monthLabels[10].push("नवम्बर");
+const namedMonths = [...new Set(monthLabels.flat())].sort((a,b)=>b.length-a.length).map(escapeRegex).join("|");
+
+/** A relative day explicitly equated to a named calendar date must agree with
+ * the trusted local calendar. Bare dates, time ranges and unrelated weekday
+ * mentions are not co-reference assertions. Never infer a year or action. */
+export function hasConflictingRelativeDateAssertion(message: string, requestTime: Date, timeZone: string,
+  titles: readonly string[] = []): boolean {
+  const text = scheduleText(message, titles);
+  const assertion = token("(today|tomorrow|aaj|kal|आज|कल)\\s+(?:is|है|hai)\\s+(?:(\\d{1,2})\\s+(" + namedMonths + ")|(" + namedMonths + ")\\s+(\\d{1,2}))(?:,?\\s+(\\d{4}))?");
+  const anchors = calendarAnchorsInTimeZone(requestTime, timeZone);
+  return [...text.matchAll(assertion)].some(match => {
+    const date = /^(?:today|aaj|आज)$/u.test(match[1]) ? anchors.today.date : anchors.tomorrow.date;
+    const [year, month, day] = date.split("-").map(Number);
+    const namedMonth = monthLabels.findIndex(labels => labels.includes(match[3] ?? match[4])) + 1;
+    const namedDay = Number(match[2] ?? match[5]);
+    const namedYear = match[6] ? Number(match[6]) : year;
+    return namedMonth !== month || namedDay !== day || namedYear !== year;
+  });
+}
+
 function explicitWeekdays(text: string) {
   return weekdayLabels.flatMap((labels, day) => labels.some(label =>
     matches(text, escapeRegex(label) + (/[a-z]$/i.test(label) ? "s?" : "")).length) ? [day] : []);
@@ -121,6 +157,9 @@ export function validateLiteralTaskSchedule(input: Record<string, unknown>, mess
   // "Tomorrow"). Remove literal complete title occurrences before extraction.
   const text = scheduleText(message, title ? [title] : []);
   const anchors = calendarAnchorsInTimeZone(requestTime, timeZone);
+  if (hasConflictingRelativeDateAssertion(message, requestTime, timeZone, title ? [title] : [])) {
+    return "The requested dates conflict; clarify the exact first date.";
+  }
   const explicitDates = [...text.matchAll(/(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/g)].map(m => m[0]);
   const dates = new Set(explicitDates);
   if (matches(text, "today|aaj|आज").length) dates.add(anchors.today.date);
