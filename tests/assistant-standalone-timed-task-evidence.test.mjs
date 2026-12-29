@@ -95,3 +95,45 @@ test("unquoted names cannot consume an action, condition, timing or ambiguous cl
     "कल शाम 6 से 7 बजे तक का टास्क जिसका नाम जिम हो।",
   ]) assert.equal(parse(message,now,zone),null,message);
 });
+
+test("classifier-bound complete direct-object creation reuses exact scope without enabling initial bypass",async()=>{
+  const {parseClassifierBoundStandaloneTimedTaskEvidence: bound}=await import("../src/lib/assistant/standaloneTimedTaskEvidence.ts");
+  for(const [message,title,start,end,tier] of [
+    ["Add a one-time task Rowing Practice tomorrow, 4 PM to 4:45 PM, tier B.","Rowing Practice",960,1005,"B"],
+    ["Create a task Guitar Study on 2031-01-01, 2:05 PM to 2:50 PM, priority A.","Guitar Study",845,890,"A"],
+    ['Add task "Physics Notes 2" tomorrow morning 8:30 to 9:15.',"Physics Notes 2",510,555,undefined],
+    ["कल शाम 6 से 7 बजे तक योग का टास्क बनाओ, टियर ए।","योग",1080,1140,"A"],
+    ["Kal सुबह 8 se 8:30 tak Cycle Practice ka task add karo, tier C.","Cycle Practice",480,510,"C"],
+  ]) {
+    assert.equal(parse(message,now,zone),null,message);
+    const e=bound(message,title,now,zone);
+    assert.ok(e,message);
+    assert.deepEqual([e.title,e.scheduledDate,e.startMinutes,e.endMinutes,e.tier],[title,tomorrow,start,end,tier],message);
+    assert.equal(matches({title,type:"DAILY",scheduledDate:tomorrow,plannedStartTime:e.plannedStartTime,
+      plannedEndTime:e.plannedEndTime,...(tier?{tier}:{})},e,zone),true);
+  }
+});
+test("classifier-selected substring never grants a partial, ambiguous or unrelated direct action",async()=>{
+  const {parseClassifierBoundStandaloneTimedTaskEvidence: bound}=await import("../src/lib/assistant/standaloneTimedTaskEvidence.ts");
+  for(const [message,title] of [
+    ["Add a task Rowing Practice tomorrow, 4 PM to 5 PM.","Practice"],
+    ["Add a task Rowing Practice tomorrow, 4 PM to 5 PM.","Row"],
+    ["Add a task Rowing Practice tomorrow, 4 PM to 5 PM.","rowing practice"],
+    ["Add a task Rowing Practice tomorrow, 4 PM to 5 PM.","Different"],
+    ["Add a task Rowing Practice Rowing Practice tomorrow, 4 PM to 5 PM.","Rowing Practice"],
+    ["Tell me how to add a task Rowing Practice tomorrow, 4 PM to 5 PM.","Rowing Practice"],
+    ["Do not add a task Rowing Practice tomorrow, 4 PM to 5 PM.","Rowing Practice"],
+    ["Add task Rowing Practice tomorrow, 4 PM to 5 PM, if free.","Rowing Practice"],
+    ["Add task Rowing and delete Study tomorrow, 4 PM to 5 PM.","Rowing and delete Study"],
+    ["Add task Rowing Practice tomorrow, 4 PM to 5 PM, and start music.","Rowing Practice"],
+    ["Add task Rowing Practice tomorrow, 4 PM to 5 PM, daily.","Rowing Practice"],
+    ["Add task Rowing Practice tomorrow, 4 PM to 5 PM, tier A tier C.","Rowing Practice"],
+    ["Add task Tomorrow tomorrow, 4 PM to 5 PM.","Tomorrow"],
+    ['Add task "Rowing Practice" tomorrow, 4 PM to 5 PM.',"Practice"],
+    ['Add task “Rowing Practice" tomorrow, 4 PM to 5 PM.',"Rowing Practice"],
+    ["Add task Rowing Practice tomorrow, 4 to 5 baje.","Rowing Practice"],
+    ["कल योग का टास्क मत बनाओ शाम 6 से 7 बजे तक।","योग"],
+    ["कल योग का टास्क बनाओ शाम 6 से 7 बजे तक और संगीत चलाओ।","योग"],
+    ["I will do Rowing Practice tomorrow, 4 PM to 5 PM.","Rowing Practice"],
+  ]) assert.equal(bound(message,title,now,zone),null,message);
+});

@@ -47,7 +47,8 @@ function uniqueLocalInstant(date: string, minutes: number, timeZone: string): st
 /** Exact positive whole-request evidence only. Names are quoted literal data;
  * operation, noun, naming relation, date, clock interval and any tier are
  * independently consumed. This does not execute or infer unknown clauses. */
-function parseQuotedStandaloneTimedTaskEvidence(message: string, requestTime: Date, timeZone: string): StandaloneTimedTaskEvidence | null {
+function parseQuotedStandaloneTimedTaskEvidence(message: string, requestTime: Date, timeZone: string,
+  allowDirectNounTitle = false): StandaloneTimedTaskEvidence | null {
   if (message.length > 600 || /[?？\r\n\u0000-\u001f\u007f<>;]/u.test(message)) return null;
   const quoted = [...message.matchAll(/"([^"“”\r\n]+)"|“([^"“”\r\n]+)”/gu)];
   if (quoted.length !== 1) return null;
@@ -67,7 +68,12 @@ function parseQuotedStandaloneTimedTaskEvidence(message: string, requestTime: Da
   const localVerb = "(?:बना\\s+दो|बना\\s+दीजिए|बनाओ|बनाइए|रख\\s+दो|रख\\s+दीजिए|जोड़\\s+दो|जोड़\\s+दो|ऐड\\s+कर\\s+दो|add\\s+kar\\s+do|add\\s+karo|create\\s+karo|bana\\s+do|banao|rakh\\s+do|jod\\s+do)";
   const local = `__name__\\s+(?:नाम\\s+का|नाम\\s+की|naam\\s+ka|naam\\s+ki)\\s+${determinant}(?:${oneOff}\\s+)?${determinant}${noun}\\s+${localVerb}`;
   const localPostposed = `${determinant}(?:${oneOff}\\s+)?${determinant}${noun}\\s+${localVerb}\\s+(?:जिसका\\s+नाम|जिसकी\\s+नाम|jiska\\s+naam)\\s+__name__\\s+(?:हो|ho)`;
-  const operation = boundary(`${english}|${local}|${localPostposed}`);
+  // A classifier can supply the literal title only for an independently
+  // positive complete direct-object grammar. Never use this alternative as
+  // an initial discovery bypass or infer an activity from surrounding prose.
+  const directEnglish = `(?:create|add|make)\\s+${determinant}(?:${oneOff}\\s+)?${determinant}${noun}\\s+__name__`;
+  const directLocal = `__name__\\s+(?:(?:का|की|ka|ki)\\s+)?${determinant}(?:${oneOff}\\s+)?${determinant}${noun}\\s+${localVerb}`;
+  const operation = boundary(`${english}|${local}|${localPostposed}${allowDirectNounTitle ? `|${directEnglish}|${directLocal}` : ""}`);
   if ([...text.matchAll(operation)].length !== 1) return null;
   text = text.replace(operation, " ");
   const tiers = boundary(`(?:${tierLabels})\\s*[:=]?\\s*(${tierLetter})|(${tierLetter})\\s*[- ]?\\s*(?:tier|टियर)`);
@@ -148,6 +154,32 @@ export function parseStandaloneTimedTaskEvidence(message: string, requestTime: D
     }
   }
   return candidates.length === 1 ? candidates[0] : null;
+}
+
+/** Bind a classifier-selected singleton task title to a unique literal span in
+ * a complete standalone request. Caller must first independently obtain an
+ * accepted tasks.create selection (no additional requested action). This
+ * admits no new action or discovery domain and never executes a proposal. */
+export function parseClassifierBoundStandaloneTimedTaskEvidence(message: string, selectedTitle: string,
+  requestTime: Date, timeZone: string): StandaloneTimedTaskEvidence | null {
+  if (message.length > 600 || typeof selectedTitle !== "string" || !selectedTitle.trim() ||
+      selectedTitle.length > 120 || /[?？\r\n\u0000-\u001f\u007f<>;]/u.test(message)) return null;
+  const title = selectedTitle.trim().replace(/\s+/g, " ");
+  const escaped = title.split(" ").map(word => word.replace(/[.*+?^$\${}()|[\]\\]/g, "\\$&")).join("\\s+");
+  const spans = [...message.matchAll(boundary(escaped))];
+  if (spans.length !== 1 || spans[0][0].replace(/\s+/g, " ") !== title) return null;
+  const index = spans[0].index!;
+  // Only quote-complete names may contain punctuation or command vocabulary.
+  // A partial quote or classifier-selected substring cannot turn into a name.
+  if (/["“”]/u.test(message)) {
+    const quotes = [...message.matchAll(/"([^"“”\r\n]+)"|“([^"“”\r\n]+)”/gu)];
+    if (quotes.length !== 1 || (quotes[0][1] ?? quotes[0][2]).trim().replace(/\s+/g," ") !== title) return null;
+    return parseQuotedStandaloneTimedTaskEvidence(message, requestTime, timeZone, true);
+  }
+  const literalTitle = spans[0][0];
+  if (!safeUnquotedName(literalTitle)) return null;
+  return parseQuotedStandaloneTimedTaskEvidence(message.slice(0,index) + '"' + literalTitle + '"' +
+    message.slice(index + literalTitle.length), requestTime, timeZone, true);
 }
 
 /** Match every bound literal field. No optional model-generated category,

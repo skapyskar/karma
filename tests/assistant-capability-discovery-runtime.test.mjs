@@ -1413,7 +1413,7 @@ test('a valid daily task with weekday start is not treated as conflicting',async
 
 test('Sarvam 105B creation-only repair uses a single strict decision, the same model and exact validated receipt',async()=>{
   const day=regressionTomorrow(), title='संगीत अभ्यास';
-  const request='कल शाम 7 बजे से 8 बजे तक एक बार के लिए संगीत अभ्यास का टास्क बनाओ, टियर बी।';
+  const request='मुझे कल शाम 7 बजे से 8 बजे तक संगीत अभ्यास के लिए एक टास्क चाहिए, टियर बी।';
   const good={title,type:'DAILY',tier:'B',scheduledDate:day,plannedStartTime:`${day}T19:00:00+05:30`,plannedEndTime:`${day}T20:00:00+05:30`};
   for(const mode of ['text-plan','malformed-plan','ordinary-plan','ordinary-clarify','ordinary-question','text-clarify','wrong-time','extra-step','wrong-title','bad-envelope','condition','metadata','null-field','invalid-repeat-days','native-again','malformed-again']){
     reset();process.env.SARVAM_MODEL='sarvam-105b';fixture.allowCreate=true;fixture.allowDurable=true;
