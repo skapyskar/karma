@@ -14,6 +14,7 @@ export async function discoverCapabilitySelection(input: {
   allowedActions: readonly { id: string; description: string }[];
   classify: (instruction: string, quotedRequest: string) => Promise<string | null>;
   signal?: AbortSignal;
+  onValidated?: () => void;
 }): Promise<CapabilitySelection> {
   const fallback: CapabilitySelection = { domains: [...new Set(input.baseline)], actionIds: [], actionTargets: {} };
   if (input.signal?.aborted || !input.message.trim() || input.message.length > 4000) return fallback;
@@ -53,6 +54,7 @@ export async function discoverCapabilitySelection(input: {
     }
     const domains = new Set([...fallback.domains, ...object.domains as AssistantContextDomain[]]);
     if (domains.has("schedule")) domains.add("tasks");
+    input.onValidated?.();
     return { domains: [...domains], actionIds, actionTargets };
   } catch { return fallback; }
 }

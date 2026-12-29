@@ -1424,6 +1424,10 @@ test('Sarvam 105B creation-only repair uses a single strict decision, the same m
       assert.equal(String(url),'https://api.sarvam.ai/v2/chat/completions');
       const body=JSON.parse(init.body);assert.equal(body.model,'sarvam-105b');
       assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0,'no further provider call after a write or receipt');
+      if(body.response_format?.json_schema?.name==='karma_capability_discovery'){
+        discovery++;assert.equal(discovery,1);assert.equal(body.tools,undefined);assert.equal(body.reasoning_effort,null);
+        return response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:[title]}]})});
+      }
       if(body.response_format){
         strict++;assert.equal(strict,1,'at most one structured repair');
         assert.equal(body.tools,undefined);assert.equal(body.tool_choice,undefined);assert.equal(body.parallel_tool_calls,undefined);
@@ -1463,4 +1467,18 @@ test('Sarvam 105B creation-only repair uses a single strict decision, the same m
       else assert.ok(['invalid-action-plan','invalid-tool-json'].includes(result.issue),JSON.stringify({mode,result}));
     }
   }
+});
+
+test('truncated Sarvam 105B discovery never silently proceeds as a tool-free task request',async()=>{
+  reset();process.env.SARVAM_MODEL='sarvam-105b';fixture.allowCreate=true;let calls=0;
+  globalThis.fetch=async(_url,init)=>{
+    calls++;
+    const body=JSON.parse(init.body);
+    assert.equal(body.response_format.json_schema.name,'karma_capability_discovery');
+    assert.equal(body.reasoning_effort,null);
+    return Response.json({model:'sarvam-105b',choices:[{finish_reason:'length',message:{content:''}}]});
+  };
+  const result=await runAssistantTurn('account-a','कल शाम 7 बजे पठन नाम का टास्क बनाओ।',hindiScene,[],personal,undefined,'discovery-truncation-test',[],'workflow-discovery',undefined,'sarvam',{semanticDiscovery:true});
+  assert.equal(calls,1);assert.equal(result.issue,'capability-discovery-unavailable');
+  assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0);assert.equal(fixture.savedPlans.length,0);
 });

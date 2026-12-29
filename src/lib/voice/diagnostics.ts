@@ -15,7 +15,7 @@ const ASSISTANT_ISSUES = [
   "invalid-key", "insufficient-credit", "tool-budget", "unverified-action",
   "outcome-unknown", "empty-reply", "cancelled", "request-cancelled",
   "request-expired", "workflow-exists", "request-id-reused",
-  "pending-context-unavailable", "server-error", "invalid-intent-ledger", "entity-resolution-required",
+  "pending-context-unavailable", "capability-discovery-unavailable", "server-error", "invalid-intent-ledger", "entity-resolution-required",
   "semantic-review-rejected", "semantic-review-unavailable", "semantic-reply-review-rejected",
   "semantic-reply-review-unavailable", "unsupported-v2-model", "language-assistance-unavailable",
   "provider-400", "provider-401", "provider-403", "provider-404", "provider-429",

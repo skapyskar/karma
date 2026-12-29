@@ -1545,6 +1545,17 @@ export async function runAssistantTurn(
     const clarification = recurrenceClarification();
     if (clarification) return withReadScope(clarification);
   }
+  if ("discoveryUnavailable" in semanticSelection && semanticSelection.discoveryUnavailable &&
+      baselineDomains.length === 0 && !timedTask && localizedMinutes === null && !creation &&
+      hasTaskScheduleReference(userMessage)) {
+    const clarification = recurrenceClarification();
+    if (clarification) return withReadScope(clarification);
+    if (signal?.aborted) return failure("cancelled", "This request was cancelled before any action was started.");
+    const hindi = options.sourceLanguageCode === "hi-IN" || /[\u0900-\u097f]/u.test(userMessage);
+    return failure("capability-discovery-unavailable", hindi
+      ? "आपके अनुरोध के लिए जरूरी टूल की पहचान नहीं हो पाई। कोई बदलाव नहीं हुआ। कृपया फिर कोशिश करें।"
+      : "I couldn't safely identify which task tools your request requires. Nothing was changed. Please try again.");
+  }
   if (timedTask) {
     semanticWriteCapabilityIds.add("tasks.create");
     semanticActionTargets["tasks.create"] = [timedTask.title];
