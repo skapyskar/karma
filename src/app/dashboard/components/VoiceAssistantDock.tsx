@@ -39,7 +39,7 @@ import { Star, Trash2, Copy, ClipboardPaste, Share2, Mic, MicOff, Send, Sparkles
 import { taskSyncBlocksOnlinePlanning } from "@/lib/assistant/effectiveState";
 import { sendOnlineAssistantRequest } from "@/lib/assistant/onlineRuntime";
 import { shouldUseV2SemanticRouting } from "@/lib/assistant/clientPlannerRouting";
-import { consumeClientClarification, readClientClarification, type ClientClarification } from "@/lib/assistant/clarificationClient";
+import { consumeClientClarification, hasClientScopeConfirmation, readClientClarification, type ClientClarification } from "@/lib/assistant/clarificationClient";
 import { decodeOnlineAssistantReply } from "@/lib/assistant/onlineReply";
 import { matchesReminderCancelPreview, normalizedReminderTitle, type ReminderCancelPreview } from "@/lib/assistant/reminderCancelPreview";
 import { isContextualTaskTitleQuery, parseRoutineDraftFollowUp } from "@/lib/assistant/contextPolicy";
@@ -2715,6 +2715,13 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     if (!trimmed || busy.current) return;
     const completionEpoch = getOfflineAccountEpoch(), completionNonce = getWakeSessionNonce();
     const priorClarification = pendingClarification.current;
+    // A full-scope confirmation must be a deliberate typed or clicked action,
+    // never a voice/notification echo of the assistant's own question.
+    if (priorClarification?.kind === "scope-confirmation" && (spoken || notification) &&
+        trimmed.toLocaleUpperCase() === "CONFIRM SCOPE") {
+      speakReply("Please review the proposed steps on screen and tap Confirm scope. Nothing has changed.", spoken, false);
+      return;
+    }
     pendingClarification.current = null; // Consume once, even on local action, cancellation or failed transport.
     const latestTurn = sessionsRef.current.find(session => session.id === sessionId)?.messages.at(-1);
     const clarificationId = !importedDocument && !buttonChoice && latestTurn?.role === "assistant" && !latestTurn.issue &&
@@ -3657,6 +3664,12 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         window.dispatchEvent(new Event("karma:assistant-rules-updated"));
       }
       if (mutations.length) await reconcile();
+      if (pendingClarification.current?.kind === "scope-confirmation") {
+        // Do not recite full user data or the confirmation phrase into the
+        // microphone/automatic follow-up loop. The complete scope is visible.
+        speakReply("Please review the proposed steps on screen and choose Confirm scope. Nothing has changed.", spoken, false);
+        return;
+      }
       speakReply(spokenOutcomeSummary({
         reply,
         committedReceipts: mutations.length ? receipts.filter(receipt => !results.some(result => !result.ok && result.result?.error === receipt)) : undefined,
@@ -4316,12 +4329,32 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
             <button type="button" aria-label={`Copy ${m.role} message`} title="Copy message" className="float-right ml-2 p-1" onClick={() => void copyText(m.text)}><Copy size={15} /></button>
             <button type="button" aria-label={`Delete ${m.role} message`} className="float-right ml-1 p-1" disabled={!!approving}
               onClick={() => setMessages(previous => previous.filter(message => message !== m))}><Trash2 size={15} /></button>
-            {m.role === "assistant" && m.text.trim() && <button type="button" aria-label="Play assistant reply" title={`Play with ${providerPreferences.aiChatProvider === "sarvam" ? "Bulbul" : "native speech"}`} className="float-right ml-1 p-1" onClick={() => speakReply(m.text, true, false)}><Volume2 size={15} /></button>}
-            <p>{m.role === "assistant" ? assistantInlineParts(m.text).map((part, index) =>
+            {m.role === "assistant" && m.text.trim() && <button type="button" aria-label="Play assistant reply" title={`Play with ${providerPreferences.aiChatProvider === "sarvam" ? "Bulbul" : "native speech"}`} className="float-right ml-1 p-1" onClick={() => speakReply(pendingClarification.current?.kind === "scope-confirmation" && pendingClarification.current.requestId === m.requestId ? "Please review the proposed steps on screen. Nothing has changed." : m.text, true, false)}><Volume2 size={15} /></button>}
+            <p>{m.role === "assistant" && !(pendingClarification.current?.kind === "scope-confirmation" && pendingClarification.current.requestId === m.requestId) ? assistantInlineParts(m.text).map((part, index) =>
               part.kind === "bold" ? <strong key={index}>{part.text}</strong> :
               part.kind === "code" ? <code key={index} className="break-words">{part.text}</code> :
               <React.Fragment key={index}>{part.text}</React.Fragment>) : m.text}</p>
+            {m.role === "assistant" && chatId === sessionId && i === messages.length - 1 && typeof m.requestId === "string" &&
+              hasClientScopeConfirmation(pendingClarification.current, { accountId: userId, conversationId: sessionId,
+                epoch: getOfflineAccountEpoch(), requestId: m.requestId }) &&
+              <div className="mt-3 flex flex-wrap gap-2" aria-label="Confirm exact proposed scope">
+                <button type="button" className="chip r-md min-h-10 px-3 font-semibold"
+                  disabled={voiceState !== "idle" || !!approving}
+                  onClick={() => {
+                    if (!m.requestId || !hasClientScopeConfirmation(pendingClarification.current, { accountId: userId,
+                      conversationId: sessionId, epoch: getOfflineAccountEpoch(), requestId: m.requestId })) return;
+                    void sendMessage("CONFIRM SCOPE", false, undefined, null);
+                  }}>Confirm scope</button>
+                <button type="button" className="chip r-md min-h-10 px-3"
+                  disabled={voiceState !== "idle" || !!approving}
+                  onClick={() => {
+                    if (!m.requestId || !hasClientScopeConfirmation(pendingClarification.current, { accountId: userId,
+                      conversationId: sessionId, epoch: getOfflineAccountEpoch(), requestId: m.requestId })) return;
+                    void sendMessage("CANCEL SCOPE", false, undefined, null);
+                  }}>Cancel</button>
+              </div>}
             {m.role === "assistant" && ["COMMITTED", "COMPLETED"].includes(m.workflowStatus ?? "") && !m.outcomeUnknown && !m.issue &&
+              !(pendingClarification.current?.kind === "scope-confirmation" && pendingClarification.current.requestId === m.requestId) &&
               <p className="mt-2 text-[11px] text-ink2">{m.workflowStatus === "COMMITTED" ? "Actions confirmed and recorded" : "Workflow completed"}</p>}
             {confirmedPrefix === i + 1 && <p className="mt-2 text-[11px] text-ink2" aria-label="Chat synced through this message">Synced through here</p>}
             {m.habitWorkflow && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Habit reminder workflow preview">

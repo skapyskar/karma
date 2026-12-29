@@ -20,6 +20,7 @@ import { validateWeeklyAvailabilityProfile } from "@/lib/assistant/weeklyAvailab
 import { assistantV2Enabled } from "./sarvamConfig";
 import { clarificationTokenHash, makePendingV2Clarification, parseCategoricalClarificationChoice, type BoundV2Clarification } from "./v2Clarification";
 import { admitV2ConversationTurn, persistV2ConversationClarification } from "./v2ClarificationStore";
+import { parseScopeConfirmationChoice } from "./v2ScopeConfirmation";
 
 /** Dedicated route wrappers select the mode; body and headers cannot enable tools. */
 export async function handleAssistantChat(req: NextRequest, mode: "interactive" | "background-text") {
@@ -51,6 +52,11 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
   const rawBody = await req.text().catch(() => "");
   const parsed = validateAssistantRequest(rawBody);
   if (!parsed.valid) return NextResponse.json({ error: parsed.error }, { status: parsed.status });
+  const scopeReplyText = parsed.value.message.trim();
+  const scopeProtocolReply = ["CONFIRM SCOPE", "CANCEL SCOPE"].includes(scopeReplyText.toUpperCase());
+  if (scopeProtocolReply && !parsed.value.clarificationId) {
+    return NextResponse.json({error:"There is no current scope confirmation to use. Please restate the complete request. Nothing was changed.",issue:"scope-confirmation-choice-required"},{status:400});
+  }
   if (textOnly && (parsed.value.requireV2 || parsed.value.conversationId || parsed.value.clarificationId)) {
     return NextResponse.json({ error: "V2 planner requirements and clarification continuation are available only in interactive chat." }, { status: 400 });
   }
@@ -243,12 +249,29 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
           await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","categorical_clarification_unresolved",{issue:"categorical-clarification-choice-required"});
           return NextResponse.json({error:"That answer did not specify exactly one listed option. No action was started. Please restate the complete request.",issue:"categorical-clarification-choice-required",workflowId},{status:400});
         }
+        if (claimed.scopeConfirmation && scopeReplyText === "CANCEL SCOPE") {
+          // The authenticated one-use handle was consumed/redacted by the
+          // generation transaction above. Cancel is never an AI turn.
+          const cancelled = await transitionAssistantWorkflow(auth.user.id,workflowId,"COMPLETED","scope_confirmation_cancelled");
+          if (!cancelled) return NextResponse.json({error:"The saved workflow changed. Check its status before retrying.",issue:"workflow-exists",workflowId},{status:409});
+          return NextResponse.json({success:true,reply:"Scope confirmation cancelled. Nothing was changed.",toolResults:[],workflowId,
+            workflowStatus:"COMPLETED",assistantDiagnostics:{provider:selectedChatProvider,planner:"v2"}},
+            {headers:{"Cache-Control":"private, no-store"}});
+        }
+        if (claimed.scopeConfirmation && !parseScopeConfirmationChoice(claimed.scopeConfirmation,parsed.value.message)) {
+          await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","scope_confirmation_unresolved",{issue:"scope-confirmation-choice-required"});
+          return NextResponse.json({error:"Scope confirmation requires the exact reply CONFIRM SCOPE. No action was started. Please restate the complete request.",issue:"scope-confirmation-choice-required",workflowId},{status:400});
+        }
         boundClarification=claimed;
       }
       if (assistantAdmissionIssue(parsed.value.startBefore) || req.signal.aborted || Date.now() >= serverDeadline) {
         await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","admission_expired",{issue:"request-expired"});
         return deadlineResponse();
       }
+    }
+    if (scopeProtocolReply && !boundClarification?.scopeConfirmation) {
+      await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","scope_confirmation_unavailable",{issue:"scope-confirmation-choice-required"});
+      return NextResponse.json({error:"There is no current scope confirmation to use. Please restate the complete request. Nothing was changed.",issue:"scope-confirmation-choice-required",workflowId},{status:400});
     }
     mark("providerStartedMs");
     const serverTimeout = AbortSignal.timeout(Math.max(1, serverDeadline - Date.now()));
@@ -268,9 +291,10 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
     }
     const outcome = classifyAssistantWorkflowOutcome(response);
     const { pendingIntent, ...publicResponse } = response;
-    let clarification: { clarificationId:string; clarificationExpiresAt:string } | undefined;
+    let clarification: { clarificationId:string; clarificationExpiresAt:string; clarificationKind?:"scope-confirmation" } | undefined;
     if (pendingIntent && v2PlannerEnabled && workflowId && parsed.value.conversationId &&
-        !parsed.value.attachment && !boundClarification && outcome.state === "COMPLETED" &&
+        !parsed.value.attachment && (!boundClarification || (!!pendingIntent.scopeConfirmation && !boundClarification.scopeConfirmation)) &&
+        outcome.state === "COMPLETED" &&
         !response.toolResults.length && response.reply===pendingIntent.question && !req.signal.aborted && !serverTimeout.aborted) {
       try {
         const prepared=makePendingV2Clarification({accountId:auth.user.id,sessionId:parsed.value.conversationId,
@@ -282,17 +306,21 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
           await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","clarification_superseded",{issue:"clarification-unavailable"});
           return NextResponse.json({error:"A newer turn replaced this clarification. Please restate the complete request if needed.",issue:"clarification-unavailable",workflowId},{status:409});
         }
-        clarification={clarificationId:prepared.clarificationId,clarificationExpiresAt:prepared.clarificationExpiresAt};
+        clarification={clarificationId:prepared.clarificationId,clarificationExpiresAt:prepared.clarificationExpiresAt,
+          ...(prepared.details.scopeConfirmation && {clarificationKind:"scope-confirmation" as const})};
       } catch {
         await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","pending_intent_persistence_failed",{issue:"pending-context-unavailable"});
         return NextResponse.json({error:"Karma could not save this clarification safely. Please ask again.",issue:"pending-context-unavailable"},{status:503});
       }
     } else if (pendingIntent && v2PlannerEnabled) {
-      // Old clients, an attached document or a second unresolved
-      // continuation lack a verified complete original snapshot. Ask for
-      // a new full request instead of silently replaying partial answers.
-      publicResponse.reply += parsed.value.sourceLanguageCode === "hi-IN" || /[\u0900-\u097f]/u.test(parsed.value.message)
-        ? " कृपया अगला संदेश पूरा अनुरोध दोबारा लिखकर भेजें।"
+      // Old clients, an attached document, or an unresolved continuation
+      // cannot issue another generic clarification. A scope confirmation
+      // may be issued once after a different bound clarification; never loop.
+      const hindi = parsed.value.sourceLanguageCode === "hi-IN" || /[\u0900-\u097f]/u.test(parsed.value.message);
+      if (pendingIntent.scopeConfirmation) publicResponse.reply = hindi
+        ? "इस अनुरोध की पुष्टि सुरक्षित रूप से सहेजी नहीं जा सकती। कृपया पूरा अनुरोध फिर भेजें। अभी कोई बदलाव नहीं हुआ।"
+        : "This scope confirmation cannot be saved safely. Please restate the complete request. Nothing was changed.";
+      else publicResponse.reply += hindi ? " कृपया अगला संदेश पूरा अनुरोध दोबारा लिखकर भेजें।"
         : " Please include your complete corrected request in the next message.";
     }
     const recovery = recoverAnswer && outcome.state === "COMPLETED" ? makeBackgroundAnswer(parsed.value.requestId, response, Date.now()) : null;

@@ -49,6 +49,14 @@ export interface AssistantCapability {
   risk: CapabilityRisk;
   policy: CapabilityPolicy;
   reversible: boolean;
+  /** Explicit opt-in only for complete, immediate, fully renderable personal
+   * scope confirmation; never inherited by other capability classes. */
+  scopeConfirmable?: boolean;
+  /** Registry-owned display semantics for every omitted optional input. */
+  scopeConfirmationDefaults?: Record<string, string>;
+  scopeConfirmationPolicyNote?: string;
+  scopeConfirmationDisallowedValues?: Record<string, Array<string | number | boolean | null>>;
+  scopeConfirmationFieldFormats?: Record<string, "weekday-set">;
   tool: ToolSchema;
   /** Canonical result shape for safe plan references; absent paths cannot be referenced. */
   outputSchema: Record<string, unknown>;
@@ -556,14 +564,23 @@ export const ASSISTANT_CAPABILITY_METADATA: Record<string, AssistantCapabilityMe
   preview_vellore_timetable: { id: "schedule.vellore_timetable.preview", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["schedule"], risk: "significant", policy: "preview", reversible: true },
   preview_timetable: { id: "schedule.timetable.preview", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["schedule"], risk: "significant", policy: "preview", reversible: true },
   get_scene: { id: "context.application.read", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["application"], risk: "read", policy: "read", reversible: false },
-  search_tasks: { id: "tasks.search", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "read", policy: "read", reversible: false },
+  search_tasks: { id: "tasks.search", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "read", policy: "read", reversible: false,
+    scopeConfirmable: true, scopeConfirmationDefaults: {query:"no filter",list:"all",status:"open",tier:"no filter",category:"no filter",sortBy:"priority",limit:"10",offset:"0"},
+    scopeConfirmationPolicyNote: "Excludes skipped; query matches title, notes and venue. Date filters use displayed date/timezone.", scopeConfirmationDisallowedValues: {list:["overdue"]} },
   get_task_details: { id: "tasks.details.read", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "read", policy: "read", reversible: false },
   get_productivity: { id: "productivity.history.read", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["productivity"], risk: "read", policy: "read", reversible: false },
   list_reminders: { id: "assistant.reminders.read", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["reminders"], risk: "read", policy: "read", reversible: false },
   create_reminder: { id: "assistant.reminders.create", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["reminders"], risk: "low", policy: "direct", reversible: false },
-  create_task: { id: "tasks.create", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "low", policy: "direct", reversible: true },
+  create_task: { id: "tasks.create", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "low", policy: "direct", reversible: true,
+    scopeConfirmable: true, scopeConfirmationDefaults: {onlyIfAbsent:"false",description:"none",venue:"none",type:"DAILY",tier:"C",category:"LIFE",allocatedDuration:"none",frequency:"1",
+      plannedStartTime:"none",plannedEndTime:"none",scheduledDate:"displayed local date if DAILY, otherwise none",
+      plannedDate:"scheduled date if set, otherwise current instant when created",deadline:"none",deadlineTime:"none",repeatDays:"none"},
+    scopeConfirmationPolicyNote: "Creates one task with initial XP/repetition state and no completed progress.", scopeConfirmationDisallowedValues: {scheduledDate:[""],plannedDate:[""]}, scopeConfirmationFieldFormats: {repeatDays:"weekday-set"} },
   duplicate_task: { id: "tasks.duplicate", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "low", policy: "direct", reversible: true },
-  update_task: { id: "tasks.update", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "significant", policy: "approval", reversible: true },
+  update_task: { id: "tasks.update", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "significant", policy: "approval", reversible: true,
+    scopeConfirmable: true, scopeConfirmationDefaults: {title:"unchanged",description:"unchanged",venue:"unchanged",type:"unchanged, except BACKLOG with concrete new scheduledDate becomes DAILY",
+      tier:"unchanged",category:"unchanged",plannedDate:"unchanged",scheduledDate:"unchanged",plannedStartTime:"unchanged",plannedEndTime:"unchanged",deadline:"unchanged",deadlineTime:"unchanged",frequency:"unchanged",repeatDays:"unchanged",allocatedDuration:"unchanged"},
+    scopeConfirmationPolicyNote: "One exact saved task must resolve uniquely; all actual changes require separate approval.", scopeConfirmationFieldFormats: {repeatDays:"weekday-set"} },
   preview_bulk_move: { id: "tasks.bulk_move.preview", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "significant", policy: "approval", reversible: true },
   delete_task: { id: "tasks.delete", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "destructive", policy: "approval", reversible: false },
   complete_task: { id: "tasks.complete", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "significant", policy: "direct", reversible: true },

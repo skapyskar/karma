@@ -70,3 +70,12 @@ test("route trace exposes only recognized local compiler provenance",()=>{
   assert.equal(trace.plannerProvenance,"other");
   assert.doesNotMatch(JSON.stringify(trace),new RegExp(secret));
 });
+
+test("scope confirmation provenance and kind are fixed allowlisted route labels",()=>{
+  const trace=summarizeRoute({plannerProvenance:"bound-scope-compiler",clarificationKind:"scope-confirmation",clarificationId:secret},200,"route",3);
+  assert.equal(trace.plannerProvenance,"bound-scope-compiler");
+  assert.equal(trace.clarificationKind,"scope-confirmation");
+  assert.equal(trace.clarificationIssued,true);
+  assert.doesNotMatch(JSON.stringify(trace),new RegExp(secret));
+  assert.equal(summarizeRoute({clarificationKind:secret},200,"route",1).clarificationKind,"other");
+});

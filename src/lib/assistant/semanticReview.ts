@@ -260,6 +260,56 @@ export function reviewErrors(review: SemanticReviewResult): string[] {
   ]);
 }
 
+/** A separate, no-effect eligibility check for requesting an explicit
+ * scope confirmation. It does not approve the plan, change any reviewer
+ * threshold, or initiate another review. Only a fully affirmative mutation
+ * review with an affirmative focused review of every weak dimension can
+ * be eligible; an adverse/tied/invalid/missing decision never qualifies. */
+export function reviewEligibleForScopeConfirmation(review: SemanticReviewResult): boolean {
+  const root = record(review);
+  if (!root || root.ok !== true || !exactKeys(root, ["ok", "choices", "corroboration"])) return false;
+  const primary = record(root.choices);
+  const required = Object.keys(MUTATION_ACCEPTED) as ReviewDimension[];
+  if (!primary || !exactKeys(primary, required)) return false; // READ review is deliberately ineligible.
+  function affirmativeProbability(value: unknown, options: readonly string[], accepted: string): number | null {
+    const choice = record(value);
+    const probabilities = record(choice?.probabilities);
+    if (!choice || !exactKeys(choice, ["choice", "confidence", "probabilities"]) ||
+        choice.choice !== accepted || typeof choice.confidence !== "number" || !Number.isFinite(choice.confidence) ||
+        choice.confidence < 0 || choice.confidence > 1 || !probabilities || !exactKeys(probabilities, options)) return null;
+    const selected = probabilities[accepted];
+    if (typeof selected !== "number") return null;
+    let sum = 0;
+    for (const option of options) {
+      const probability = probabilities[option];
+      if (typeof probability !== "number" || !Number.isFinite(probability) || probability < 0 || probability > 1 ||
+          (option !== accepted && probability >= selected)) return null; // a tied selection remains ambiguous.
+      sum += probability;
+    }
+    return Math.abs(sum - 1) <= 0.02 ? selected : null;
+  }
+  const weak: ReviewDimension[] = [];
+  for (const dimension of required) {
+    const probability = affirmativeProbability(primary[dimension], Object.keys(REVIEW_QUESTIONS[dimension].criteria), MUTATION_ACCEPTED[dimension]);
+    if (probability === null) return false;
+    if (probability < MIN_REVIEW_PROBABILITY) weak.push(dimension);
+  }
+  if (!weak.length) return false;
+  const focused = record(root.corroboration);
+  const choices = record(focused?.choices);
+  if (!focused || focused.ok !== true || !exactKeys(focused, ["ok", "choices"]) || !choices || !exactKeys(choices, weak)) return false;
+  const remainingWeak: ReviewDimension[] = [];
+  for (const dimension of weak) {
+    const probability = affirmativeProbability(choices[dimension], ["corroborated", "not_corroborated"], "corroborated");
+    if (probability === null) return false;
+    if (probability < MIN_REVIEW_PROBABILITY) remainingWeak.push(dimension);
+  }
+  if (!remainingWeak.length) return false; // already passed its normal gate.
+  const errors = reviewErrors(review);
+  const expected = remainingWeak.map(dimension => `${dimension}: uncertain selected-option probability`);
+  return errors.length === expected.length && expected.every(error => errors.includes(error));
+}
+
 /** Review only semantic evidence: internal ownership/routing identifiers, digests
  * and diagnostic logs are not authorization or facts the reviewer needs.
  * Exact-ID workflow requests preserve equality through per-request aliases;

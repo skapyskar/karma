@@ -1089,7 +1089,9 @@ test("V2 corrects a rejected plan once with bounded escaped evidence and no effe
   };
   const result = await runAssistantTurn("account", "Create a one-time Read robotics task on July 8, 2031, 2:05 PM to 2:50 PM, India time.",
     { ...scene, timeZone: "Asia/Kolkata" }, [], undefined, undefined, undefined, [], undefined, undefined, "sarvam");
-  assert.equal(result.issue, "semantic-review-rejected", JSON.stringify(result));
+  assert.equal(result.issue, undefined, JSON.stringify(result));
+  assert.ok(result.pendingIntent?.scopeConfirmation, "only affirmative weak confidence permits exact scope confirmation");
+  assert.match(result.reply, /CONFIRM SCOPE/);
   assert.equal(creates, 0);
   assert.equal(bodies.length, 2, "only one bounded correction");
   assert.deepEqual(bodies.map(entry => entry.creates), [0, 0]);

@@ -45,12 +45,13 @@ import { untrustedProviderBlock } from "./providerContext";
 import { parseLocalCommand, parseReminderCancellation, recoverLocalActionVerbCorrection } from "./localCommands";
 import { requestBackgroundText } from "./backgroundTextProvider";
 import { explicitWorkflowRequestCancellationId, explicitWorkflowRequestResumeId, workflowCancellationIntent, workflowResumeIntent } from "./workflowCancellation";
-import { reviewAssistantPlan, reviewErrors, reviewAssistantReply, replyReviewErrors, reviewNeedsCorroboration, replyReviewNeedsCorroboration, reviewCategoricalArguments } from "./semanticReview";
+import { reviewAssistantPlan, reviewErrors, reviewAssistantReply, replyReviewErrors, reviewNeedsCorroboration, replyReviewNeedsCorroboration, reviewCategoricalArguments, reviewEligibleForScopeConfirmation } from "./semanticReview";
 import { renderDeterministicScopedReads } from "./scopedReadFallback";
 import { validateV2IntentLedger, type V2IntentEvidence } from "./intentLedger";
 import { detectCategoricalIntentEvidence, type CategoricalEvidenceCheck } from "./categoricalIntentEvidence";
 import { v2PlannerWireSchema } from "./v2PlannerWire";
 import { createCategoricalClarification, compileCategoricalClarificationDecision, parseCategoricalClarificationChoice, validateCategoricalClarificationChoice, type BoundV2Clarification, type CategoricalClarification } from "./v2Clarification";
+import { createScopeConfirmation, parseScopeConfirmationChoice, compileScopeConfirmationDecision, validateScopeConfirmationChoice, type ScopeConfirmation } from "./v2ScopeConfirmation";
 import { LANGUAGES, SAARAS_LANGUAGES, SARVAM_CHAT_LANGUAGES, isSarvamChatLanguage, isSaarasLanguage, translateSarvamTranscript } from "./sarvamLanguage";
 
 export interface ConversationTurn {
@@ -65,9 +66,9 @@ export interface AssistantResponse {
   /** Fixed stage label only; no request or provider payload. */
   plannerStage?: "provider" | "decision" | "ledger" | "binding" | "review" | "admission" | "execution";
   /** Fixed provenance label: no planner response exists on a typed compiled continuation. */
-  plannerProvenance?: "bound-categorical-compiler";
+  plannerProvenance?: "bound-categorical-compiler" | "bound-scope-compiler";
   /** Internal server-persisted clarification context; chatRoute removes it from the public response. */
-  pendingIntent?: { accountId: string; turnId: string; planDigest: string; expiresAt: string; question: string; categorical?: CategoricalClarification };
+  pendingIntent?: { accountId: string; turnId: string; planDigest: string; expiresAt: string; question: string; categorical?: CategoricalClarification; scopeConfirmation?: ScopeConfirmation };
 }
 
 /** Read-only provider rounds may be followed by a separately validated action
@@ -1547,6 +1548,11 @@ export async function runAssistantTurn(
   const conversationGrounding = v2PlannerEnabled ? "" :
     trustedConversationGrounding(requestTime, requestTimeZone) + "\n" + legacyClarificationGrounding;
   const trustedLocalDate = v2PlannerEnabled ? calendarDateKeyInTimeZone(requestTime, requestTimeZone) : undefined;
+  // Some task reads and creation defaults use activeDate. A scope token may
+  // only bind the current local calendar, never a different selected date.
+  const scopeCalendarMatches = !v2PlannerEnabled || scene.activeDate == null || (typeof scene.activeDate === "string" &&
+    Number.isFinite(Date.parse(scene.activeDate)) &&
+    calendarDateKeyInTimeZone(new Date(scene.activeDate), requestTimeZone) === trustedLocalDate);
   const calendarAnchors = v2PlannerEnabled ? calendarAnchorsInTimeZone(requestTime, requestTimeZone) : undefined;
   const pendingIntents = (options.pendingIntents ?? []).filter(item => item.accountId === userId &&
     Date.parse(item.expiresAt) > requestTime.getTime() && /^[a-f0-9]{64}$/.test(item.planDigest)).slice(0, 3);
@@ -1578,11 +1584,12 @@ export async function runAssistantTurn(
       : "Should the task repeat every day or only on the specified weekdays? Please resend the complete corrected request, including its title and other details. Nothing was changed.",
       toolResults };
   };
-  let compiledCategoricalDecision: ReturnType<typeof compileCategoricalClarificationDecision> = null;
+  let compiledLocalDecision: ReturnType<typeof compileCategoricalClarificationDecision> | ReturnType<typeof compileScopeConfirmationDecision> = null;
+  let compiledProvenance: AssistantResponse["plannerProvenance"];
   const withReadScope = (response: AssistantResponse): AssistantResponse => ({
     ...response,
     ...(discoveredServerRead && { reply: `${response.reply}\n\n(These additional task/schedule reads use confirmed server records; unsynced device edits may not be included.)` }),
-    ...(compiledCategoricalDecision && { plannerProvenance: "bound-categorical-compiler" as const }),
+    ...(compiledProvenance && { plannerProvenance: compiledProvenance }),
   });
   let plannerStage: AssistantResponse["plannerStage"] = "provider";
   const failure = (issue: string, reply: string): AssistantResponse => {
@@ -1597,20 +1604,38 @@ export async function runAssistantTurn(
   if (signal?.aborted) return failure("cancelled", "This request was stopped before it started.");
   if (options.boundClarification && !boundClarification) return failure("pending-context-unavailable",
     "This clarification expired or is no longer available for the selected planner. Please resend the complete request. Nothing was changed.");
+  if (boundClarification?.categorical && boundClarification.scopeConfirmation) return failure("pending-context-unavailable",
+    "This confirmation is no longer valid. Please resend the complete request. Nothing was changed.");
+  if (boundClarification?.scopeConfirmation) {
+    if (!requestId || !workflowId) return failure("scope-confirmation-unavailable", "The confirmed scope needs an authenticated saved turn. No action was started.");
+    // A consumed exact graph confirmation is explicit user scope evidence,
+    // not an approval receipt. Compile only the bound PLAN; every common
+    // structural, policy, account, freshness and execution gate remains.
+    if (importedDocument || !parseScopeConfirmationChoice(boundClarification.scopeConfirmation, userMessage)) {
+      return failure("scope-confirmation-choice-required", "Reply with exactly CONFIRM SCOPE, or resend your complete request. Nothing was changed.");
+    }
+    compiledLocalDecision = compileScopeConfirmationDecision(boundClarification.scopeConfirmation, userMessage);
+    if (!compiledLocalDecision || compiledLocalDecision.action !== "PLAN") {
+      compiledLocalDecision = null;
+      return failure("scope-confirmation-mismatch", "I couldn't preserve the exact confirmed scope. Please resend the complete request. Nothing was changed.");
+    }
+    compiledProvenance = "bound-scope-compiler";
+  }
   if (boundClarification?.categorical && (!boundCategoricalSelection || importedDocument)) return failure("categorical-intent-unresolved",
     "That reply did not select exactly one offered option. Please resend the complete corrected request. Nothing was changed.");
   if (boundClarification?.categorical) {
     // Compile a fresh typed decision from the consumed server-owned masked
     // draft and exact user choice, not a provider response or approved graph.
-    compiledCategoricalDecision = compileCategoricalClarificationDecision(boundClarification.categorical, userMessage);
-    if (!compiledCategoricalDecision) return failure("categorical-intent-mismatch", "I couldn't safely reconstruct the exact selected change. Please resend the complete corrected request. Nothing was changed.");
+    compiledLocalDecision = compileCategoricalClarificationDecision(boundClarification.categorical, userMessage);
+    if (!compiledLocalDecision) return failure("categorical-intent-mismatch", "I couldn't safely reconstruct the exact selected change. Please resend the complete corrected request. Nothing was changed.");
+    compiledProvenance = "bound-categorical-compiler";
   }
   const selectedV2Model = v2PlannerEnabled ? selectedAssistantV2Model() : undefined;
   if (selectedV2Model && !isSupportedAssistantV2Model(selectedV2Model)) {
     return failure("unsupported-v2-model", "Strict Sarvam V2 planning supports sarvam-105b or explicitly configured glm5.3-flash. Review the configured model before trying again; no action was started.");
   }
   let languageAid: { sourceLanguageCode: string; translatedText: string } | undefined;
-  if (v2PlannerEnabled && !compiledCategoricalDecision && provider === "sarvam" && options.sourceLanguageCode && isSaarasLanguage(options.sourceLanguageCode) &&
+  if (v2PlannerEnabled && !compiledLocalDecision && provider === "sarvam" && options.sourceLanguageCode && isSaarasLanguage(options.sourceLanguageCode) &&
       !isSarvamChatLanguage(options.sourceLanguageCode)) {
     const sarvamKey = process.env.SARVAM_API_KEY?.trim();
     if (!sarvamKey) return failure("language-assistance-unavailable", "This Sarvam language needs the configured translation aid before planning. No action was started.");
@@ -2183,7 +2208,7 @@ The authenticated app bound one current continuation to a pending clarification.
       return true;
     };
     const requestV2Correction = (step: number, reason: string) => {
-      if (!v2PlannerEnabled || compiledCategoricalDecision || v2CorrectionUsed || toolCallsUsed !== 0 || toolResults.some(result => result.tool !== "get_scene") ||
+      if (!v2PlannerEnabled || compiledLocalDecision || v2CorrectionUsed || toolCallsUsed !== 0 || toolResults.some(result => result.tool !== "get_scene") ||
           signal?.aborted || step + 1 >= MAX_PROVIDER_ROUNDS_PER_TURN || turnDeadline - Date.now() < 5_000) return false;
       v2CorrectionUsed = true;
       const last = messages.at(-1);
@@ -2210,7 +2235,7 @@ The authenticated app bound one current continuation to a pending clarification.
     // One bounded opportunity to correct a rejected, fully explicit plan.
     // No execution, receipt, plan binding or device claim may have happened.
     const requestPlanCorrection = (step: number, reason: string) => {
-      if (compiledCategoricalDecision || recurrenceClarification() || structuredCreationRepair) return false;
+      if (compiledLocalDecision || recurrenceClarification() || structuredCreationRepair) return false;
       // A newly repairable title-only mismatch must be tied to a fully
       // consumed current request, not merely a classifier substring. Only
       // the bounded typed route may repair it; other ambiguous forms clarify.
@@ -2229,8 +2254,8 @@ The authenticated app bound one current continuation to a pending clarification.
     };
 
     for (let step = 0; step < MAX_PROVIDER_ROUNDS_PER_TURN; step++) {
-      const locallyCompiled = step === 0 ? compiledCategoricalDecision : null;
-      if (compiledCategoricalDecision && !locallyCompiled) return finishWithReceipts();
+      const locallyCompiled = step === 0 ? compiledLocalDecision : null;
+      if (compiledLocalDecision && !locallyCompiled) return finishWithReceipts();
       plannerStage = locallyCompiled ? "decision" : "provider";
       const recoveryRound = structuredCreationRepair;
       let completion: ReturnType<typeof readCompletion> | undefined;
@@ -2589,6 +2614,15 @@ The authenticated app bound one current continuation to a pending clarification.
           plannerStage = "review";
           if (!authenticatedEvidence) return failure("invalid-intent-ledger", "The authenticated request evidence was unavailable. No action was started.");
           if (signal?.aborted || Date.now() >= turnDeadline) return failure(signal?.aborted ? "cancelled" : "provider-timeout", "The request stopped before plan review. No action was started.");
+          if (boundClarification?.scopeConfirmation) {
+            if (compiledProvenance !== "bound-scope-compiler" || decision?.action !== "PLAN" || !scopeCalendarMatches ||
+                !validateScopeConfirmationChoice(boundClarification.scopeConfirmation, originalUserMessage, proposed.plan, { timeZone: requestTimeZone, localDate: trustedLocalDate ?? "" })) {
+              return failure("scope-confirmation-mismatch", "I couldn't preserve the exact confirmed scope. No action was started.");
+            }
+            // An exact consumed token confirms the immutable displayed graph
+            // only. No second intent-classifier call and no categorical
+            // guess; the existing authenticated runtime/approvals still run.
+          } else {
           if (expectedCategoricalGraph !== null && categoricalGraphFingerprint(proposed.plan) !== expectedCategoricalGraph) {
             return failure("categorical-intent-mismatch", "I couldn't preserve the exact requested change and its target. Please restate the complete request. No action was started.");
           }
@@ -2698,6 +2732,21 @@ The authenticated app bound one current continuation to a pending clarification.
           }
           const reviewIssues = reviewErrors(review);
           if (reviewIssues.length) {
+            // Only fully affirmative primary and focused labels with a
+            // residual confidence shortfall can ask the user to confirm the
+            // complete bounded graph. It is not executable before the
+            // one-shot server binding and an exact CONFIRM SCOPE reply.
+            if (decision?.action === "PLAN" && !boundClarification?.scopeConfirmation && !importedDocument && scopeCalendarMatches &&
+                toolCallsUsed === 0 && toolResults.length === 0 && reviewEligibleForScopeConfirmation(review)) {
+              const scope = createScopeConfirmation(proposed.plan, ledger, authenticatedEvidence.current, boundClarification, "PLAN", { timeZone: requestTimeZone, localDate: trustedLocalDate ?? "" });
+              if (scope) {
+                const turnId = requestId ?? randomUUID();
+                const planDigest = createHash("sha256").update(JSON.stringify({ accountId: userId, turnId,
+                  originalRequest: authenticatedEvidence.current, scopeConfirmation: scope.metadata, trustedCurrentTime: requestTime.toISOString() })).digest("hex");
+                return withReadScope({ reply: scope.question, toolResults, pendingIntent: { accountId: userId, turnId, planDigest,
+                  expiresAt: new Date(requestTime.getTime() + 15 * 60_000).toISOString(), question: scope.question, scopeConfirmation: scope.metadata } });
+              }
+            }
             const reviewError = `Prism semantic review requires correction: ${reviewIssues.join("; ")}`;
             // A focused second review of the unchanged plan is the bounded
             // resolution for confidence-only uncertainty. Replanning the same
@@ -2706,6 +2755,7 @@ The authenticated app bound one current continuation to a pending clarification.
             return withReadScope({ issue: "semantic-review-rejected", plannerStage,
               reply: "I couldn't safely verify that plan against your request. Which exact actions, targets, or timing should I use?", toolResults });
           }
+          } // Ordinary semantic/categorical review; exact scope confirmation is handled above.
         }
 
         const executionGrounding = v2PlannerEnabled ? "exact-named-task-v1" as const : undefined;

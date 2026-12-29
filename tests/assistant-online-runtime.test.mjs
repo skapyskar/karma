@@ -265,3 +265,19 @@ test("clarification handles require exact live account, epoch, chat and prior as
   assert.equal(readClientClarification({clarificationId:"invalid",clarificationExpiresAt:new Date(now+30000).toISOString()},scope,now),null);
   assert.equal(readClientClarification({clarificationId:id,clarificationExpiresAt:new Date(now+86400000).toISOString()},scope,now),null);
 });
+
+test("scope confirmation control requires a live server marker and the exact ephemeral chat binding", async () => {
+  const {readClientClarification, hasClientScopeConfirmation} = await import("../src/lib/assistant/clarificationClient.ts");
+  const scope = {accountId:"acct",conversationId:"conversation-abc",epoch:1,requestId:"scope-question-id"};
+  const now = Date.parse("2030-01-01T12:00:00Z"), id = "c".repeat(64);
+  const common={clarificationId:id,clarificationExpiresAt:new Date(now+30000).toISOString()};
+  assert.equal(hasClientScopeConfirmation(readClientClarification(common,scope,now),scope,now),false);
+  assert.equal(hasClientScopeConfirmation(readClientClarification({...common, clarificationKind:"unknown"},scope,now),scope,now),false);
+  const pending=readClientClarification({...common, clarificationKind:"scope-confirmation"},scope,now);
+  assert.equal(hasClientScopeConfirmation(pending,scope,now),true);
+  for (const mismatch of [{accountId:"other"},{conversationId:"conversation-def"},{epoch:2},{requestId:"new-answer"}]) {
+    assert.equal(hasClientScopeConfirmation(pending,{...scope,...mismatch},now),false);
+  }
+  assert.equal(hasClientScopeConfirmation(pending,scope,now+30000),false);
+  assert.equal(hasClientScopeConfirmation(null,scope,now),false);
+});

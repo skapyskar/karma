@@ -913,7 +913,7 @@ for (const mode of ["approved","rejected","corroborated"]) test(`authenticated V
     assert.deepEqual(result.assistantDiagnostics,{provider:'sarvam',planner:'v2'});
     assert.equal(reviewCalls,weak?2:1);
     assert.equal(calls,1);
-    if(reject){assert.equal(result.issue,'semantic-review-rejected');assert.equal(result.clarificationId,undefined);assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);}
+    if(reject){assert.equal(result.issue,undefined);assert.equal(result.clarificationId,undefined);assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);assert.match(result.reply,/complete corrected request|restate/i);}
     else {assert.equal(result.issue,undefined,JSON.stringify(result));assert.equal(fixture.reads.length,1);assert.equal(fixture.reads[0].args.title,title);assert.equal(fixture.reads[0].args.scheduledDate,date);assert.ok(result.toolResults.some(item=>item.tool==='create_task'&&item.logId));}
   } finally {if(oldV2===undefined)delete process.env.KARMA_ASSISTANT_V2;else process.env.KARMA_ASSISTANT_V2=oldV2;}
 });
@@ -1841,6 +1841,77 @@ for(const mode of ["selected","tampered-draft","invalid-answer","multiple-confli
     }else{
       assert.equal(selected.issue,mode==="review-adverse"?"semantic-review-rejected":mode==="stale-scene"?"task-state-unverified":"categorical-intent-unresolved",JSON.stringify(selected));
       assert.equal(reviewCalls,mode==="review-adverse"?1:0);
+      assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
+    }
+  }finally{if(oldV2===undefined)delete process.env.KARMA_ASSISTANT_V2;else process.env.KARMA_ASSISTANT_V2=oldV2;}
+});
+
+for(const mode of ["confirmed","invalid-answer","tampered","stale-state","timezone-drift","active-date-drift","missing-workflow","primary-adverse","focused-adverse","focused-malformed","read-only","device-graph"]) test("V2 explicit scope "+mode+" keeps actual graph and normal approval boundaries",async()=>{
+  reset();fixture.allowCreate=true;fixture.allowDurable=true;
+  const oldV2=process.env.KARMA_ASSISTANT_V2;process.env.KARMA_ASSISTANT_V2="true";process.env.SARVAM_MODEL="sarvam-105b";
+  const request=mode==="read-only"?"List open tasks.":mode==="device-graph"?"Create Sketch revision and start 25 minute standalone Focus.":"Create named task Sketch revision.";
+  let plannerCalls=0,reviewCalls=0;
+  try{
+    globalThis.fetch=async(url,init)=>{
+      assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
+      const body=JSON.parse(init.body);
+      if(String(url).endsWith("/v2/systemone")){
+        reviewCalls++;
+        if(body.questions.ambiguity?.criteria?.corroborated||body.questions.read_scope?.criteria?.corroborated){
+          const k=Object.keys(body.questions)[0];const choice=mode==="focused-adverse"?"not_corroborated":"corroborated";
+          if(mode==="focused-malformed")return Response.json({model:"sarvam-prism",answers:{}});
+          const p=mode==="focused-adverse"?.96:.7;
+          return Response.json({model:"sarvam-prism",answers:{[k]:{type:"choice",choice,confidence:.95,probabilities:{corroborated:choice==="corroborated"?p:1-p,not_corroborated:choice==="not_corroborated"?p:1-p}}}});
+        }
+        if(body.questions.read_scope){
+          const keys=Object.keys(body.questions.read_scope.criteria),choice="requested_scoped_read";
+          return Response.json({model:"sarvam-prism",answers:{read_scope:{type:"choice",choice,confidence:.95,
+            probabilities:Object.fromEntries(keys.map(k=>[k,k===choice?.7:.3/(keys.length-1)]))}}});
+        }
+        if(mode==="primary-adverse")return fixturePrismReview({entities:{type:"choice",choice:"mismatch",confidence:.95,
+          probabilities:{grounded_or_not_applicable:.02,mismatch:.94,ambiguous:.02,unresolved:.02}}});
+        return fixturePrismReview({ambiguity:{type:"choice",choice:"clear",confidence:.95,probabilities:{clear:.7,clarify:.3}}});
+      }
+      plannerCalls++;
+      const steps=mode==="read-only"?[{id:"read",capabilityId:"tasks.search",input:{list:"all",status:"open"},dependsOn:[]}]:
+        [{id:"create",capabilityId:"tasks.create",input:{title:"Sketch revision"},dependsOn:[]},
+          ...(mode==="device-graph"?[{id:"focus",capabilityId:"focus.start",input:{minutes:25,taskSelection:"none"},dependsOn:["create"]}]:[])];
+      return strictResponse({tool_calls:[toolCall("execute_workflow_plan",{
+        action:mode==="read-only"?"READ":"PLAN",
+        intentLedger:{requested:steps.map((step,i)=>({id:"r"+i,capabilityId:step.capabilityId,evidenceSource:"current",stepId:step.id})),prerequisites:[]},
+        plan:{version:1,objective:"Synthetic scope request",userConstraints:[],constraints:{maxSteps:8,validateAllBeforeExecution:true},steps},
+      })]});
+    };
+    const runTurn=(message,options={},providedScene=scene)=>runAssistantTurn("account-a",message,providedScene,[],personal,undefined,"scope-"+mode,[],mode==="missing-workflow"&&options.boundClarification?undefined:"scope-workflow-"+mode,undefined,"sarvam",options);
+    const initial=await runTurn(request);
+    assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
+    if(["primary-adverse","focused-adverse","focused-malformed","read-only","device-graph"].includes(mode)){
+      assert.equal(initial.issue,"semantic-review-rejected",JSON.stringify(initial));
+      assert.equal(initial.pendingIntent,undefined);
+      assert.equal(plannerCalls,mode==="primary-adverse"?2:1);
+      return;
+    }
+    assert.equal(initial.issue,undefined,JSON.stringify(initial));
+    assert.ok(initial.pendingIntent?.scopeConfirmation,JSON.stringify(initial));
+    assert.match(initial.reply,/CONFIRM SCOPE/);
+    assert.match(initial.reply,/Sketch revision/);
+    assert.equal(initial.reply,initial.pendingIntent.question);
+    assert.equal(plannerCalls,1);assert.equal(reviewCalls,2);
+    const bound={priorRequest:request,question:initial.pendingIntent.question,priorTurnId:initial.pendingIntent.turnId,sessionId:"session",
+      expiresAt:initial.pendingIntent.expiresAt,scopeConfirmation:structuredClone(initial.pendingIntent.scopeConfirmation)};
+    if(mode==="tampered")bound.scopeConfirmation.draft.plan.steps[0].input.title="Different target";
+    const providedScene=mode==="stale-state"?{...scene,pendingSyncCount:1}:mode==="timezone-drift"?{...scene,timeZone:"Asia/Kolkata"}:mode==="active-date-drift"?{...scene,activeDate:"2000-01-01T00:00:00.000Z"}:scene;
+    const selected=await runTurn(mode==="invalid-answer"?"CONFIRM SCOPE and do more":"CONFIRM SCOPE",{boundClarification:bound},providedScene);
+    assert.equal(plannerCalls,1,"explicit bound graph confirmation makes no second planner call");
+    assert.equal(reviewCalls,2,"no extra semantic review or retry after exact confirmation");
+    if(mode==="confirmed"){
+      assert.equal(selected.issue,undefined,JSON.stringify(selected));
+      assert.equal(selected.plannerProvenance,"bound-scope-compiler");
+      assert.equal(fixture.reads.length,1);
+      assert.equal(fixture.reads[0].args.title,"Sketch revision");
+      assert.equal(fixture.reads[0].tool,"create_task");
+    }else{
+      assert.equal(selected.issue,mode==="invalid-answer"||mode==="tampered"?"scope-confirmation-choice-required":mode==="stale-state"?"task-state-unverified":mode==="missing-workflow"?"scope-confirmation-unavailable":"scope-confirmation-mismatch",JSON.stringify(selected));
       assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
     }
   }finally{if(oldV2===undefined)delete process.env.KARMA_ASSISTANT_V2;else process.env.KARMA_ASSISTANT_V2=oldV2;}

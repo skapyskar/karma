@@ -114,6 +114,57 @@ try {
   assert.equal(winning.boundClarification.priorRequest,priorRequest);
   assert.equal(await db.assistantWorkflowEvent.count({where:{workflow:{userId:a.id},code:"assistant_v2_conversation_latest",
     detailsJson:{path:["sessionId"],equals:fenceSession}}}),1);
+  // Scope confirmation may replace a different consumed clarification on the
+  // winning generation, but its full draft is transient and account-bound.
+  const {createScopeConfirmation,parseScopeConfirmationChoice}=await jiti.import("../src/lib/assistant/v2ScopeConfirmation.ts");
+  const {ASSISTANT_CAPABILITIES}=await jiti.import("../src/lib/assistant/tools.ts");
+  const {validateWorkflowPlan}=await jiti.import("../src/lib/assistant/workflowPlan.ts");
+  const checkedScope=validateWorkflowPlan({version:1,constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[
+    {id:"create",capabilityId:"tasks.create",input:{title:"Graph revision",type:"WEEKLY",repeatDays:"2",
+      plannedDate:"2027-01-05",plannedStartTime:"2027-01-05T18:00:00+05:30",plannedEndTime:"2027-01-05T18:30:00+05:30"},dependsOn:[]},
+  ]},ASSISTANT_CAPABILITIES);
+  assert.equal(checkedScope.valid,true,checkedScope.error);
+  const ledger={requested:[{id:"create-op",capabilityId:"tasks.create",stepId:"create",evidenceSource:"current",priorEvidenceSource:"prior"}],prerequisites:[]};
+  const scope=createScopeConfirmation(checkedScope.plan,ledger,"Tuesday",winning.boundClarification,"PLAN",{timeZone:"Asia/Kolkata",localDate:"2026-12-30"})?.metadata;
+  assert.ok(scope,"A canonical bounded validated scope fixture must be constructible.");
+  const scopeWorkflow=next[concurrent.indexOf(winning)];
+  function scopeProposal(workflow,thread=fenceSession,overrides={}){
+    return makePendingV2Clarification({accountId:a.id,sessionId:thread,priorTurnId:workflow.requestId,priorRequest:"Tuesday",
+      pending:{accountId:a.id,turnId:workflow.requestId,question:scope.question,planDigest:"e".repeat(64),
+        expiresAt:new Date(Date.now()+V2_CLARIFICATION_TTL_MS).toISOString(),scopeConfirmation:scope,...overrides},now:new Date()});
+  }
+  assert.equal(scopeProposal(scopeWorkflow,fenceSession,{question:scope.question+" extra"}),null,"Displayed question must exactly describe stored scope.");
+  assert.equal(scopeProposal(scopeWorkflow,fenceSession,{categorical}),null,"Scope and categorical handles are mutually exclusive.");
+  assert.equal(scopeProposal(scopeWorkflow,fenceSession,{scopeConfirmation:{...scope,digest:"0".repeat(64)}}),null);
+  const scopePending=scopeProposal(scopeWorkflow);assert.ok(scopePending);
+  assert.equal(await publish(scopeWorkflow,scopePending),true);
+  await db.assistantWorkflow.update({where:{id:scopeWorkflow.id},data:{status:"COMPLETED"}});
+  const scopeEvent=await db.assistantWorkflowEvent.findFirstOrThrow({where:{workflowId:scopeWorkflow.id,code:V2_CLARIFICATION_PENDING}});
+  assert.equal(await claimV2Clarification(clarificationStore,{accountId:b.id,sessionId:fenceSession,
+    clarificationId:scopePending.clarificationId,currentRequestId:randomUUID(),now:new Date()}),null);
+  assert.equal(await claimV2Clarification(clarificationStore,{accountId:a.id,sessionId:randomUUID(),
+    clarificationId:scopePending.clarificationId,currentRequestId:randomUUID(),now:new Date()}),null);
+  assert.equal((await db.assistantWorkflowEvent.findUniqueOrThrow({where:{id:scopeEvent.id}})).code,V2_CLARIFICATION_PENDING);
+  const scopeNext=await newExecuting(),scopeAdmitted=await admission(scopeNext,scopePending.clarificationId);
+  assert.equal(scopeAdmitted.admitted,true);
+  assert.deepEqual(scopeAdmitted.boundClarification.scopeConfirmation,scope);
+  assert.equal(scopeAdmitted.boundClarification.priorRequest,"Tuesday");
+  assert.equal(parseScopeConfirmationChoice(scopeAdmitted.boundClarification.scopeConfirmation,"CONFIRM SCOPE"),true);
+  assert.equal(parseScopeConfirmationChoice(scopeAdmitted.boundClarification.scopeConfirmation,"CONFIRM SCOPE and more"),false);
+  const scopeConsumed=await db.assistantWorkflowEvent.findUniqueOrThrow({where:{id:scopeEvent.id}});
+  assert.equal(scopeConsumed.code,V2_CLARIFICATION_CONSUMED);
+  for(const key of ["scopeConfirmation","categorical","priorRequest","question","draft"])assert.equal(Object.hasOwn(scopeConsumed.detailsJson,key),false);
+  assert.equal((await admission(await newExecuting(),scopePending.clarificationId)).admitted,false,"Consumed scope cannot replay in a newer generation.");
+  // Corrupt persistence fails closed; expiration redacts the entire malformed draft.
+  const malformedSession=randomUUID(),malformedWorkflow=await newExecuting(),malformedPending=scopeProposal(malformedWorkflow,malformedSession);
+  const malformedEvent=await db.assistantWorkflowEvent.create({data:{workflowId:malformedWorkflow.id,state:"EXECUTING",code:V2_CLARIFICATION_PENDING,
+    detailsJson:{...malformedPending.details,scopeConfirmation:{...scope,digest:"0".repeat(64)}}}});
+  await db.assistantWorkflow.update({where:{id:malformedWorkflow.id},data:{status:"COMPLETED"}});
+  assert.equal(await claimV2Clarification(clarificationStore,{accountId:a.id,sessionId:malformedSession,
+    clarificationId:malformedPending.clarificationId,currentRequestId:randomUUID(),now:new Date()}),null);
+  await redactPendingClarifications(a.id,malformedSession,new Date(),true);
+  const malformedRedacted=await db.assistantWorkflowEvent.findUniqueOrThrow({where:{id:malformedEvent.id}});
+  assert.deepEqual(malformedRedacted.detailsJson,{version:1,redacted:true});
   assert.equal(await db.task.count({where:{userId:{in:[a.id,b.id]}}}),0);
   console.log("PASS: real PostgreSQL clarification token owner/session/expiry, atomic concurrent claim, replay rejection and bounded redaction; zero task writes.");
 } finally {

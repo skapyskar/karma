@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { ValidatedWorkflowPlan, WorkflowPlan } from "./workflowPlan";
 import type { CategoricalEvidenceCheck } from "./categoricalIntentEvidence";
 import { validateV2IntentLedger } from "./intentLedger";
+import { validScopeConfirmation, type ScopeConfirmation } from "./v2ScopeConfirmation";
 
 type DraftLedger = {
   requested: Array<{ id: string; capabilityId: string; stepId: string }>;
@@ -269,6 +270,7 @@ export interface BoundV2Clarification {
   sessionId: string;
   expiresAt: string;
   categorical?: CategoricalClarification;
+  scopeConfirmation?: ScopeConfirmation;
 }
 
 interface PendingClarification extends BoundV2Clarification {
@@ -288,7 +290,7 @@ const isBoundedText = (value: unknown,max: number): value is string =>
 
 export function makePendingV2Clarification(input: {
   accountId: string; sessionId: string; priorTurnId: string; priorRequest: string;
-  pending: { accountId: string; turnId: string; question: string; planDigest: string; expiresAt: string; categorical?: CategoricalClarification };
+  pending: { accountId: string; turnId: string; question: string; planDigest: string; expiresAt: string; categorical?: CategoricalClarification; scopeConfirmation?: ScopeConfirmation };
   now: Date;
 }): { clarificationId: string; clarificationExpiresAt: string; details: PendingClarification } | null {
   const {pending, now} = input;
@@ -296,7 +298,9 @@ export function makePendingV2Clarification(input: {
       pending.accountId !== input.accountId || pending.turnId !== input.priorTurnId ||
       !validClarificationId(pending.planDigest) || !isBoundedText(input.priorRequest,5000) ||
       !isBoundedText(pending.question,1000) || !Number.isFinite(now.getTime()) ||
-      (pending.categorical !== undefined && !validCategoricalClarification(pending.categorical))) return null;
+      (pending.categorical !== undefined && !validCategoricalClarification(pending.categorical)) ||
+      (pending.scopeConfirmation !== undefined && (pending.categorical !== undefined ||
+        !validScopeConfirmation(pending.scopeConfirmation) || pending.question !== pending.scopeConfirmation.question))) return null;
   const providerExpiry = Date.parse(pending.expiresAt);
   if (!Number.isFinite(providerExpiry) || providerExpiry <= now.getTime()) return null;
   const expiresAt = new Date(Math.min(providerExpiry,now.getTime()+V2_CLARIFICATION_TTL_MS)).toISOString();
@@ -306,6 +310,7 @@ export function makePendingV2Clarification(input: {
     priorRequest:input.priorRequest, question:pending.question, expiresAt,
     planDigest:pending.planDigest, tokenHash:clarificationTokenHash(clarificationId),
     ...(pending.categorical && {categorical:structuredClone(pending.categorical)}),
+    ...(pending.scopeConfirmation && {scopeConfirmation:structuredClone(pending.scopeConfirmation)}),
   }};
 }
 
@@ -327,7 +332,9 @@ function readPending(value:unknown): PendingClarification|null {
       !validConversationId(d.priorTurnId) || !isBoundedText(d.priorRequest,5000) || !isBoundedText(d.question,1000) ||
       !validClarificationId(d.tokenHash) || !validClarificationId(d.planDigest) ||
       typeof d.expiresAt!=="string" || !Number.isFinite(Date.parse(d.expiresAt)) ||
-      (d.categorical !== undefined && !validCategoricalClarification(d.categorical))) return null;
+      (d.categorical !== undefined && !validCategoricalClarification(d.categorical)) ||
+      (d.scopeConfirmation !== undefined && (d.categorical !== undefined || !validScopeConfirmation(d.scopeConfirmation) ||
+        d.question !== d.scopeConfirmation.question))) return null;
   return d as unknown as PendingClarification;
 }
 
@@ -351,5 +358,6 @@ export async function claimV2Clarification(store:V2ClarificationStore,input:{
     details:{version:1,tokenHash,sessionId,priorTurnId:d.priorTurnId,expiresAt:d.expiresAt,
       claimedByRequestId:currentRequestId,planDigest:d.planDigest}}))return null;
   return {priorRequest:d.priorRequest,question:d.question,priorTurnId:d.priorTurnId,sessionId,expiresAt:d.expiresAt,
-    ...(d.categorical && {categorical:structuredClone(d.categorical)})};
+    ...(d.categorical && {categorical:structuredClone(d.categorical)}),
+    ...(d.scopeConfirmation && {scopeConfirmation:structuredClone(d.scopeConfirmation)})};
 }

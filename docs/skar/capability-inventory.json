@@ -6008,12 +6008,13 @@
         ],
         "assistantCoverage": [
           "approval UI endpoints",
+          "one-use scope confirmation and cancellation via interactive chat",
           "no model-callable approval tool"
         ],
         "status": "implemented",
         "target": "local-device-and/or-authenticated-server",
         "offlineSupport": "server action log/workflow",
-        "authorizationAndConfirmation": "explicit button; exact account/version/expiry",
+        "authorizationAndConfirmation": "explicit button; exact account/version/expiry. Scope confirmation binds the displayed graph only and does not replace normal execution approval.",
         "reversibilityAndRecovery": "cancel before commit; receipt reports race outcome",
         "evidence": "Approval and workflow integrations; full chat UI acceptance partial.",
         "assistantReconciliation": {
@@ -6762,7 +6763,7 @@
       },
       {
         "source": "src/app/dashboard/components/VoiceAssistantDock.tsx",
-        "interactiveElements": 103
+        "interactiveElements": 105
       },
       {
         "source": "src/app/dashboard/components/VoicePermissionPanel.tsx",
@@ -6842,7 +6843,7 @@
       }
     ],
     "interactiveComponentCount": 58,
-    "interactiveElementCount": 443,
+    "interactiveElementCount": 445,
     "sharedUiPrimitives": [
       {
         "source": "src/app/components/ui.tsx",

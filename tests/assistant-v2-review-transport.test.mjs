@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reviewAssistantPlan, reviewAssistantReply, reviewErrors, replyReviewErrors, reviewNeedsCorroboration, replyReviewNeedsCorroboration } from "../src/lib/assistant/semanticReview.ts";
+import { reviewAssistantPlan, reviewAssistantReply, reviewErrors, replyReviewErrors, reviewNeedsCorroboration, replyReviewNeedsCorroboration, reviewEligibleForScopeConfirmation } from "../src/lib/assistant/semanticReview.ts";
 
 const apiKey = "synthetic-review-key";
 const request = { apiKey, originalRequest: "Create a synthetic task.", context: {}, plan: {} };
@@ -502,4 +502,82 @@ test("a server-verified exact categorical choice resolves only its field and rem
   assert.equal(result.ok,true);
   assert.equal(result.corroboration.ok,true);
   assert.deepEqual(reviewErrors(result),["arguments: uncertain selected-option probability"]);
+});
+
+test("scope confirmation eligibility is limited to fully positive mutation and exact affirmative focused review with remaining low confidence", async () => {
+  let calls=0;
+  const result=await reviewAssistantPlan({apiKey,originalRequest:"Rename Gym to Yoga.",context:{},plan:{},policy:"mutation",
+    fetcher:async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      calls++;
+      if(calls===1){
+        const payload=approvedEnvelope(body);
+        setSelectedProbability(payload,"entities",.74);
+        setSelectedProbability(payload,"arguments",.76);
+        return Response.json(payload);
+      }
+      assert.deepEqual(Object.keys(body.questions),["entities","arguments"]);
+      const payload=approvedEnvelope(body,{entities:"corroborated",arguments:"corroborated"});
+      setSelectedProbability(payload,"entities",.8);
+      setSelectedProbability(payload,"arguments",.73);
+      return Response.json(payload);
+    }});
+  assert.equal(result.ok,true);
+  assert.equal(calls,2);
+  assert.deepEqual(reviewErrors(result),["arguments: uncertain selected-option probability"]);
+  assert.equal(reviewEligibleForScopeConfirmation(result),true);
+  assert.equal(calls,2); // eligibility is a pure classification, not another provider call.
+
+  const variants=[
+    r=>{r.choices.effects.choice="unwanted";r.choices.effects.probabilities={requested_only:.05,unwanted:.9,uncertain:.05};},
+    r=>{r.corroboration.choices.arguments.choice="not_corroborated";r.corroboration.choices.arguments.probabilities={corroborated:.1,not_corroborated:.9};},
+    r=>{delete r.corroboration.choices.arguments;},
+    r=>{r.corroboration.choices.effects=r.corroboration.choices.arguments;},
+    r=>{delete r.choices.completeness;},
+    r=>{r.choices.extra=r.choices.effects;},
+    r=>{r.corroboration={ok:false,error:"timeout"};},
+    r=>{r.corroboration={ok:false,error:"unavailable"};},
+    r=>{r.corroboration={ok:false,error:"malformed",malformed:true};},
+    r=>{delete r.corroboration;},
+    r=>{r.corroboration.choices.arguments.probabilities.corroborated=NaN;},
+    r=>{r.corroboration.choices.arguments.probabilities={corroborated:.74,not_corroborated:.74};},
+    r=>{r.corroboration.choices.arguments.probabilities={corroborated:.5,not_corroborated:.5};},
+    r=>{r.corroboration.choices.arguments.probabilities.extra=0;},
+    r=>{r.corroboration.choices.arguments.confidence=1.01;},
+    r=>{r.choices.entities.probabilities.grounded_or_not_applicable=-1;},
+    r=>{r.choices.entities.probabilities.unknown=.1;},
+    r=>{r.choices.entities.confidence=Infinity;},
+    r=>{r.corroboration.choices.arguments.probabilities={corroborated:.8,not_corroborated:.2};}, // ordinary threshold passes.
+    r=>{r.malformed=true;},
+  ];
+  for(const mutate of variants){
+    const candidate=structuredClone(result);
+    mutate(candidate);
+    assert.equal(reviewEligibleForScopeConfirmation(candidate),false);
+  }
+  assert.equal(reviewEligibleForScopeConfirmation({ok:false,error:"transport timeout"}),false);
+  assert.equal(reviewEligibleForScopeConfirmation({ok:false,error:"malformed",malformed:true}),false);
+});
+
+test("scope confirmation eligibility excludes read-only, all-confident, and no-corroboration reviews", async () => {
+  const read=await reviewAssistantPlan({apiKey,originalRequest:"Show Gym task details.",policy:"read",context:{capabilityMetadata:[exactReadMetadata]},plan:exactReadPlan,
+    fetcher:async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      if(JSON.parse(body.state).reviewPhase==="targeted-corroboration"){
+        const payload=approvedEnvelope(body,{read_scope:"corroborated"});
+        setSelectedProbability(payload,"read_scope",.73);
+        return Response.json(payload);
+      }
+      const payload=approvedEnvelope(body);
+      setSelectedProbability(payload,"read_scope",.74);
+      return Response.json(payload);
+    }});
+  assert.equal(read.ok,true);
+  assert.equal(read.corroboration.ok,true);
+  assert.equal(reviewEligibleForScopeConfirmation(read),false);
+  const strong=await reviewAssistantPlan({apiKey,originalRequest:"Create Gym task.",context:{},plan:{},
+    fetcher:async(_url,init)=>Response.json(approvedEnvelope(JSON.parse(init.body)))});
+  assert.equal(strong.ok,true);
+  assert.deepEqual(reviewErrors(strong),[]);
+  assert.equal(reviewEligibleForScopeConfirmation(strong),false);
 });
