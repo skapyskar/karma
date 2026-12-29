@@ -1415,9 +1415,7 @@ test('Sarvam 105B creation-only repair uses a single strict decision, the same m
   const day=regressionTomorrow(), title='संगीत अभ्यास';
   const request='कल शाम 7 बजे से 8 बजे तक एक बार के लिए “संगीत अभ्यास” नाम का टास्क बनाओ, टियर बी।';
   const good={title,type:'DAILY',tier:'B',scheduledDate:day,plannedStartTime:`${day}T19:00:00+05:30`,plannedEndTime:`${day}T20:00:00+05:30`};
-  const plan={version:1,objective:'Create the requested task',userConstraints:[],constraints:{maxSteps:8,validateAllBeforeExecution:true},
-    steps:[{id:'create',capabilityId:'tasks.create',input:good,dependsOn:[]}]};
-  for(const mode of ['text-plan','malformed-plan','text-clarify','wrong-time','extra-step','wrong-title','bad-envelope','native-again','malformed-again']){
+  for(const mode of ['text-plan','malformed-plan','text-clarify','wrong-time','extra-step','wrong-title','bad-envelope','condition','metadata','null-field','native-again','malformed-again']){
     reset();process.env.SARVAM_MODEL='sarvam-105b';fixture.allowCreate=true;fixture.allowDurable=true;
     let native=0,strict=0,discovery=0;
     globalThis.fetch=async(url,init)=>{
@@ -1437,14 +1435,19 @@ test('Sarvam 105B creation-only repair uses a single strict decision, the same m
         assert.equal(body.reasoning_effort,null);
         assert.deepEqual(body.response_format.json_schema.schema.properties.action.enum,['PLAN','CLARIFY']);
         assert.equal(fixture.savedPlans.length,0,'no invalid plan persisted');
-        if(mode==='text-clarify')return response({content:JSON.stringify({action:'CLARIFY',message:'कृपया समय स्पष्ट करें?',plan:null})});
+        assert.equal(body.response_format.json_schema.schema.properties.tasks.items.properties.onlyIfAbsent,undefined);
+        assert.equal(body.response_format.json_schema.schema.properties.tasks.minItems,1);
+        if(mode==='text-clarify')return response({content:JSON.stringify({action:'CLARIFY',message:'कृपया समय स्पष्ट करें?',tasks:null})});
         if(mode==='malformed-again')return response({content:'{"action":"PLAN",'});
         if(mode==='native-again')return response({tool_calls:[toolCall('create_task',good)]});
-        const repaired=structuredClone(plan);
-        if(mode==='wrong-time')repaired.steps[0].input.plannedStartTime=`${day}T07:00:00+05:30`;
-        if(mode==='wrong-title')repaired.steps[0].input.title='अन्य काम';
-        if(mode==='extra-step')repaired.steps.push({id:'unrequested',capabilityId:'tasks.create',input:{...good,title:'अन्य काम'},dependsOn:[]});
-        return response({content:JSON.stringify({action:'PLAN',message:'',plan:repaired,...(mode==='bad-envelope'?{extra:true}:{})})});
+        const repaired=[structuredClone(good)];
+        if(mode==='wrong-time')repaired[0].plannedStartTime=`${day}T07:00:00+05:30`;
+        if(mode==='wrong-title')repaired[0].title='अन्य काम';
+        if(mode==='extra-step')repaired.push({...good,title:'अन्य काम'});
+        if(mode==='condition')repaired[0].onlyIfAbsent=true;
+        if(mode==='metadata')repaired[0].capabilityId='tasks.delete';
+        if(mode==='null-field')repaired[0].venue=null;
+        return response({content:JSON.stringify({action:'PLAN',message:'',tasks:repaired,...(mode==='bad-envelope'?{extra:true}:{})})});
       }
       if(!body.tools){discovery++;return response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:[title]}]})});}
       native++;assert.equal(native,1,'no second native retry once strict recovery is requested');

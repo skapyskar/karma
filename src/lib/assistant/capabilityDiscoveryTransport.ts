@@ -3,6 +3,7 @@ import type { AssistantContextDomain } from "./contextPolicy";
 import { jsonObject, readCompletion, readStrictPlannerDecision } from "./providerReply";
 
 import { SARVAM_DEFAULT_MODEL } from "./sarvamConfig";
+import { hasTaskScheduleReference } from "./taskScheduleEvidence";
 
 export const DISCOVERY_TIMEOUT_MS = 8_000;
 const MAX_DISCOVERY_RESPONSE_BYTES = 32_768;
@@ -31,7 +32,7 @@ function discoveryResponseFormat(allowedActions: readonly AllowedAction[]) {
 }
 
 /** Bound the response even when a provider ignores max_tokens. The request signal
- * remains active through body consumption; no retries or secondary provider. */
+ * remains active through body consumption; no transport retries or fallback provider. */
 async function boundedCompletion(response: Response, signal: AbortSignal): Promise<unknown> {
   const size = Number(response.headers.get("content-length"));
   if (size > MAX_DISCOVERY_RESPONSE_BYTES || !response.body) {
@@ -78,46 +79,71 @@ export async function discoverProviderSelection(input: {
   const remaining = Math.min(DISCOVERY_TIMEOUT_MS, deadline - Date.now());
   if (remaining <= 0 || signal?.aborted) return { domains: [...baseline], actionIds: [], actionTargets: {},
     ...(strictDiscovery && { discoveryUnavailable: true as const }) };
+  const discoveryDeadline = Date.now() + remaining;
   const timeout = AbortSignal.timeout(remaining);
   const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  let validated = false;
-  const selection = await discoverCapabilitySelection({ message, baseline, allowedActions, signal: bounded,
-    onValidated: () => { validated = true; }, classify: async (instruction, quotedRequest) => {
-    const sarvam = config.provider === "sarvam";
-    const response = await request(config.endpoint, {
-      method: "POST", redirect: "error",
-      headers: { "Content-Type": "application/json", ...(sarvam
-        ? { "api-subscription-key": config.apiKey } : { Authorization: `Bearer ${config.apiKey}` }) },
-      body: JSON.stringify({ model: config.model, stream: false, max_tokens: 1536,
-        // 105B thinking consumes the completion budget even when no
-        // classifier text is returned. This bounded classifier needs only
-        // schema-constrained labels. Explicitly disable reasoning per provider.
-        ...(strictDiscovery ? { reasoning_effort: null, temperature: 0.1, response_format: discoveryResponseFormat(allowedActions) }
-          : sarvam ? { reasoning_effort: "low" } : {}), messages: [
-          { role: "system", content: instruction }, { role: "user", content: quotedRequest },
-        ] }),
-    }, remaining, bounded);
-    if (!response?.ok || bounded.aborted) return null;
-    const value = await boundedCompletion(response, bounded);
-    const envelope = jsonObject(value);
-    if (strictDiscovery) {
-      if (bounded.aborted || (envelope && Object.hasOwn(envelope, "model") && envelope.model !== config.model)) return null;
-      const decision = readStrictPlannerDecision(value);
-      const expectedKeys = allowedActions.length ? "actions,domains" : "domains";
-      if (!decision || Object.keys(decision).sort().join(",") !== expectedKeys) return null;
-      // Preserve the existing literal-title grounding and domain/action checks.
-      return JSON.stringify(decision);
+  async function classifyOnce(reconsider = false) {
+    let validated = false;
+    let rawEmptySelection = false;
+    const selection = await discoverCapabilitySelection({ message, baseline, allowedActions, signal: bounded,
+      onValidated: () => { validated = true; }, classify: async (instruction, quotedRequest) => {
+        const timeLeft = Math.min(deadline, discoveryDeadline) - Date.now();
+        if (bounded.aborted || timeLeft <= 0) return null;
+        const classifierInstruction = reconsider ? instruction + "\nA prior classification found no domains or actions. Reconsider the same current utterance once: identify whether it refers to an app task and explicitly asks to read or change it. A literal quoted name or an action framed as a polite request can be part of the actual request. Do not select actions just because a task is mentioned; do not select for negation, hypothetical examples, or unresolved intent. Keep the same allowlists, exact literal target checks, and empty arrays when appropriate. This is a second classification, not permission to act." : instruction;
+        const sarvam = config.provider === "sarvam";
+        const response = await request(config.endpoint, {
+          method: "POST", redirect: "error",
+          headers: { "Content-Type": "application/json", ...(sarvam
+            ? { "api-subscription-key": config.apiKey } : { Authorization: `Bearer ${config.apiKey}` }) },
+          body: JSON.stringify({ model: config.model, stream: false, max_tokens: 1536,
+            // 105B thinking consumes the completion budget even when no
+            // classifier text is returned. This bounded classifier needs only
+            // schema-constrained labels. Explicitly disable reasoning per provider.
+            ...(strictDiscovery ? { reasoning_effort: null, temperature: 0.1, response_format: discoveryResponseFormat(allowedActions) }
+              : sarvam ? { reasoning_effort: "low" } : {}), messages: [
+              { role: "system", content: classifierInstruction }, { role: "user", content: quotedRequest },
+            ] }),
+        }, timeLeft, bounded);
+        if (!response?.ok || bounded.aborted) return null;
+        const value = await boundedCompletion(response, bounded);
+        const envelope = jsonObject(value);
+        if (strictDiscovery) {
+          if (bounded.aborted || (envelope && Object.hasOwn(envelope, "model") && envelope.model !== config.model)) return null;
+          const decision = readStrictPlannerDecision(value);
+          const expectedKeys = allowedActions.length ? "actions,domains" : "domains";
+          if (!decision || Object.keys(decision).sort().join(",") !== expectedKeys) return null;
+          rawEmptySelection = Array.isArray(decision.domains) && decision.domains.length === 0 &&
+            Array.isArray(decision.actions) && decision.actions.length === 0;
+          // Preserve the existing literal-title grounding and domain/action checks.
+          return JSON.stringify(decision);
+        }
+        if (!Array.isArray(envelope?.choices) || envelope.choices.length !== 1) return null;
+        const result = readCompletion(value);
+        if (bounded.aborted || result.hasError || result.refusal || result.malformed || result.calls.length ||
+            (result.reason && result.reason !== "stop")) return null;
+        return result.content;
+    } });
+    return { selection, validated, rawEmptySelection };
+  }
+  const first = await classifyOnce();
+  // A valid empty classification of an independently recognized task reference
+  // may be a false negative. Reconsider exactly once within the original
+  // deadline. A reference never authorizes a write, domain or tool by itself.
+  // Keep the original request, allowlists, validator, and no-effect boundary.
+  const needsReconsideration = strictDiscovery && first.validated && first.rawEmptySelection &&
+    allowedActions.some(action => action.id.startsWith("tasks.")) && hasTaskScheduleReference(message);
+  if (needsReconsideration) {
+    if (!bounded.aborted && Math.min(deadline, discoveryDeadline) - Date.now() > 0) {
+      const second = await classifyOnce(true);
+      if (second.validated && !second.rawEmptySelection && !bounded.aborted) return second.selection;
     }
-    if (!Array.isArray(envelope?.choices) || envelope.choices.length !== 1) return null;
-    const result = readCompletion(value);
-    if (bounded.aborted || result.hasError || result.refusal || result.malformed || result.calls.length ||
-        (result.reason && result.reason !== "stop")) return null;
-    return result.content;
-  } });
-  // A legitimate empty classification is different from invalid/truncated
-  // transport. Keep existing deterministic baseline capabilities but surface
-  // the failure to callers that lack any independently selected operations.
-  return { ...selection, ...(strictDiscovery && !validated && { discoveryUnavailable: true as const }) };
+    // The classifier still could not resolve the independent task reference;
+    // preserve the baseline, with no write selections from either attempt.
+    return { ...first.selection, discoveryUnavailable: true as const };
+  }
+  // A legitimate empty classification of an unrelated request is different
+  // from invalid/truncated transport. Retain the existing fallback semantics.
+  return { ...first.selection, ...(strictDiscovery && !first.validated && { discoveryUnavailable: true as const }) };
 }
 
 export async function discoverProviderDomains(input: Omit<Parameters<typeof discoverProviderSelection>[0], "allowedActions">): Promise<AssistantContextDomain[]> {

@@ -73,14 +73,14 @@ test('Sarvam 105B classifier disables thinking and requests only allowlisted dis
   const allowedActions=[{id:'tasks.create',description:'create a named task'}];
   const cases=[
     {content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:[title]}]}),valid:true,write:true},
-    {content:JSON.stringify({domains:[],actions:[]}),valid:true,write:false},
+    {content:JSON.stringify({domains:[],actions:[]}),valid:true,write:false,message:'Explain the water cycle'},
     {content:'',finish:'length',valid:false,write:false},
     {content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:['invented'] }]}),valid:false,write:false},
     {content:JSON.stringify({domains:['tasks']}),valid:false,write:false},
   ];
   for(const fixture of cases){
     let calls=0;
-    const selected=await discoverProviderSelection({config,message:requestText,baseline:[],allowedActions,deadline:Date.now()+20_000,request:async(_url,init)=>{
+    const selected=await discoverProviderSelection({config,message:fixture.message??requestText,baseline:[],allowedActions,deadline:Date.now()+20_000,request:async(_url,init)=>{
       calls++;const body=JSON.parse(init.body);
       assert.equal(body.model,'sarvam-105b');assert.equal(body.reasoning_effort,null);assert.equal(body.temperature,0.1);
       assert.equal(body.tools,undefined);assert.equal(body.tool_choice,undefined);
@@ -89,7 +89,7 @@ test('Sarvam 105B classifier disables thinking and requests only allowlisted dis
       assert.deepEqual(schema.required,['domains','actions']);
       assert.deepEqual(schema.properties.actions.items.properties.id.enum,['tasks.create']);
       assert.equal(schema.properties.actions.items.properties.targets.maxItems,4);
-      assert.deepEqual(JSON.parse(body.messages[1].content),{request:requestText});
+      assert.deepEqual(JSON.parse(body.messages[1].content),{request:fixture.message??requestText});
       return completion(fixture.content,{finish_reason:fixture.finish??'stop'});
     }});
     assert.equal(calls,1);
