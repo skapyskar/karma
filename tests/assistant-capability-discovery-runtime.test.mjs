@@ -1415,7 +1415,7 @@ test('Sarvam 105B creation-only repair uses a single strict decision, the same m
   const day=regressionTomorrow(), title='संगीत अभ्यास';
   const request='कल शाम 7 बजे से 8 बजे तक एक बार के लिए संगीत अभ्यास का टास्क बनाओ, टियर बी।';
   const good={title,type:'DAILY',tier:'B',scheduledDate:day,plannedStartTime:`${day}T19:00:00+05:30`,plannedEndTime:`${day}T20:00:00+05:30`};
-  for(const mode of ['text-plan','malformed-plan','ordinary-plan','ordinary-clarify','ordinary-question','text-clarify','wrong-time','extra-step','wrong-title','bad-envelope','condition','metadata','null-field','native-again','malformed-again']){
+  for(const mode of ['text-plan','malformed-plan','ordinary-plan','ordinary-clarify','ordinary-question','text-clarify','wrong-time','extra-step','wrong-title','bad-envelope','condition','metadata','null-field','invalid-repeat-days','native-again','malformed-again']){
     reset();process.env.SARVAM_MODEL='sarvam-105b';fixture.allowCreate=true;fixture.allowDurable=true;
     let native=0,strict=0,discovery=0;
     globalThis.fetch=async(url,init)=>{
@@ -1436,6 +1436,7 @@ test('Sarvam 105B creation-only repair uses a single strict decision, the same m
         assert.deepEqual(body.response_format.json_schema.schema.properties.action.enum,['PLAN','CLARIFY']);
         assert.equal(fixture.savedPlans.length,0,'no invalid plan persisted');
         assert.equal(body.response_format.json_schema.schema.properties.tasks.items.properties.onlyIfAbsent,undefined);
+        assert.equal(body.response_format.json_schema.schema.properties.tasks.items.properties.repeatDays.pattern,undefined,'incompatible regex absent only on strict wire');
         assert.equal(body.response_format.json_schema.schema.properties.tasks.minItems,1);
         if(mode==='text-clarify'||mode==='ordinary-clarify')return response({content:JSON.stringify({action:'CLARIFY',message:'कृपया समय स्पष्ट करें?',tasks:null})});
         if(mode==='malformed-again')return response({content:'{"action":"PLAN",'});
@@ -1447,6 +1448,7 @@ test('Sarvam 105B creation-only repair uses a single strict decision, the same m
         if(mode==='condition')repaired[0].onlyIfAbsent=true;
         if(mode==='metadata')repaired[0].capabilityId='tasks.delete';
         if(mode==='null-field')repaired[0].venue=null;
+        if(mode==='invalid-repeat-days')repaired[0].repeatDays='7';
         return response({content:JSON.stringify({action:'PLAN',message:'',tasks:repaired,...(mode==='bad-envelope'?{extra:true}:{})})});
       }
       if(!body.tools){discovery++;return response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:[title]}]})});}

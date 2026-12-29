@@ -100,7 +100,12 @@ test('creation recovery uses real registered capability schema and excludes mode
   const format=creationRepairFormat(capability,2);
   const taskSchema=format.json_schema.schema.properties.tasks.items;
   const {onlyIfAbsent: ignored,...registered}=capability.tool.parameters.properties;
-  assert.deepEqual(taskSchema.properties,registered);
+  const originalPattern=registered.repeatDays.pattern;
+  assert.equal(typeof originalPattern,'string','registry retains local repeat-day validation');
+  const expectedWire=structuredClone(registered);
+  delete expectedWire.repeatDays.pattern;
+  assert.deepEqual(taskSchema.properties,expectedWire,'only the unsupported wire pattern is removed');
+  assert.equal(capability.tool.parameters.properties.repeatDays.pattern,originalPattern,'wire generation cannot mutate the registry');
   assert.ok(ignored,'fixture uses genuine create_task capability');
   assert.equal(taskSchema.additionalProperties,false);
   assert.deepEqual(taskSchema.required,capability.tool.parameters.required);
@@ -111,9 +116,11 @@ test('creation recovery uses real registered capability schema and excludes mode
   assert.equal(parsed.valid,true);assert.equal(parsed.action,'PLAN');
   assert.deepEqual(parsed.plan.steps,tasks.map((input,index)=>({id:`create-${index+1}`,capabilityId:'tasks.create',input,dependsOn:[]})));
   for(const extra of [{id:'impostor'},{capabilityId:'tasks.delete'},{dependsOn:['prior']},{when:{value:true}},
-    {onlyIfAbsent:true},{accountId:'other'},{title:{$result:{stepId:'other',path:'name'}}},{type:'invented'},{repeatDays:'7'},{tier:'Z'},{title:null}]){
+    {onlyIfAbsent:true},{accountId:'other'},{title:{$result:{stepId:'other',path:'name'}}},{type:'invented'},{repeatDays:'7'},{repeatDays:'1,7'},{repeatDays:'Wednesday'},{tier:'Z'},{title:null}]){
     assert.equal(parseCreationRepair({action:'PLAN',message:'',tasks:[{...tasks[0],...extra},tasks[1]]},capability,2).valid,false,JSON.stringify(extra));
   }
+  assert.equal(parseCreationRepair({action:'PLAN',message:'',tasks:[{...tasks[0],type:'WEEKLY',repeatDays:'1,3,5'},tasks[1]]},capability,2).valid,true);
+  assert.equal(capability.tool.parameters.properties.repeatDays.pattern,originalPattern);
   for(const count of [0,5,-1,NaN])assert.equal(creationRepairFormat(capability,count),undefined);
   assert.equal(creationRepairFormat(ASSISTANT_CAPABILITIES.find(cap=>cap.id==='tasks.search'),1),undefined);
   assert.equal(parseCreationRepair({action:'CLARIFY',message:'Which date?',tasks:null},capability,2).valid,true);

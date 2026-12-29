@@ -12,8 +12,15 @@ export function creationRepairFormat(capability: AssistantCapability | undefined
   // constrained to the exact independently derived literals. This is dynamic
   // evidence, not a fixed sample prompt or an authorization from the model.
   const properties = Object.fromEntries(Object.entries(registered.properties).filter(([key]) => key !== "onlyIfAbsent" &&
-    (!fields || fields.includes(key))).map(([key, schema]) => [key, explicitValues
-      ? { ...(schema as Record<string, unknown>), enum: [explicitValues[key]] } : schema]));
+    (!fields || fields.includes(key))).map(([key, schema]) => {
+      // Sarvam 105B's strict schema endpoint rejects the registered weekday
+      // pattern. Omit only that wire keyword; the original registry is never
+      // changed, and parseCreationRepair validates returned literal input
+      // against its full original schema before creating a workflow proposal.
+      const wireSchema = Object.fromEntries(Object.entries(schema as Record<string, unknown>)
+        .filter(([keyword]) => key !== "repeatDays" || keyword !== "pattern"));
+      return [key, explicitValues ? { ...wireSchema, enum: [explicitValues[key]] } : wireSchema];
+    }));
   if (fields && (fields.some(field => !Object.hasOwn(properties, field)) ||
       (registered.required ?? ["title"]).some(field => !fields.includes(field)))) return undefined;
   const required = fields ?? registered.required ?? ["title"];
