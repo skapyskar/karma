@@ -435,7 +435,14 @@ try {
         throw new Error(`Assistant did not show expected reply for ${JSON.stringify(input)}. Visible messages:\n${visibleMessages}`, { cause: error });
       }
     }
-    await command("Mark my software engineering task done", "Did you mean “Software Engineering Lab”?");
+    await command("Mark my software engineering task done", "No open task named “software engineering” was found. Check its name or sync status. No change was made.");
+    const afterExactRefusal = await assistant.evaluate(async ([uid, id]) => ({
+      task: (await window.sync.getOfflineSnapshot(uid)).tasks.find(row => row.id === id),
+      pending: (await window.db.getOutbox(uid)).filter(row => row.entityId === id),
+    }), [userId, fuzzyTaskId]);
+    assert.equal(afterExactRefusal.task?.completedFrequency, 0);
+    assert.deepEqual(afterExactRefusal.pending, []);
+    await command("Mark software engineering done", "Did you mean “Software Engineering Lab”?");
     const beforeTaskConfirmation = await assistant.evaluate(async ([uid, id]) => ({
       task: (await window.sync.getOfflineSnapshot(uid)).tasks.find(row => row.id === id),
       pending: (await window.db.getOutbox(uid)).filter(row => row.entityId === id),
