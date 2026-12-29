@@ -53,3 +53,14 @@ test('reminder, productivity and routine projections are bounded and do not impl
   assert.match(reply, /Study: Enabled[\s\S]*not execution receipts/);
   assert.doesNotMatch(reply, /private/);
 });
+
+
+test('unscheduled saved backlog detail is distinct from a planned date, and reports zero reward rows honestly', () => {
+  const result = { found: true, task: { ...task, type: 'BACKLOG', tier: 'C', plannedDate: task.scheduledDate, scheduledDate: null, plannedStartTime: null, plannedEndTime: null }, rewardHistory: { events: [], totalEvents: 0, hasMore: false } };
+  const reply = render([{ capabilityId: 'tasks.details.read', result }]);
+  assert.match(reply, /^Showing the retrieved records directly, without an AI-generated summary\./);
+  assert.match(reply, /BACKLOG; Tier C; Open[\s\S]*No saved scheduled date/);
+  assert.match(reply, /Recorded reward events: 0 \(0 on this page\)[\s\S]*No reward events on this page/);
+  assert.doesNotMatch(reply, /2026-12-30/);
+  assert.equal(render([{ capabilityId: 'tasks.details.read', result: { ...result, rewardHistory: { ...result.rewardHistory, hasMore: true } } }]), null);
+});

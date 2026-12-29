@@ -45,9 +45,10 @@ import { untrustedProviderBlock } from "./providerContext";
 import { parseLocalCommand, parseReminderCancellation, recoverLocalActionVerbCorrection } from "./localCommands";
 import { requestBackgroundText } from "./backgroundTextProvider";
 import { explicitWorkflowRequestCancellationId, explicitWorkflowRequestResumeId, workflowCancellationIntent, workflowResumeIntent } from "./workflowCancellation";
-import { reviewAssistantPlan, reviewErrors, reviewAssistantReply, replyReviewErrors, reviewNeedsCorroboration, replyReviewNeedsCorroboration } from "./semanticReview";
+import { reviewAssistantPlan, reviewErrors, reviewAssistantReply, replyReviewErrors, reviewNeedsCorroboration, replyReviewNeedsCorroboration, reviewCategoricalArguments } from "./semanticReview";
 import { renderDeterministicScopedReads } from "./scopedReadFallback";
 import { validateV2IntentLedger, type V2IntentEvidence } from "./intentLedger";
+import { detectCategoricalIntentEvidence, type CategoricalEvidenceCheck } from "./categoricalIntentEvidence";
 import { v2PlannerWireSchema } from "./v2PlannerWire";
 import type { BoundV2Clarification } from "./v2Clarification";
 import { LANGUAGES, SAARAS_LANGUAGES, SARVAM_CHAT_LANGUAGES, isSarvamChatLanguage, isSaarasLanguage, translateSarvamTranscript } from "./sarvamLanguage";
@@ -1214,6 +1215,51 @@ function validatedProviderPlan(value: unknown, capabilities: AssistantCapability
   return validateWorkflowPlan(coalesced.plan, capabilities, authorize);
 }
 
+/** Pin a categorical correction to the exact original graph, including
+ * its targets, references, dependencies, and all other fields. The copied
+ * expected graph is for equality comparison only; it can never be executed. */
+function categoricalGraphFingerprint(plan: ValidatedWorkflowPlan): string {
+  // A harmless regenerated step ID is not a change in target or effect.
+  // Canonicalize only graph IDs and declared result-reference IDs, never
+  // arbitrary user strings or ordinary input values.
+  const ids = new Map(plan.steps.map((item, index) => [item.id, `step-${index + 1}`]));
+  function renameReferences(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(renameReferences);
+    if (!value || typeof value !== "object") return value;
+    const object = value as Record<string, unknown>, ref = jsonObject(object.$result);
+    if (Object.keys(object).length === 1 && ref && typeof ref.stepId === "string" && ids.has(ref.stepId)) {
+      return { $result: { ...ref, stepId: ids.get(ref.stepId) } };
+    }
+    return Object.fromEntries(Object.entries(object).map(([key, child]) => [key, renameReferences(child)]));
+  }
+  return workflowPlanFingerprint({ ...plan, objective: undefined, userConstraints: undefined,
+    steps: plan.steps.map(item => ({ ...item, id: ids.get(item.id) ?? item.id,
+      input: renameReferences(item.input) as Record<string, unknown>,
+      dependsOn: item.dependsOn.map(id => ids.get(id) ?? id),
+      ...(item.when && { when: renameReferences(item.when) as typeof item.when }) })) });
+}
+function expectedCategoricalCorrectionFingerprint(plan: ValidatedWorkflowPlan,
+  replacements: readonly { check: CategoricalEvidenceCheck; expected: string }[]): string | null {
+  const copy = { ...plan, steps: plan.steps.map(item => ({ ...item, input: structuredClone(item.input) })) };
+  for (const { check, expected } of replacements) {
+    const step = copy.steps.find(item => item.id === check.stepId && item.capabilityId === check.capabilityId);
+    const path = check.field.split(".");
+    if (!step || !check.allowedValues.includes(expected) || path.length < 1 ||
+        path.some(part => !/^[a-zA-Z0-9_-]+$/.test(part) || ["__proto__", "constructor", "prototype"].includes(part))) return null;
+    let parent: unknown = step.input;
+    for (const part of path.slice(0, -1)) {
+      if (!parent || typeof parent !== "object" || !Object.hasOwn(parent, part)) return null;
+      parent = (parent as Record<string, unknown>)[part];
+    }
+    const key = path.at(-1);
+    if (!key || !parent || typeof parent !== "object") return null;
+    const record = parent as Record<string, unknown>;
+    if (check.proposedValue === null ? Object.hasOwn(record, key) : record[key] !== check.proposedValue) return null;
+    record[key] = expected;
+  }
+  return categoricalGraphFingerprint(copy);
+}
+
 /** Entity-changing V2 task steps must bind to an actual account-scoped read result. */
 function validateV2TaskEntityBindings(plan: ValidatedWorkflowPlan): string | null {
   const byId = new Map(plan.steps.map(step => [step.id, step]));
@@ -2016,6 +2062,7 @@ The authenticated app bound one current continuation to a pending clarification.
     let planCorrectionUsed = false;
     let textToolCorrectionUsed = false;
     let v2CorrectionUsed = false;
+    let expectedCategoricalGraph: string | null = null;
     // A distinct wire contract for one restoration attempt on the documented
     // 105B structured-output endpoint. This is not the V2 planner or review
     // policy: the existing legacy capability scope and validator still gate it.
@@ -2422,11 +2469,14 @@ The authenticated app bound one current continuation to a pending clarification.
                 "The scoped reads ran, but I couldn't verify a summary before the request stopped. No changes were made.");
               if (!review.ok || replyReviewErrors(review).length) {
                 // The read-plan and its entire scoped result are already
-                // independently admitted. Only a positive but insufficiently
-                // confident narrative review may use a deterministic safe
-                // record rendering. Never show the rejected model text,
-                // retry the read, or render an adverse/invalid review.
-                if (review.ok && completedScopedReads && !review.corroboration && replyReviewNeedsCorroboration(review)) {
+                // independently admitted. A weak positive review or a
+                // fabricated narrative rejection may use direct record
+                // rendering instead of the rejected model text. This does
+                // not validate the narrative or expand the approved read.
+                // Authorization/overbroad/uncertain/invalid reviews still
+                // fail closed, and the read is never repeated.
+                if (review.ok && completedScopedReads && !review.corroboration &&
+                    (replyReviewNeedsCorroboration(review) || review.choice.choice === "fabricated_state_or_effect")) {
                   const fallback = renderDeterministicScopedReads(completedScopedReads,
                     { timeZone: requestTimeZone, languageCode: options.sourceLanguageCode });
                   if (fallback) return withReadScope({ reply: fallback, toolResults });
@@ -2508,6 +2558,53 @@ The authenticated app bound one current continuation to a pending clarification.
           plannerStage = "review";
           if (!authenticatedEvidence) return failure("invalid-intent-ledger", "The authenticated request evidence was unavailable. No action was started.");
           if (signal?.aborted || Date.now() >= turnDeadline) return failure(signal?.aborted ? "cancelled" : "provider-timeout", "The request stopped before plan review. No action was started.");
+          if (expectedCategoricalGraph !== null && categoricalGraphFingerprint(proposed.plan) !== expectedCategoricalGraph) {
+            return failure("categorical-intent-mismatch", "I couldn't preserve the exact requested change and its target. Please restate the complete request. No action was started.");
+          }
+          const categorical = detectCategoricalIntentEvidence(proposed.plan, authenticatedEvidence);
+          if (!categorical.ok) return failure("categorical-intent-unresolved", "Please state the exact options for each requested change in a complete message. No action was started.");
+          if (categorical.checks.length) {
+            // A separate contrastive review resolves canonical registry
+            // choices from the real user source, without seeing the model's
+            // proposed choice. It does not authorize any operation.
+            const choiceReview = await reviewCategoricalArguments({
+              apiKey: process.env.SARVAM_API_KEY?.trim() ?? "", originalRequest: authenticatedEvidence.current,
+              boundClarification: authenticatedEvidence.prior ? { priorRequest: authenticatedEvidence.prior.request, question: authenticatedEvidence.prior.question } : undefined,
+              checks: categorical.checks,
+              signal, timeoutMs: Math.max(1, Math.min(8_000, turnDeadline - Date.now() - 2_000)),
+            });
+            if (signal?.aborted || Date.now() >= turnDeadline) return failure(signal?.aborted ? "cancelled" : "provider-timeout", "The request stopped during categorical review. No action was started.");
+            if (!choiceReview.ok) return failure("categorical-intent-review-unavailable", "I couldn't verify the exact requested options. Please restate the complete request. No action was started.");
+            const mismatches: Array<{check: CategoricalEvidenceCheck; expected: string}> = [];
+            const seen = new Set<string>();
+            for (const finding of choiceReview.findings) {
+              const check = categorical.checks.find(item => item.stepId === finding.stepId && item.field === finding.field);
+              const key = JSON.stringify([finding.stepId, finding.field]);
+              if (!check || seen.has(key)) return failure("categorical-intent-review-unavailable", "The requested option verification was incomplete. Nothing was changed.");
+              seen.add(key);
+              if (finding.disposition === "match") {
+                if (check.proposedValue === null ? finding.expected !== undefined : finding.expected !== check.proposedValue) {
+                  return failure("categorical-intent-review-unavailable", "I couldn't verify the exact requested options. No action was started.");
+                }
+                continue;
+              }
+              if (finding.disposition !== "mismatch" || !finding.expected || !check.allowedValues.includes(finding.expected) ||
+                  finding.expected === check.proposedValue) {
+                return failure("categorical-intent-unresolved", "Please specify the intended options in a complete request. No action was started.");
+              }
+              mismatches.push({ check, expected: finding.expected });
+            }
+            if (seen.size !== categorical.checks.length) return failure("categorical-intent-review-unavailable", "The requested option verification was incomplete. Nothing was changed.");
+            if (mismatches.length) {
+              const expectedGraph = expectedCategoricalCorrectionFingerprint(proposed.plan, mismatches);
+              const feedback = mismatches.map(({check, expected}) => `${check.capabilityId} step ${check.stepId} field ${check.field} must use registered option ${expected}`).join("; ");
+              if (expectedGraph && requestV2Correction(step, "Categorical intent mismatch: " + feedback + ". Correct only these fields; preserve the identical step IDs, graph, targets, references, dependencies and every other input. The original user request remains authoritative.")) {
+                expectedCategoricalGraph = expectedGraph;
+                continue;
+              }
+              return failure("categorical-intent-mismatch", "I couldn't verify the requested option in the plan. Please restate the complete request. No action was started.");
+            }
+          }
           const remainingMs = Math.max(1, Math.min(8_000, turnDeadline - Date.now() - 2_000));
           const review = await reviewAssistantPlan({
             policy: decision?.action === "READ" && proposed.plan.steps.every(item => item.capability.policy === "read" && item.capability.risk === "read" && item.capability.target === "server") ? "read" : "mutation",

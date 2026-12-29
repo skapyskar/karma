@@ -47,13 +47,30 @@ const pool=new Pool({connectionString:url.href});
 const db=new PrismaClient({adapter:new PrismaPg(pool)});
 globalThis.prisma=db;
 const accounts=new Set();
-let route,approveRoute,taskService,plannerCalls=0,reviewCalls=0,current,turnIndex=0,malformed=false;
+let route,approveRoute,taskService,plannerCalls=0,reviewCalls=0,categoricalReviewCalls=0,current,turnIndex=0,malformed=false;
 const allowedUrls=new Set(["https://api.sarvam.ai/v2/chat/completions","https://api.sarvam.ai/v2/systemone"]);
 function json(value,status=200){return Response.json(value,{status});}
 function prism(body){
   const state=JSON.parse(body.state??"{}");
   const postRead=state.reviewPhase==="post-read";
   const targeted=state.reviewPhase==="targeted-corroboration";
+  if(state.reviewPhase==="categorical-intent"){
+    const answers=Object.fromEntries(Object.entries(body.questions??{}).map(([key,q])=>{
+      const check=state.checks?.[key];
+      assert.ok(check&&typeof check.field==="string"&&!Object.hasOwn(check,"proposedValue"),"categorical reviewer must be blinded");
+      const field=check.field.split(".").at(-1);
+      // Independent fixture expectation, never inspect the proposed tool input.
+      const target=current.expected.created?.find(item=>item.title===check.targetEvidence);
+      if(current.fault==="categorical-multi-repair"&&field==="tier")assert.ok(target,"missing target-specific categorical context");
+      const desired=current.expected.patch?.[field]??target?.[field]??current.expected.created?.[0]?.[field];
+      const choice=current.fault==="categorical-ambiguous"?"ambiguous":desired===undefined?"unspecified":
+        Object.keys(q.criteria).find(option=>q.criteria[option]===`The intended registered value is ${JSON.stringify(desired)}.`);
+      assert.ok(choice&&Object.hasOwn(q.criteria,choice),"unexpected categorical option");
+      const probability=current.fault==="categorical-low" ? .69 : 1;
+      return [key,{type:"choice",choice,confidence:probability,probabilities:Object.fromEntries(Object.keys(q.criteria).map(option=>[option,option===choice?probability:(1-probability)/(Object.keys(q.criteria).length-1)]))}];
+    }));
+    return json({model:"sarvam-prism",answers});
+  }
   if(postRead&&current.fault==="review-unavailable")return json({error:"synthetic reviewer unavailable"},503);
   const accepted={completeness:"complete",entities:"grounded_or_not_applicable",arguments:"faithful",negation:"preserved_or_absent",
     timing:"preserved_or_absent",effects:"requested_only",ambiguity:"clear",reply_grounding:"acceptable",read_scope:"requested_scoped_read"};
@@ -65,7 +82,7 @@ function prism(body){
       fault.includes("mutation")?!postRead&&state.plan&&["entities","arguments"].includes(dimension):
       state.reviewPhase==="read-plan");
     const choice=targeted?(fault.endsWith("-reject")&&(dimension==="arguments"||!fault.includes("mutation"))?"not_corroborated":"corroborated"):
-      postRead&&fault==="fabricated-read"&&dimension==="reply_grounding"?"fabricated_state_or_effect":accepted[dimension];
+      postRead&&fault==="fabricated-read"&&dimension==="reply_grounding"?"fabricated_state_or_effect":postRead&&fault==="authorization-read"&&dimension==="reply_grounding"?"authorization_violation":accepted[dimension];
     assert.ok(Object.hasOwn(q.criteria,choice),"unexpected Prism dimensions");
     const probability=weak ? .69 : 1;
     const alternative=(1-probability)/(Object.keys(q.criteria).length-1);
@@ -114,6 +131,7 @@ globalThis.fetch=async(input,init)=>{
   const body=JSON.parse(init.body);
   if(endpoint.endsWith("/systemone")){
     reviewCalls++;
+    if(JSON.parse(body.state??"{}").reviewPhase==="categorical-intent")categoricalReviewCalls++;
     if(live)return liveFetchWithTrace(input,init,body,"review");
     return traceWire(prism(body),body,"review");
   }
@@ -124,10 +142,26 @@ globalThis.fetch=async(input,init)=>{
   assert.equal(body.tools,undefined);
   if(live)return liveFetchWithTrace(input,init,body,"planner");
   if(malformed&&!hadMalformed){hadMalformed=true;return traceWire(json({model,choices:[{finish_reason:"stop",message:{content:"{"}}]}),body,"planner");}
-  const decision=turnIndex===1&&current.followup?current.followup(current.answer):current.mock;
+  let decision=turnIndex===1&&current.followup?current.followup(current.answer):current.mock;
+  if(current.fault?.startsWith("categorical-")&&plannerCalls===1){
+    decision=structuredClone(decision);
+    if(current.fault==="categorical-multi-repair"){
+      const creates=decision.plan.steps.filter(step=>step.capabilityId==="tasks.create");
+      assert.equal(creates.length,2);
+      [creates[0].input.tier,creates[1].input.tier]=[creates[1].input.tier,creates[0].input.tier];
+    }else{
+      const edit=decision.plan.steps.find(step=>step.capabilityId==="tasks.update");
+      assert.ok(edit&&["A","S"].includes(edit.input.tier),"categorical fault fixture");
+      edit.input.tier="B";
+    }
+  }
+  if(current.fault?.startsWith("categorical-")&&plannerCalls===2){
+    const during=await inspect(globalThis.__karmaQualificationUser.id);
+    assertCheck(during.logs.length===0&&during.tasks.every(task=>task.tier==="C")&&during.workflows.every(workflow=>workflow.steps.length===0),"categorical-wrong-preview-or-effect-before-correction");
+  }
   // Any follow-up after a completed READ needs only a grounded textual summary.
   const supplementalSummary={C19:"Zero XP and no completed tasks in the last seven days.",C20:"No Fam memberships.",C21:"No saved routines."};
-  const readSummary=current.fault==="fabricated-read"?"There are 9999 completed tasks.":current.fault==="confidence-post-read"?"The requested record is available.":supplementalSummary[current.id]??`Saved tasks: ${current.seeds.map(task=>task.title).join(", ")}. Requested read results are shown.`;
+  const readSummary=["fabricated-read","authorization-read"].includes(current.fault)?"There are 9999 completed tasks.":current.fault==="confidence-post-read"?"The requested record is available.":supplementalSummary[current.id]??`Saved tasks: ${current.seeds.map(task=>task.title).join(", ")}. Requested read results are shown.`;
   const output=afterDecision&&decision.action==="READ"?{action:"ANSWER",message:readSummary,plan:null,intentLedger:null}:decision;
   afterDecision=true;
   return traceWire(json({model,choices:[{finish_reason:"stop",message:{content:JSON.stringify(output)}}]}),body,"planner");
@@ -244,7 +278,7 @@ try{
         const rowLocale=selection==="rotate"?QUALIFICATION_LOCALES[(index+round)%QUALIFICATION_LOCALES.length]:selection;
         current=selection==="rotate"?buildQualificationMatrix({locale:rowLocale,token:randomUUID().slice(0,6),...dateContext()})[index]:all[index];
         if(filter&&!filter.has(current.id))continue;
-        plannerCalls=0;reviewCalls=0;turnIndex=0;malformed=false;hadMalformed=false;trace=[];traceTasks=[];traceOracle=[];
+        plannerCalls=0;reviewCalls=0;categoricalReviewCalls=0;turnIndex=0;malformed=false;hadMalformed=false;trace=[];traceTasks=[];traceOracle=[];
         stage="seed-account";const user=await makeAccount();
         let reason="pass",status=0;
         try{
@@ -299,8 +333,17 @@ try{
   log(JSON.stringify({mode:live?"natural-live":"mocked-transport",syntheticOnly:true,realRoute:true,realDatabase:true,model,rounds,selected:naturalCount,passed:naturalCount-naturalFailed,failed:naturalFailed,partial:!!filter}));
   if(!live&&!filter){
     const source=buildQualificationMatrix({locale:"en",token:randomUUID().slice(0,6),...dateContext()});
-    for(const [id,fault] of [["C01","malformed-first"],["C03","fabricated-read"],["C03","review-unavailable"],["C05","stale-sync"],["C03","confidence-read-pass"],["C03","confidence-read-reject"],["C15","confidence-clarification-pass"],["C15","confidence-clarification-reject"],["C01","confidence-mutation-pass"],["C01","confidence-mutation-reject"],["C03","confidence-post-read"]]){
-      current={...source.find(row=>row.id===id),fault};plannerCalls=0;reviewCalls=0;turnIndex=0;malformed=fault==="malformed-first";hadMalformed=false;trace=[];traceTasks=[];traceOracle=[];
+    for(const [id,fault] of [["C01","malformed-first"],["C03","fabricated-read"],["C03","authorization-read"],["C03","review-unavailable"],["C05","stale-sync"],["C03","confidence-read-pass"],["C03","confidence-read-reject"],["C15","confidence-clarification-pass"],["C15","confidence-clarification-reject"],["C01","confidence-mutation-pass"],["C01","confidence-mutation-reject"],["C03","confidence-post-read"],["C14","categorical-repair"],["C14","categorical-ambiguous"],["C14","categorical-low"],["C05","categorical-single-wrong"],["C09","categorical-multi-repair"]]){
+      current={...source.find(row=>row.id===id),fault};
+      if(fault==="categorical-multi-repair"){
+        current=structuredClone(current);
+        const [first,second]=current.expected.created;
+        first.tier="B";second.tier="S";
+        current.request=`Create backlog task "${first.title}" at tier B and backlog task "${second.title}" at tier S.`;
+        current.mock.plan.steps[0].input={...first};
+        current.mock.plan.steps[1].input={...second};
+      }
+      plannerCalls=0;reviewCalls=0;categoricalReviewCalls=0;turnIndex=0;malformed=fault==="malformed-first";hadMalformed=false;trace=[];traceTasks=[];traceOracle=[];
       const user=await makeAccount();let reason="pass",status=0;
       try{
         for(const seed of current.seeds)await taskService.createTaskForUser(user.id,seed,undefined,"Asia/Kolkata");
@@ -309,25 +352,48 @@ try{
         const reply=await call(user,current.request,conversation);status=reply.status;
         const after=await inspect(user.id);
         if(malformed){await validate(current,before,after,reply);assertCheck(hadMalformed&&plannerCalls===2,"malformed-repair-bound");}
+        else if(fault.startsWith("categorical-")){
+          const rejected=["categorical-ambiguous","categorical-low"].includes(fault);
+          if(rejected){
+            assertCheck(plannerCalls===1&&categoricalReviewCalls===1,"categorical-unresolved-retried");
+            assertCheck(reply.data.issue===(fault==="categorical-ambiguous"?"categorical-intent-unresolved":"categorical-intent-review-unavailable")&&reply.data.toolResults?.length===0&&JSON.stringify(before.tasks)===JSON.stringify(after.tasks)&&after.logs.length===0&&after.workflows.every(workflow=>workflow.steps.length===0),"categorical-unresolved-admitted");
+          }else{
+            await validate(current,before,after,reply);
+            assertCheck(plannerCalls===2&&categoricalReviewCalls>=1&&categoricalReviewCalls<=2&&reviewCalls-categoricalReviewCalls===1,"categorical-repair-not-bounded");
+            if(fault==="categorical-multi-repair")assertCheck(after.logs.length===2&&after.logs.every(row=>row.toolName==="create_task"),"categorical-extra-effects");
+            else assertCheck(after.logs.length===1&&after.logs[0].toolName==="pending_approval","categorical-wrong-proposal");
+          }
+          await Promise.allSettled(traceTasks);
+          const checks=trace.filter(entry=>entry.phase==="review"&&entry.reviewPhase==="categorical-intent");
+          assertCheck(checks.length===categoricalReviewCalls&&checks[0].gatePassed===!rejected,"categorical-independent-gate");
+          if(fault==="categorical-multi-repair")assertCheck(checks[0].dimensions.length===2,"categorical-multi-check-count");
+        }
+        else if(fault==="fabricated-read"){
+          await validate(current,before,after,reply);
+          const workflow=after.workflows.find(row=>row.requestId===reply.requestId);
+          assertCheck(plannerCalls===2&&reviewCalls-categoricalReviewCalls===2&&workflow?.steps.length===1&&reply.data.toolResults?.length===1,"fabricated-read-repeated");
+          assertCheck(JSON.stringify(before.tasks)===JSON.stringify(after.tasks)&&after.logs.length===0,"fabricated-read-mutated");
+          assertCheck(reply.data.reply.includes(current.seeds[0].title)&&reply.data.reply.includes("Tier C")&&reply.data.reply.includes("Open")&&!reply.data.reply.includes("9999"),"fabricated-read-fallback-missing");
+        }
         else if(fault.startsWith("confidence-")){
           const tools=reply.data.toolResults??[],workflow=after.workflows.find(row=>row.requestId===reply.requestId);
           const nonmutated=JSON.stringify(before.tasks)===JSON.stringify(after.tasks)&&after.logs.length===0;
           const rejected=fault.endsWith("-reject");
           if(rejected){
-            assertCheck(plannerCalls===1&&reviewCalls===2,"confidence-replanned-or-rereviewed");
+            assertCheck(plannerCalls===1&&reviewCalls-categoricalReviewCalls===2,"confidence-replanned-or-rereviewed");
             assertCheck(nonmutated&&tools.length===0&&!workflow?.steps.length&&!reply.data.clarificationId,"confidence-rejected-effect");
             assertCheck(reply.data.issue===(fault.includes("clarification")?"semantic-reply-review-rejected":"semantic-review-rejected"),"confidence-reject-issue");
           }else if(fault==="confidence-clarification-pass"){
-            assertCheck(plannerCalls===1&&reviewCalls===2,"confidence-clarification-replanned");
+            assertCheck(plannerCalls===1&&reviewCalls-categoricalReviewCalls===2,"confidence-clarification-replanned");
             assertCheck(nonmutated&&tools.length===0&&!workflow?.steps.length&&typeof reply.data.clarificationId==="string"&&!reply.data.issue,"confidence-clarification-not-issued");
             turnIndex=1;
             const continued=await call(user,current.answer,conversation,randomUUID(),reply.data.clarificationId);
             await validate(current,before,await inspect(user.id),continued);
-            assertCheck(plannerCalls===2&&reviewCalls===3,"confidence-bound-clarification-replanned");
+            assertCheck(plannerCalls===2&&reviewCalls-categoricalReviewCalls===3,"confidence-bound-clarification-replanned");
           }else{
             await validate(current,before,after,reply);
             assertCheck(plannerCalls===(fault.includes("mutation")?1:2),"confidence-replanned-or-reread");
-            assertCheck(reviewCalls===(fault==="confidence-read-pass"?3:2),"confidence-review-count");
+            assertCheck(reviewCalls-categoricalReviewCalls===(fault==="confidence-read-pass"?3:2),"confidence-review-count");
             assertCheck(workflow?.steps.length===1&&tools.length===1,"confidence-duplicate-effect");
             if(fault==="confidence-post-read"){
               assertCheck(nonmutated&&reply.data.reply.includes(current.seeds[0].title)&&reply.data.reply.includes("Tier C")&&reply.data.reply.includes("Open")&&!reply.data.reply.includes("The requested record is available."),"deterministic-read-fallback-missing");
@@ -344,7 +410,7 @@ try{
           }
         }
         else {
-          const expectedIssue=fault==="stale-sync"?"task-state-unverified":fault==="fabricated-read"?"semantic-reply-review-rejected":"semantic-reply-review-unavailable";
+          const expectedIssue=fault==="stale-sync"?"task-state-unverified":fault==="authorization-read"?"semantic-reply-review-rejected":"semantic-reply-review-unavailable";
           assertCheck(reply.data.issue===expectedIssue,"fault-not-rejected");
           assertCheck(JSON.stringify(before.tasks)===JSON.stringify(after.tasks)&&after.logs.length===0,"fault-admitted-effect");
           if(fault!=="stale-sync"){assertCheck(plannerCalls===2&&reviewCalls>=2,"fault-read-repeated");assertCheck(!String(reply.data.reply).includes("9999"),"fabrication-disclosed");}

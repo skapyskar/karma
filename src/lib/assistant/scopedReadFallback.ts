@@ -51,6 +51,7 @@ function taskLine(row: Obj, options: RenderOptions, t: Label, details = false): 
   if (oneOf(row.category, CATEGORIES)) facts.push(row.category);
   const scheduledDay = day(row.occurrenceDate ?? row.scheduledDate);
   if (scheduledDay) facts.push(`${row.virtualHabitOccurrence === true ? t("Habit occurrence", "आदत का दिन") : t("Scheduled", "निर्धारित")}: ${scheduledDay}`);
+  else if (details && row.scheduledDate === null && row.type !== "WEEKLY") facts.push(t("No saved scheduled date", "कोई सहेजी गई नियत तारीख नहीं"));
   if (row.type === "WEEKLY" && typeof row.repeatDays === "string" && /^[0-6](?:,[0-6]){0,6}$/.test(row.repeatDays)) {
     const shortDays = [t("Sun", "रवि"), t("Mon", "सोम"), t("Tue", "मंगल"), t("Wed", "बुध"), t("Thu", "गुरु"), t("Fri", "शुक्र"), t("Sat", "शनि")];
     facts.push(`${t("Repeats", "दोहराव")}: ${row.repeatDays.split(",").map(v => shortDays[Number(v)]).join(", ")}`);
@@ -95,16 +96,18 @@ function renderOne(read: CompletedScopedRead, options: RenderOptions, t: Label):
       const task = obj(r.task), rewards = obj(r.rewardHistory);
       if (!task || !rewards) return null;
       const line = taskLine(task, options, t, true);
-      if (!line || !int(rewards.totalEvents)) return null;
+      if (!line || !int(rewards.totalEvents) || !Array.isArray(rewards.events) || rewards.events.length > MAX_ROWS ||
+          rewards.events.length > rewards.totalEvents || (rewards.hasMore === true && rewards.events.length >= rewards.totalEvents)) return null;
       const events = projectedPage(rewards.events, rewards.hasMore, t, row => {
         const d = day(row.day);
         return d && int(row.xp) && int(row.coins) && int(row.ticks) && typeof row.finished === "boolean" && oneOf(row.tier, TIERS)
           ? `• ${d}: ${row.xp} XP, ${row.coins} ${t("coins", "सिक्के")}, ${row.ticks} ${t("ticks", "टिक")}; ${t("Tier", "टियर")} ${row.tier}; ${row.finished ? t("finished", "पूरा") : t("not finished", "अधूरा")}` : null;
       });
       if (!events) return null;
-      return [t("Task details", "काम का विवरण"), line, plain(task.description, 2000) && task.descriptionTruncated !== true ? `${t("Description", "विवरण")}: ${task.description}` : "",
+      if (!rewards.events.length) events[0] = t("No reward events on this page.", "इस पेज पर कोई पुरस्कार रिकॉर्ड नहीं है।");
+      return [t("Task details", "काम का विवरण"), scopeLabel(read.input, t), line, plain(task.description, 2000) && task.descriptionTruncated !== true ? `${t("Description", "विवरण")}: ${task.description}` : "",
         t("Selected saved fields only; some text may be omitted or truncated.", "केवल चुने हुए सहेजे गए विवरण; कुछ पाठ छोड़ा या काटा जा सकता है।"),
-        `${t("Recorded reward events", "दर्ज पुरस्कार")}: ${rewards.totalEvents}`, ...events].filter(Boolean).join("\n");
+        `${t("Recorded reward events", "दर्ज पुरस्कार")}: ${rewards.totalEvents} (${rewards.events.length} ${t("on this page", "इस पेज पर")})`, ...events].filter(Boolean).join("\n");
     }
     case "fam.memberships.read": {
       if (typeof r.found !== "boolean" || !Array.isArray(r.memberships) || r.found !== (r.memberships.length > 0) || r.ambiguous === true || r.memberships.length > MAX_ROWS) return null;

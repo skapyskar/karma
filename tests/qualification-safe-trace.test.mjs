@@ -55,3 +55,11 @@ test("focused review reports only corroboration labels and fixed review kind",()
   assert.equal(summarizeReviewWire(result("not_corroborated"),request).gatePassed,false);
   assert.doesNotMatch(JSON.stringify(pass),new RegExp(secret));
 });
+
+test("categorical trace emits only generic option index and no source or target",()=>{
+  const request={state:JSON.stringify({reviewPhase:"categorical-intent",source:{current:secret},checks:{categorical_0:{field:"tier",targetEvidence:secret}}}),questions:{categorical_0:{criteria:{option_0:secret,option_1:"known",ambiguous:"unclear",unspecified:"none"}}}};
+  const response=choice=>({model:"sarvam-prism",answers:{categorical_0:{type:"choice",choice,confidence:1,probabilities:Object.fromEntries(Object.keys(request.questions.categorical_0.criteria).map(key=>[key,key===choice?1:0]))}}});
+  const trace=summarizeReviewWire(response("option_1"),request);
+  assert.equal(trace.reviewPhase,"categorical-intent");assert.equal(trace.gatePassed,true);assert.equal(trace.dimensions[0].choice,"option_1");assert.equal(trace.comparisonPerformedByApp,true);assert.doesNotMatch(JSON.stringify(trace),new RegExp(secret));
+  assert.equal(summarizeReviewWire(response("ambiguous"),request).gatePassed,false);
+});

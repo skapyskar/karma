@@ -1719,3 +1719,69 @@ test('ambiguous, conflicting, negated or compound weekly requests cannot obtain 
     assert.equal(result.toolResults.some(row=>row.tool==='create_task'&&row.ok),false,message);
   }
 });
+
+for(const mode of ["corrected","removed-field","changed-target","ambiguous","low"]) test("V2 categorical contrastive review "+mode+" preserves exact graph and effects",async()=>{
+  reset();fixture.allowCreate=true;fixture.allowDurable=true;fixture.routeProvider="sarvam";
+  const oldV2=process.env.KARMA_ASSISTANT_V2;
+  process.env.KARMA_ASSISTANT_V2="true";process.env.SARVAM_MODEL="sarvam-105b";
+  const request='Create "Sketch revision" task at tier B. No, tier S instead.';
+  let planners=0, categoricalReviews=0, ordinaryReviews=0;
+  try{
+    globalThis.fetch=async(url,init)=>{
+      const body=JSON.parse(init.body);
+      assert.deepEqual(fixture.reads,[],"no read or write may occur before every gate");
+      assert.deepEqual(fixture.savedPlans,[],"no plan may be bound before every gate");
+      if(String(url).endsWith("/v2/systemone")){
+        const state=JSON.parse(body.state);
+        if(state.reviewPhase==="categorical-intent"){
+          categoricalReviews++;
+          assert.equal(state.source.current,request);
+          assert.doesNotMatch(JSON.stringify(state),/proposedValue|intentLedger|stepId/);
+          assert.deepEqual(Object.keys(body.questions),["categorical_0"]);
+          const questions=body.questions.categorical_0.criteria;
+          const expected=Object.keys(questions).find(key=>questions[key].includes('"S"'));
+          assert.ok(expected);
+          const choice=mode==="ambiguous"?"ambiguous":expected,p=mode==="low"?.7:.96;
+          return Response.json({model:"sarvam-prism",answers:{categorical_0:{type:"choice",choice,confidence:.95,
+            probabilities:Object.fromEntries(Object.keys(questions).map(key=>[key,key===choice?p:(1-p)/(Object.keys(questions).length-1)]))}}});
+        }
+        ordinaryReviews++;
+        assert.equal(mode,"corrected");
+        assert.equal(state.plan.steps[0].input.tier,"S");
+        assert.equal(state.plan.steps[0].input.title,"Sketch revision");
+        return fixturePrismReview();
+      }
+      planners++;
+      if(planners===2){
+        assert.match(body.messages[0].content,/Categorical intent mismatch.*tasks.create step original field tier must use registered option S/);
+        assert.equal(body.messages.at(-1).content,`User request: ${request}`);
+      }
+      const id=planners===1?"original":"regenerated";
+      const input={title:planners===2&&mode==="changed-target"?"Other target":"Sketch revision",
+        ...(planners===2&&mode==="removed-field"?{}:{tier:planners===1?"B":"S"})};
+      return strictResponse({tool_calls:[toolCall("execute_workflow_plan",{action:"PLAN",
+        intentLedger:{requested:[{id:"r1",capabilityId:"tasks.create",evidenceSource:"current",stepId:id}],prerequisites:[]},
+        plan:{version:1,objective:"Synthetic correction",userConstraints:[],constraints:{maxSteps:8,validateAllBeforeExecution:true},
+          steps:[{id,capabilityId:"tasks.create",input,dependsOn:[]}]}})]});
+    };
+    const post=await interactivePost(new Request("https://example.invalid/api/assistant/chat",{method:"POST",
+      headers:{"Content-Type":"application/json","X-Karma-Account":"account-a"},body:JSON.stringify({message:request,scene,history:[],requestId:"categorical-"+mode})}));
+    const result=await post.json();
+    assert.equal(post.status,200,JSON.stringify(result));
+    if(mode==="corrected"){
+      assert.equal(result.issue,undefined,JSON.stringify(result));
+      assert.equal(planners,2);
+      assert.equal(categoricalReviews,2);
+      assert.equal(ordinaryReviews,1);
+      assert.equal(fixture.reads.length,1);
+      assert.equal(fixture.reads[0].args.tier,"S");
+      assert.equal(fixture.reads[0].args.title,"Sketch revision");
+      assert.ok(result.toolResults.some(item=>item.tool==="create_task"&&item.logId));
+    }else{
+      assert.equal(result.issue,mode==="ambiguous"?"categorical-intent-unresolved":mode==="low"?"categorical-intent-review-unavailable":"categorical-intent-mismatch",JSON.stringify(result));
+      assert.equal(categoricalReviews,1);assert.equal(ordinaryReviews,0);
+      assert.equal(planners,["ambiguous","low"].includes(mode)?1:2);
+      assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
+    }
+  }finally{if(oldV2===undefined)delete process.env.KARMA_ASSISTANT_V2;else process.env.KARMA_ASSISTANT_V2=oldV2;}
+});

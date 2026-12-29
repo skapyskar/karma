@@ -1996,7 +1996,7 @@ test("V2 PLAN containing only reads still requires comprehensive semantic review
   assert.deepEqual(result.toolResults, []);
 });
 
-for(const mode of ["fallback","adverse","unavailable","unsupported"]) test("V2 scoped read " + mode + " uses one actual read and no unchecked model text", async () => {
+for(const mode of ["fallback","fabricated-narrative","authorization-adverse","unavailable","unsupported"]) test("V2 scoped read " + mode + " uses one actual read and no unchecked model text", async () => {
   process.env.KARMA_ASSISTANT_V2="true";process.env.SARVAM_MODEL="sarvam-105b";process.env.SARVAM_API_KEY="synthetic-sarvam";
   const request="List my open tasks.", title="Synthetic चित्रकला", forbiddenText="Unverified model narrative";
   let reads=0, calls=0, planReviews=0, replyReviews=0;
@@ -2008,7 +2008,7 @@ for(const mode of ["fallback","adverse","unavailable","unsupported"]) test("V2 s
       if(body.questions.read_scope){planReviews++;assert.equal(reads,0);return prismReadApproved(body);}
       assert.ok(body.questions.reply_grounding);replyReviews++;assert.equal(reads,1);
       if(mode==="unavailable")return Response.json({error:"Synthetic reviewer unavailable"},{status:503});
-      const choice=mode==="adverse"?"fabricated_state_or_effect":"acceptable", options=Object.keys(body.questions.reply_grounding.criteria), probability=mode==="adverse"?.95:.7;
+      const choice=mode==="fabricated-narrative"?"fabricated_state_or_effect":mode==="authorization-adverse"?"authorization_violation":"acceptable", options=Object.keys(body.questions.reply_grounding.criteria), probability=choice!=="acceptable"?.95:.7;
       return Response.json({model:"sarvam-prism",answers:{reply_grounding:{type:"choice",choice,confidence:.95,
         probabilities:Object.fromEntries(options.map(k=>[k,k===choice?probability:(1-probability)/(options.length-1)]))}}});
     }
@@ -2022,7 +2022,7 @@ for(const mode of ["fallback","adverse","unavailable","unsupported"]) test("V2 s
   const result=await actualRunAssistantTurn("account",request,scene,[],undefined,undefined,undefined,[],undefined,undefined,"sarvam");
   assert.equal(reads,1);assert.equal(calls,2);assert.equal(planReviews,1);assert.equal(replyReviews,1);
   assert.doesNotMatch(result.reply,/Unverified model narrative|private-test-id|private-note/);
-  if(mode==="fallback") {
+  if(mode==="fallback"||mode==="fabricated-narrative") {
     assert.equal(result.issue,undefined,JSON.stringify(result));
     assert.ok(result.reply.includes(title));
   } else {

@@ -127,3 +127,20 @@ test('proactive rule listing is bounded, account-scoped and does not disclose no
  const result=await readProactiveRules(client,'account-a');assert.equal(result.rules.length,20);assert.equal(result.mayBeTruncated,true);assert.deepEqual(result.rules[0].weekdays,[1,2]);assert.doesNotMatch(JSON.stringify(result),/private/);assert.match(result.message,/does not prove/);
  const controller=new AbortController();controller.abort();await assert.rejects(readProactiveRules(client,'account-a',controller.signal),/cancelled/);assert.equal(calls,1);
 });
+
+const { renderDeterministicScopedReads: render } = await import('../src/lib/assistant/scopedReadFallback.ts');
+
+test('real task-details read projection for an unscheduled backlog with zero rewards is usable without model narration', async () => {
+  const row = { title: 'Sketch अभ्यास 37bc', description: null, venue: null, type: 'BACKLOG', tier: 'C', category: 'LIFE',
+    plannedDate: new Date('2026-12-30T00:00:00.000Z'), plannedStartTime: null, plannedEndTime: null, scheduledDate: null,
+    deadline: null, deadlineTime: null, repeatDays: null, allocatedDuration: null, frequency: 1, completedFrequency: 0,
+    isCompleted: false, isSkipped: false, version: 1, rewards: [], _count: { rewards: 0 } };
+  const result = await readTaskDetails({ task: { findMany: async query => { assert.equal(query.where.userId, 'account-private'); return [row]; } } }, 'account-private', row.title, 'all', 'all');
+  const reply = render([{ capabilityId: 'tasks.details.read', input: { title: row.title, list: 'all', status: 'all' }, result }], { timeZone: 'Asia/Kolkata' });
+  assert.match(reply, /^Showing the retrieved records directly, without an AI-generated summary\./);
+  assert.match(reply, /Sketch अभ्यास 37bc \(BACKLOG; Tier C; Open/);
+  assert.match(reply, /No saved scheduled date/);
+  assert.match(reply, /Recorded reward events: 0 \(0 on this page\)[\s\S]*No reward events on this page/);
+  assert.doesNotMatch(reply, /2026-12-30|account-private|version/);
+  assert.equal(render([{ capabilityId: 'tasks.details.read', result: { ...result, rewardHistory: { events: [], totalEvents: 0, hasMore: true } } }]), null);
+});
