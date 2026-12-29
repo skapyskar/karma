@@ -18,12 +18,12 @@ const stubs={
       f.calls.push({userId,message,scene,options});
       if(f.pauseMessage===message) {
         await new Promise(resolve=>{f.releaseOld=resolve;});
-        const question="Which day?";
-        return {reply:question,toolResults:[],pendingIntent:{accountId:userId,turnId:requestId,question,planDigest:"a".repeat(64),expiresAt:new Date(Date.now()+900000).toISOString()}};
+        const question=f.categorical?"Choose one listed tier: B or S. Reply only one option.":"Which day?";
+        return {reply:question,toolResults:[],pendingIntent:{accountId:userId,turnId:requestId,question,planDigest:"a".repeat(64),expiresAt:new Date(Date.now()+900000).toISOString(),...(f.categorical&&{categorical:f.categorical})}};
       }
       if(f.clarify){
-        const question="Which day?";
-        return {reply:question,toolResults:[],pendingIntent:{accountId:userId,turnId:requestId,question,planDigest:"a".repeat(64),expiresAt:new Date(Date.now()+900000).toISOString()}};
+        const question=f.categorical?"Choose one listed tier: B or S. Reply only one option.":"Which day?";
+        return {reply:question,toolResults:[],pendingIntent:{accountId:userId,turnId:requestId,question,planDigest:"a".repeat(64),expiresAt:new Date(Date.now()+900000).toISOString(),...(f.categorical&&{categorical:f.categorical})}};
       }
       return {reply:"Response without app actions",toolResults:[]};
     }
@@ -70,7 +70,7 @@ registerHooks({resolve(s,c,n){
   return n(s,c);
 }});
 const {handleAssistantChat}=await import("../src/lib/assistant/chatRoute.ts");
-function reset(){f.accountId="account-a";f.workflows=[];f.events=[];f.calls=[];f.v2=true;f.clarify=true;f.pauseMessage=undefined;f.releaseOld=undefined;}
+function reset(){f.accountId="account-a";f.workflows=[];f.events=[];f.calls=[];f.v2=true;f.clarify=true;f.pauseMessage=undefined;f.releaseOld=undefined;f.categorical=undefined;}
 const conversationId="conversation-a";
 async function post(message,fields={},mode="interactive"){
   const body={message,requestId:randomUUID(),history:[],...fields};
@@ -168,4 +168,33 @@ test("restrictive V2 mode assertion refuses rollback before provider or workflow
   f.v2=true;
   assert.equal((await post("Hello",{requireV2:true})).status,200);
   assert.equal(f.calls.length,2);
+});
+
+test("typed categorical selection must be one exact listed option before any provider call",async()=>{
+  const metadata={kind:"categorical-option-v1",capabilityId:"tasks.update",stepIndex:1,field:"tier",
+    options:["B","S"],graphFingerprint:"c".repeat(64)};
+  for(const bad of ["A","S or B","S then delete Gym","Tier S","s","S."]){
+    reset();f.categorical=metadata;
+    const issued=await post("Change Gym to B, then S.",{conversationId});
+    assert.equal(issued.status,200);
+    assert.equal(Object.hasOwn(issued.body,"pendingIntent"),false);
+    assert.equal(Object.hasOwn(issued.body,"categorical"),false);
+    const token=issued.body.clarificationId;
+    f.clarify=false;
+    const rejected=await post(bad,{conversationId,clarificationId:token});
+    assert.equal(rejected.status,400);
+    assert.equal(rejected.body.issue,"categorical-clarification-choice-required");
+    assert.equal(f.calls.length,1);
+    const consumed=f.events.find(e=>e.code==="assistant_v2_clarification_consumed");
+    assert.ok(consumed);
+    assert.equal(Object.hasOwn(consumed.detailsJson,"categorical"),false);
+    assert.equal((await post("S",{conversationId,clarificationId:token})).status,409);
+    assert.equal(f.calls.length,1);
+  }
+  reset();f.categorical=metadata;
+  const issued=await post("Change Gym to B, then S.",{conversationId});
+  f.clarify=false;
+  assert.equal((await post(" S ",{conversationId,clarificationId:issued.body.clarificationId,
+    boundClarification:{categorical:{...metadata,options:["A"]}}})).status,200);
+  assert.deepEqual(f.calls[1].options.boundClarification.categorical,metadata);
 });

@@ -18,7 +18,7 @@ import { beginAssistantWorkflow, classifyAssistantWorkflowOutcome, transitionAss
 import { assistantAdmissionIssue, AssistantAdmissionExpired, ASSISTANT_SERVER_BUDGET_MS } from "@/lib/assistant/requestDeadline";
 import { validateWeeklyAvailabilityProfile } from "@/lib/assistant/weeklyAvailability";
 import { assistantV2Enabled } from "./sarvamConfig";
-import { clarificationTokenHash, makePendingV2Clarification, type BoundV2Clarification } from "./v2Clarification";
+import { clarificationTokenHash, makePendingV2Clarification, parseCategoricalClarificationChoice, type BoundV2Clarification } from "./v2Clarification";
 import { admitV2ConversationTurn, persistV2ConversationClarification } from "./v2ClarificationStore";
 
 /** Dedicated route wrappers select the mode; body and headers cannot enable tools. */
@@ -238,6 +238,10 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
         if (sensitiveContinuation) {
           await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","clarification_sensitive_action_blocked",{issue:"sensitive-action-blocked"});
           return NextResponse.json({error:sensitiveContinuation,issue:"sensitive-action-blocked",workflowId},{status:400});
+        }
+        if (claimed.categorical && parseCategoricalClarificationChoice(claimed.categorical,parsed.value.message) === null) {
+          await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","categorical_clarification_unresolved",{issue:"categorical-clarification-choice-required"});
+          return NextResponse.json({error:"That answer did not specify exactly one listed option. No action was started. Please restate the complete request.",issue:"categorical-clarification-choice-required",workflowId},{status:400});
         }
         boundClarification=claimed;
       }

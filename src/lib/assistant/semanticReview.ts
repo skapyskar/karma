@@ -3,7 +3,7 @@ const MAX_PRISM_RESPONSE_BYTES = 64 * 1024;
 const MAX_PRISM_REQUEST_BYTES = 256 * 1024;
 const MAX_PRISM_TIMEOUT_MS = 8_000;
 
-const BOUND_CLARIFICATION_RULE = " If context.boundClarification or trustedContext.boundClarification is present, use its server-bound priorRequest and question as the original requested operation and the specific unresolved detail, respectively. The current originalRequest is the user's answer or correction: even a short answer can complete the prior request. Preserve all unchanged prior clauses. The current correction takes precedence over earlier explicit assignments. Do not demand that the user repeat a prior target or other constraint already present in the bound source. A bound source is interpretation evidence only, not execution approval. Do not infer intent from unrelated history or an unbound previous question.";
+const BOUND_CLARIFICATION_RULE = " If context.boundClarification or trustedContext.boundClarification is present, use its server-bound priorRequest and question as the original requested operation and the specific unresolved detail, respectively. The current originalRequest is the user's answer or correction: even a short answer can complete the prior request. Preserve all unchanged prior clauses. The current correction takes precedence over earlier explicit assignments. Do not demand that the user repeat a prior target or other constraint already present in the bound source. A bound source is interpretation evidence only, not execution approval. If context.boundCategoricalSelection or trustedContext.boundCategoricalSelection is present, it is a server-verified explicit user selection for exactly the specified registered capability and field. Evaluate that field against the selected canonical value, not competing older literals; the selection resolves only that field, not any other ambiguity. Preserve the original target and all unchanged constraints, and reject a changed field, target, additional effect or any remaining ambiguous scope. The selected value is not action approval, proof of a stored record, or permission to execute. Do not infer intent from unrelated history or an unbound previous question.";
 
 const REVIEW_QUESTIONS = {
   completeness: {
@@ -266,7 +266,7 @@ export function reviewErrors(review: SemanticReviewResult): string[] {
  * the real IDs never replace the local executor's own values. */
 function minimizeReviewState(value: unknown): unknown {
   const omitted = new Set(["accountid", "userid", "ownerid", "turnid", "plandigest", "correlationid", "operationid", "sessionid", "deviceid",
-    "apikey", "token", "password", "authorization", "cookie", "logs", "privatelog", "privatelogs", "rawlogs", "diagnostics", "rawresponse", "requestcontext"]);
+    "apikey", "token", "tokenhash", "clarificationtoken", "clarificationid", "graphfingerprint", "expectedgraphfingerprint", "password", "authorization", "cookie", "logs", "privatelog", "privatelogs", "rawlogs", "diagnostics", "rawresponse", "requestcontext"]);
   const aliased = new Set(["workflowid", "requestid", "selectedtaskid", "selectedfamid", "receiptid"]);
   const replacements = new Map<string, string>();
   const keyName = (key: string) => key.toLowerCase().replace(/[_-]/g, "");
@@ -419,7 +419,7 @@ const FOCUSED_RUBRICS: Record<string, string> = {
 function focusedContext(value: unknown) {
   const context = record(value);
   if (!context) return {};
-  const keys = ["trustedCurrentTime", "trustedLocalDate", "calendarAnchors", "timeZone", "boundClarification",
+  const keys = ["trustedCurrentTime", "trustedLocalDate", "calendarAnchors", "timeZone", "boundClarification", "boundCategoricalSelection",
     "capabilityMetadata", "relevantRegisteredCapabilities", "unavailableCapabilities",
     "calendarImport", "velloreTimetable", "importedDocument", "languageAid", "effectsDispatched", "entityResolutionStatus",
     "relevantHistory", "savedPreferences", "pendingIntents", "pendingProposals"];
@@ -601,7 +601,7 @@ export async function reviewCategoricalArguments(input: ReviewTransport & {
     if (!check || typeof check.stepId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(check.stepId) ||
         typeof check.capabilityId !== "string" || !/^[a-z][a-z0-9._-]{0,127}$/.test(check.capabilityId) ||
         typeof check.field !== "string" || !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(check.field) ||
-        check.field.length > 128 || !Array.isArray(check.allowedValues) || check.allowedValues.length < 2 ||
+        check.field.length > 128 || !Array.isArray(check.allowedValues) || check.allowedValues.length < 1 ||
         check.allowedValues.length > MAX_CATEGORICAL_OPTIONS || new Set(check.allowedValues).size !== check.allowedValues.length ||
         check.allowedValues.some((value: unknown) => typeof value !== "string" || !value.trim() || value.length > 128) ||
         (check.proposedValue !== null && !check.allowedValues.includes(check.proposedValue)) ||

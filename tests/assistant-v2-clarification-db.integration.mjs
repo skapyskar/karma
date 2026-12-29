@@ -23,17 +23,19 @@ try {
   const {makePendingV2Clarification,claimV2Clarification,V2_CLARIFICATION_PENDING,V2_CLARIFICATION_CONSUMED,V2_CLARIFICATION_EXPIRED,V2_CLARIFICATION_TTL_MS}=
     await jiti.import("../src/lib/assistant/v2Clarification.ts");
   const now=new Date(),sessionId=randomUUID(),priorRequest="Create a weekly task Graph revision at 6 PM; clarify day";
-  async function seed({expired=false,status="COMPLETED",thread=sessionId,owner=a}={}){
+  const categorical={kind:"categorical-option-v1",capabilityId:"tasks.update",stepIndex:1,field:"tier",
+    options:["B","S"],graphFingerprint:"d".repeat(64)};
+  async function seed({expired=false,status="COMPLETED",thread=sessionId,owner=a,typed=false}={}){
     const priorTurnId=randomUUID(),issued=expired?new Date(now.getTime()-V2_CLARIFICATION_TTL_MS-100):now;
     const pending={accountId:owner.id,turnId:priorTurnId,question:"Which weekday?",planDigest:"a".repeat(64),
-      expiresAt:new Date(issued.getTime()+V2_CLARIFICATION_TTL_MS).toISOString()};
+      expiresAt:new Date(issued.getTime()+V2_CLARIFICATION_TTL_MS).toISOString(),...(typed&&{categorical})};
     const prepared=makePendingV2Clarification({accountId:owner.id,sessionId:thread,priorTurnId,priorRequest,pending,now:issued});
     const workflow=await db.assistantWorkflow.create({data:{userId:owner.id,requestId:priorTurnId,inputFingerprint:"fixture",status}});
     const event=await db.assistantWorkflowEvent.create({data:{workflowId:workflow.id,state:"EXECUTING",code:V2_CLARIFICATION_PENDING,
       detailsJson:prepared.details,createdAt:issued}});
     return {prepared,event};
   }
-  const f=await seed();
+  const f=await seed({typed:true});
   const claim=(target=f,changes={})=>claimV2Clarification(clarificationStore,{
     accountId:a.id,sessionId,clarificationId:target.prepared.clarificationId,currentRequestId:randomUUID(),now,...changes});
   assert.equal(await claim(f,{accountId:b.id}),null);
@@ -42,18 +44,22 @@ try {
   const results=await Promise.all(Array.from({length:8},()=>claim()));
   assert.equal(results.filter(Boolean).length,1,"Exactly one concurrent database CAS succeeds.");
   assert.equal(results.find(Boolean).priorRequest,priorRequest);
+  assert.deepEqual(results.find(Boolean).categorical,categorical);
   const consumed=await db.assistantWorkflowEvent.findUniqueOrThrow({where:{id:f.event.id}});
   assert.equal(consumed.code,V2_CLARIFICATION_CONSUMED);
   assert.equal(Object.hasOwn(consumed.detailsJson,"priorRequest"),false);
   assert.equal(Object.hasOwn(consumed.detailsJson,"question"),false);
+  assert.equal(Object.hasOwn(consumed.detailsJson,"categorical"),false);
   assert.equal(await claim(),null,"Even a fresh request ID cannot replay a consumed clarification.");
-  const stale=await seed({expired:true});
+  const stale=await seed({expired:true,typed:true});
   const cancelled=await seed({status:"CANCELLED"});
   assert.equal(await claim(stale),null);
   assert.equal(await claim(cancelled),null);
   const other=await seed({expired:true,owner:b});
   await redactPendingClarifications(a.id,sessionId,now,false);
-  assert.equal((await db.assistantWorkflowEvent.findUniqueOrThrow({where:{id:stale.event.id}})).code,V2_CLARIFICATION_EXPIRED);
+  const expired=await db.assistantWorkflowEvent.findUniqueOrThrow({where:{id:stale.event.id}});
+  assert.equal(expired.code,V2_CLARIFICATION_EXPIRED);
+  assert.equal(Object.hasOwn(expired.detailsJson,"categorical"),false);
   assert.equal((await db.assistantWorkflowEvent.findUniqueOrThrow({where:{id:other.event.id}})).code,V2_CLARIFICATION_PENDING,
     "Account-only housekeeping never touches another account.");
   const abandoned=await seed();

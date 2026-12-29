@@ -1724,7 +1724,7 @@ for(const mode of ["corrected","removed-field","changed-target","ambiguous","low
   reset();fixture.allowCreate=true;fixture.allowDurable=true;fixture.routeProvider="sarvam";
   const oldV2=process.env.KARMA_ASSISTANT_V2;
   process.env.KARMA_ASSISTANT_V2="true";process.env.SARVAM_MODEL="sarvam-105b";
-  const request='Create "Sketch revision" task at tier B. No, tier S instead.';
+  const request='Create "Sketch revision" task at tier S.';
   let planners=0, categoricalReviews=0, ordinaryReviews=0;
   try{
     globalThis.fetch=async(url,init)=>{
@@ -1771,7 +1771,7 @@ for(const mode of ["corrected","removed-field","changed-target","ambiguous","low
     if(mode==="corrected"){
       assert.equal(result.issue,undefined,JSON.stringify(result));
       assert.equal(planners,2);
-      assert.equal(categoricalReviews,2);
+      assert.equal(categoricalReviews,1,"a single explicit selected value no longer needs a categorical mismatch check");
       assert.equal(ordinaryReviews,1);
       assert.equal(fixture.reads.length,1);
       assert.equal(fixture.reads[0].args.tier,"S");
@@ -1781,6 +1781,65 @@ for(const mode of ["corrected","removed-field","changed-target","ambiguous","low
       assert.equal(result.issue,mode==="ambiguous"?"categorical-intent-unresolved":mode==="low"?"categorical-intent-review-unavailable":"categorical-intent-mismatch",JSON.stringify(result));
       assert.equal(categoricalReviews,1);assert.equal(ordinaryReviews,0);
       assert.equal(planners,["ambiguous","low"].includes(mode)?1:2);
+      assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
+    }
+  }finally{if(oldV2===undefined)delete process.env.KARMA_ASSISTANT_V2;else process.env.KARMA_ASSISTANT_V2=oldV2;}
+});
+
+for(const mode of ["selected","wrong-selected","changed-target","invalid-answer","multiple-conflicts"]) test("V2 competing enum choice "+mode+" requires explicit bound user selection before effects",async()=>{
+  reset();fixture.allowCreate=true;fixture.allowDurable=true;
+  const oldV2=process.env.KARMA_ASSISTANT_V2;
+  process.env.KARMA_ASSISTANT_V2="true";process.env.SARVAM_MODEL="sarvam-105b";
+  const request=mode==="multiple-conflicts"?'Create "Sketch revision" task with tier B or S, DAILY or WEEKLY.':'Create "Sketch revision" task at tier B. No, tier S instead.';
+  let plannerCalls=0,reviewCalls=0,first=true;
+  try{
+    globalThis.fetch=async(url,init)=>{
+      const body=JSON.parse(init.body);
+      assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
+      if(String(url).endsWith("/v2/systemone")){
+        reviewCalls++;
+        assert.equal(mode,"selected","no blind review may infer competing options");
+        const state=JSON.parse(body.state);
+        assert.equal(state.originalRequest,"S");
+        assert.deepEqual(state.context.boundCategoricalSelection,{capabilityId:"tasks.create",field:"tier",selectedValue:"S"});
+        assert.equal(state.context.boundClarification.priorRequest,request);
+        assert.equal(state.plan.steps[0].input.tier,"S");
+        return fixturePrismReview();
+      }
+      plannerCalls++;
+      const id=first?"initial":"regenerated";
+      if(!first){
+        assert.match(body.messages[0].content,/bound_categorical_selection_untrusted/);
+        assert.equal(body.messages.at(-1).content,"User request: S");
+      }
+      return strictResponse({tool_calls:[toolCall("execute_workflow_plan",{action:"PLAN",
+        intentLedger:{requested:[{id:"r",capabilityId:"tasks.create",evidenceSource:"current",stepId:id,...(!first&&{priorEvidenceSource:"prior"})}],prerequisites:[]},
+        plan:{version:1,objective:"Synthetic choice",userConstraints:[],constraints:{maxSteps:8,validateAllBeforeExecution:true},
+          steps:[{id,capabilityId:"tasks.create",input:{title:!first&&mode==="changed-target"?"Other target":"Sketch revision",tier:first||mode==="wrong-selected"?"B":"S",
+            ...(mode==="multiple-conflicts"&&{type:"DAILY"})},dependsOn:[]}]}})]});
+    };
+    const runTurn=(message,options={})=>runAssistantTurn("account-a",message,scene,[],personal,undefined,"categorical-"+mode,[],undefined,undefined,"sarvam",options);
+    const initial=await runTurn(request);
+    assert.equal(plannerCalls,1);assert.equal(reviewCalls,0);assert.deepEqual(fixture.reads,[]);
+    if(mode==="multiple-conflicts"){
+      assert.equal(initial.issue,"categorical-intent-unresolved");
+      assert.equal(initial.pendingIntent,undefined);
+      return;
+    }
+    assert.equal(initial.issue,undefined,JSON.stringify(initial));assert.ok(initial.pendingIntent?.categorical);
+    assert.match(initial.reply,/tier.*B|tier.*S/i);
+    assert.deepEqual(new Set(initial.pendingIntent.categorical.options),new Set(["B","S"]));
+    const bound={priorRequest:request,question:initial.pendingIntent.question,priorTurnId:initial.pendingIntent.turnId,
+      sessionId:"session",expiresAt:initial.pendingIntent.expiresAt,categorical:initial.pendingIntent.categorical};
+    first=false;
+    const selected=await runTurn(mode==="invalid-answer"?"S and make it weekly":"S",{boundClarification:bound});
+    if(mode==="selected"){
+      assert.equal(selected.issue,undefined,JSON.stringify(selected));
+      assert.equal(plannerCalls,2);assert.equal(reviewCalls,1);assert.equal(fixture.reads.length,1);
+      assert.equal(fixture.reads[0].args.tier,"S");assert.equal(fixture.reads[0].args.title,"Sketch revision");
+    }else{
+      assert.equal(selected.issue,mode==="invalid-answer"?"categorical-intent-unresolved":"categorical-intent-mismatch",JSON.stringify(selected));
+      assert.equal(plannerCalls,mode==="invalid-answer"?1:2);assert.equal(reviewCalls,0);
       assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
     }
   }finally{if(oldV2===undefined)delete process.env.KARMA_ASSISTANT_V2;else process.env.KARMA_ASSISTANT_V2=oldV2;}

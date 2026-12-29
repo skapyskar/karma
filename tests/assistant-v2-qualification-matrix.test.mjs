@@ -34,7 +34,7 @@ test("all locale scenarios retain distinct semantic coverage and real operation 
       if(row.followup){
         const followup=row.followup(row.answer),checked=validateWorkflowPlan(followup.plan,caps);
         assert.equal(checked.valid,true);
-        const bound={priorRequest:row.request,question:row.mock.message,priorTurnId:"prior-turn",sessionId:"test",expiresAt:new Date(Date.now()+60_000).toISOString()};
+        const bound={priorRequest:row.request,question:row.reply??row.mock.message,priorTurnId:"prior-turn",sessionId:"test",expiresAt:new Date(Date.now()+60_000).toISOString()};
         assert.equal(validateV2IntentLedger(followup.intentLedger,checked.plan,row.answer,bound).valid,true);
       }
     }

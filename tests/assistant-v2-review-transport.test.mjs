@@ -465,3 +465,41 @@ test("weak acceptable post-read natural text exposes confidence-only status with
   assert.equal(replyReviewNeedsCorroboration(result),true);
   assert.ok(replyReviewErrors(result).length);
 });
+
+test("a server-verified exact categorical choice resolves only its field and remains subject to the full unchanged review gate", async () => {
+  const boundCategoricalSelection={capabilityId:"tasks.update",field:"tier",selectedValue:"A"};
+  const boundClarification={priorRequest:"Set Gym tier B, actually A.",question:"Which tier?"};
+  let calls=0;
+  const context={boundCategoricalSelection,boundClarification,expectedGraphFingerprint:"private-graph-fingerprint-not-for-review",
+    tokenHash:"private-clarification-hash"};
+  const plan={steps:[{capabilityId:"tasks.update",input:{tier:"A"}}]};
+  const result=await reviewAssistantPlan({apiKey,originalRequest:"A",context,plan,policy:"mutation",
+    fetcher:async(_url,init)=>{
+      const body=JSON.parse(init.body),state=JSON.parse(body.state);
+      calls++;
+      assert.deepEqual(state.context.boundCategoricalSelection,boundCategoricalSelection);
+      assert.deepEqual(state.context.boundClarification,boundClarification);
+      assert.deepEqual(state.plan,plan);
+      assert.ok(!body.state.includes(context.expectedGraphFingerprint));
+      assert.ok(!body.state.includes(context.tokenHash));
+      const instruction=body.questions.arguments.instructions;
+      assert.match(instruction,/server-verified explicit user selection/);
+      assert.match(instruction,/resolves only that field/);
+      assert.match(instruction,/Preserve the original target and all unchanged constraints/);
+      assert.match(instruction,/not action approval/);
+      if(calls===1){
+        const payload=approvedEnvelope(body);
+        setSelectedProbability(payload,"arguments",.71);
+        return Response.json(payload);
+      }
+      assert.equal(state.reviewPhase,"targeted-corroboration");
+      assert.deepEqual(Object.keys(body.questions),["arguments"]);
+      const payload=approvedEnvelope(body,{arguments:"corroborated"});
+      setSelectedProbability(payload,"arguments",.79999);
+      return Response.json(payload);
+    }});
+  assert.equal(calls,2);
+  assert.equal(result.ok,true);
+  assert.equal(result.corroboration.ok,true);
+  assert.deepEqual(reviewErrors(result),["arguments: uncertain selected-option probability"]);
+});

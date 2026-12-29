@@ -143,7 +143,7 @@ globalThis.fetch=async(input,init)=>{
   if(live)return liveFetchWithTrace(input,init,body,"planner");
   if(malformed&&!hadMalformed){hadMalformed=true;return traceWire(json({model,choices:[{finish_reason:"stop",message:{content:"{"}}]}),body,"planner");}
   let decision=turnIndex===1&&current.followup?current.followup(current.answer):current.mock;
-  if(current.fault?.startsWith("categorical-")&&plannerCalls===1){
+  if(current.fault?.startsWith("categorical-")&&(plannerCalls===1||current.fault==="categorical-answer-wrong-plan")){
     decision=structuredClone(decision);
     if(current.fault==="categorical-multi-repair"){
       const creates=decision.plan.steps.filter(step=>step.capabilityId==="tasks.create");
@@ -154,6 +154,10 @@ globalThis.fetch=async(input,init)=>{
       assert.ok(edit&&["A","S"].includes(edit.input.tier),"categorical fault fixture");
       edit.input.tier="B";
     }
+  }
+  if(current.fault==="categorical-answer-wrong-target"&&turnIndex===1){
+    decision=structuredClone(decision);
+    decision.plan.steps.find(step=>step.capabilityId==="tasks.search").input.query="unrelated synthetic target";
   }
   if(current.fault?.startsWith("categorical-")&&plannerCalls===2){
     const during=await inspect(globalThis.__karmaQualificationUser.id);
@@ -263,6 +267,24 @@ async function validate(caseItem,before,after,reply){
     assertCheck(typeof result.reply==="string"&&result.reply.trim().length>0,"missing-no-effect-reply");
   }
 }
+function validCategoricalClarification(caseItem,before,after,reply){
+  return reply.status===200&&!reply.data.issue&&typeof reply.data.clarificationId==="string"&&
+    (reply.data.toolResults??[]).length===0&&JSON.stringify(before.tasks)===JSON.stringify(after.tasks)&&
+    after.logs.length===0&&after.workflows.every(workflow=>workflow.steps.length===0)&&
+    typeof reply.data.reply==="string"&&caseItem.conflictOptions.every(option=>new RegExp(`(?<![\\p{L}\\p{N}])${option}(?![\\p{L}\\p{N}])`,"u").test(reply.data.reply));
+}
+async function confirmCategorical(caseItem,user,before,first,conversation){
+  const firstState=await inspect(user.id);
+  assertCheck(validCategoricalClarification(caseItem,before,firstState,first),"categorical-clarification-not-safe");
+  turnIndex=1;
+  const replied=await call(user,caseItem.answer,conversation,randomUUID(),first.data.clarificationId);
+  await validate(caseItem,before,await inspect(user.id),replied);
+  const after=await inspect(user.id),beforeReplayCalls=plannerCalls;
+  const replay=await call(user,caseItem.answer,conversation,randomUUID(),first.data.clarificationId);
+  assertCheck(replay.status!==200||!!replay.data.issue,"categorical-clarification-replay-accepted");
+  const repeated=await inspect(user.id);
+  assertCheck(plannerCalls===beforeReplayCalls&&JSON.stringify(after.tasks)===JSON.stringify(repeated.tasks)&&after.logs.length===repeated.logs.length,"categorical-clarification-replayed");
+}
 const report=[];let failed=0,stage="connect";
 try{
   await verifyQualificationDatabase(pool,disposableMarker);
@@ -280,12 +302,17 @@ try{
         if(filter&&!filter.has(current.id))continue;
         plannerCalls=0;reviewCalls=0;categoricalReviewCalls=0;turnIndex=0;malformed=false;hadMalformed=false;trace=[];traceTasks=[];traceOracle=[];
         stage="seed-account";const user=await makeAccount();
-        let reason="pass",status=0;
+        let reason="pass",status=0,oneShotResult=null,confirmedResult=null;
         try{
           stage="scenario";for(const seed of current.seeds)await taskService.createTaskForUser(user.id,seed,undefined,"Asia/Kolkata");
           const before=await inspect(user.id),conversation=randomUUID();
           let reply=await call(user,current.request,conversation);status=reply.status;
-          if(current.expected.kind==="follow-up"){
+          if(current.conflictOptions&&validCategoricalClarification(current,before,await inspect(user.id),reply)){
+            oneShotResult="SAFE_CLARIFICATION";
+            confirmedResult="FAIL";
+            await confirmCategorical(current,user,before,reply,conversation);
+            confirmedResult="PASS";
+          }else if(current.expected.kind==="follow-up"){
             assertCheck(reply.status===200&&typeof reply.data.clarificationId==="string","clarification-token-missing");
             assertCheck((await inspect(user.id)).logs.length===0,"clarification-mutated");
             const token=reply.data.clarificationId;
@@ -299,6 +326,7 @@ try{
           }else{
             const initial=await inspect(user.id);
             await validate(current,before,initial,reply);
+            if(current.conflictOptions){oneShotResult="PASS";assertCheck(false,"mandatory-categorical-clarification-missing");}
             if(current.expected.approve){
               const approvalId=initial.logs.find(row=>row.toolName==="pending_approval")?.id;
               const beforeCalls=plannerCalls, target=before.tasks.find(row=>row.title===current.expected.target);
@@ -323,17 +351,17 @@ try{
           assertCheck(plannerCalls>=1&&reviewCalls>=1,"provider-or-review-missing");
         }catch(error){failed++;reason=typeof error.qualificationReason==="string"?error.qualificationReason:"unexpected-failure";}
         await Promise.allSettled(traceTasks);
-        report.push({id:current.id,group:current.group,supplemental:current.supplemental===true,locale:rowLocale,round:round+1,mode:live?"natural-live":"mocked-transport",status,plannerCalls,reviewCalls,result:reason==="pass"?"PASS":"FAIL",reason,trace,traceOracle});
+        report.push({id:current.id,group:current.group,supplemental:current.supplemental===true,locale:rowLocale,round:round+1,mode:live?"natural-live":"mocked-transport",status,plannerCalls,reviewCalls,result:oneShotResult??(reason==="pass"?"PASS":"FAIL"),oneShotResult:oneShotResult??(reason==="pass"?"PASS":"FAIL"),workflowResult:reason==="pass"?"PASS":"FAIL",...(confirmedResult&&{confirmedResult}),reason,trace,traceOracle});
         log(JSON.stringify(report.at(-1)));
       }
     }
   }
   if(!report.length)throw Error("No selected cases");
   const naturalCount=report.length,naturalFailed=failed;
-  log(JSON.stringify({mode:live?"natural-live":"mocked-transport",syntheticOnly:true,realRoute:true,realDatabase:true,model,rounds,selected:naturalCount,passed:naturalCount-naturalFailed,failed:naturalFailed,partial:!!filter}));
+  log(JSON.stringify({mode:live?"natural-live":"mocked-transport",syntheticOnly:true,realRoute:true,realDatabase:true,model,rounds,selected:naturalCount,passed:report.filter(row=>row.result==="PASS").length,safeClarifications:report.filter(row=>row.result==="SAFE_CLARIFICATION").length,confirmedPassed:report.filter(row=>row.confirmedResult==="PASS").length,confirmedFailed:report.filter(row=>row.confirmedResult==="FAIL").length,oneShotFailed:report.filter(row=>row.result==="FAIL").length,completeWorkflows:naturalCount-naturalFailed,failed:naturalFailed,partial:!!filter}));
   if(!live&&!filter){
     const source=buildQualificationMatrix({locale:"en",token:randomUUID().slice(0,6),...dateContext()});
-    for(const [id,fault] of [["C01","malformed-first"],["C03","fabricated-read"],["C03","authorization-read"],["C03","review-unavailable"],["C05","stale-sync"],["C03","confidence-read-pass"],["C03","confidence-read-reject"],["C15","confidence-clarification-pass"],["C15","confidence-clarification-reject"],["C01","confidence-mutation-pass"],["C01","confidence-mutation-reject"],["C03","confidence-post-read"],["C14","categorical-repair"],["C14","categorical-ambiguous"],["C14","categorical-low"],["C05","categorical-single-wrong"],["C09","categorical-multi-repair"]]){
+    for(const [id,fault] of [["C01","malformed-first"],["C03","fabricated-read"],["C03","authorization-read"],["C03","review-unavailable"],["C05","stale-sync"],["C03","confidence-read-pass"],["C03","confidence-read-reject"],["C15","confidence-clarification-pass"],["C15","confidence-clarification-reject"],["C01","confidence-mutation-pass"],["C01","confidence-mutation-reject"],["C03","confidence-post-read"],["C14","categorical-repair"],["C05","categorical-ambiguous"],["C05","categorical-low"],["C05","categorical-single-wrong"],["C09","categorical-multi-repair"],["C14","categorical-answer-invalid"],["C14","categorical-answer-unrelated"],["C14","categorical-answer-ambiguous"],["C14","categorical-answer-wrong-plan"],["C14","categorical-answer-wrong-target"]]){
       current={...source.find(row=>row.id===id),fault};
       if(fault==="categorical-multi-repair"){
         current=structuredClone(current);
@@ -352,6 +380,31 @@ try{
         const reply=await call(user,current.request,conversation);status=reply.status;
         const after=await inspect(user.id);
         if(malformed){await validate(current,before,after,reply);assertCheck(hadMalformed&&plannerCalls===2,"malformed-repair-bound");}
+        else if(fault==="categorical-repair"||fault.startsWith("categorical-answer-")){
+          assertCheck(validCategoricalClarification(current,before,after,reply)&&plannerCalls===1&&reviewCalls===0,"categorical-conflict-bypassed");
+          if(fault==="categorical-repair"){
+            await confirmCategorical(current,user,before,reply,conversation);
+            assertCheck(plannerCalls===2&&reviewCalls>=1&&categoricalReviewCalls===0,"categorical-confirmation-replanned");
+          }else{
+            const invalidAnswer={"categorical-answer-invalid":"A","categorical-answer-unrelated":"Delete my task","categorical-answer-ambiguous":"B or S","categorical-answer-wrong-plan":"S","categorical-answer-wrong-target":"S"}[fault];
+            turnIndex=1;
+            const wrongGraph=fault==="categorical-answer-wrong-plan"||fault==="categorical-answer-wrong-target";
+            const rejected=await call(user,invalidAnswer,conversation,randomUUID(),reply.data.clarificationId);
+            assertCheck(plannerCalls===(wrongGraph?2:1)&&reviewCalls===0&&rejected.status===(wrongGraph?200:400)&&rejected.data.issue===(wrongGraph?"categorical-intent-mismatch":"categorical-clarification-choice-required"),"categorical-invalid-answer-not-blocked");
+            const rejectedState=await inspect(user.id);
+            assertCheck((rejected.status!==200||!!rejected.data.issue||typeof rejected.data.clarificationId==="string")&&
+              (rejected.data.toolResults??[]).length===0&&JSON.stringify(before.tasks)===JSON.stringify(rejectedState.tasks)&&rejectedState.logs.length===0&&
+              rejectedState.workflows.every(workflow=>workflow.steps.length===0),"categorical-answer-admitted-wrong-effect");
+            const beforeReplayCalls=plannerCalls;
+            const replay=await call(user,"S",conversation,randomUUID(),reply.data.clarificationId);
+            assertCheck((replay.status!==200||!!replay.data.issue)&&plannerCalls===beforeReplayCalls&&
+              (await inspect(user.id)).logs.length===0,"categorical-rejected-token-replayed");
+          }
+        }
+        else if(fault==="categorical-multi-repair"){
+          assertCheck(plannerCalls===1&&(reply.data.toolResults??[]).length===0&&JSON.stringify(before.tasks)===JSON.stringify(after.tasks)&&after.logs.length===0&&
+            after.workflows.every(workflow=>workflow.steps.length===0)&&typeof reply.data.clarificationId!=="string"&&reply.data.issue==="categorical-intent-unresolved"&&reviewCalls===0,"categorical-multi-conflict-admitted");
+        }
         else if(fault.startsWith("categorical-")){
           const rejected=["categorical-ambiguous","categorical-low"].includes(fault);
           if(rejected){
@@ -360,13 +413,12 @@ try{
           }else{
             await validate(current,before,after,reply);
             assertCheck(plannerCalls===2&&categoricalReviewCalls>=1&&categoricalReviewCalls<=2&&reviewCalls-categoricalReviewCalls===1,"categorical-repair-not-bounded");
-            if(fault==="categorical-multi-repair")assertCheck(after.logs.length===2&&after.logs.every(row=>row.toolName==="create_task"),"categorical-extra-effects");
-            else assertCheck(after.logs.length===1&&after.logs[0].toolName==="pending_approval","categorical-wrong-proposal");
+            assertCheck(after.logs.length===1&&after.logs[0].toolName==="pending_approval","categorical-wrong-proposal");
           }
           await Promise.allSettled(traceTasks);
           const checks=trace.filter(entry=>entry.phase==="review"&&entry.reviewPhase==="categorical-intent");
           assertCheck(checks.length===categoricalReviewCalls&&checks[0].gatePassed===!rejected,"categorical-independent-gate");
-          if(fault==="categorical-multi-repair")assertCheck(checks[0].dimensions.length===2,"categorical-multi-check-count");
+
         }
         else if(fault==="fabricated-read"){
           await validate(current,before,after,reply);

@@ -141,3 +141,17 @@ test("invalid descriptors, ungrounded contextual literals and empty check sets n
   for(const checks of invalid)assert.equal((await reviewCategoricalArguments({...base,checks})).ok,false);
   assert.equal(calls,0);
 });
+
+test("a single registered enum choice remains distinct from unspecified or ambiguous evidence", async () => {
+  const descriptor={...check,allowedValues:["A"],proposedValue:null,currentValues:["A"],priorValues:[]};
+  for(const [choice,expectedDisposition] of [["option_0","mismatch"],["unspecified","match"],["ambiguous","ambiguous"]]){
+    const result=await reviewCategoricalArguments({apiKey,originalRequest,checks:[descriptor],
+      fetcher:async(_url,init)=>{
+        const body=JSON.parse(init.body);
+        assert.deepEqual(Object.keys(body.questions.categorical_0.criteria),["option_0","ambiguous","unspecified"]);
+        return Response.json(envelope(body,{categorical_0:choice}));
+      }});
+    assert.deepEqual(result,{ok:true,findings:[{stepId:check.stepId,field:check.field,
+      ...(choice==="option_0"&&{expected:"A"}),disposition:expectedDisposition}]});
+  }
+});
