@@ -50,7 +50,7 @@ import { renderDeterministicScopedReads } from "./scopedReadFallback";
 import { validateV2IntentLedger, type V2IntentEvidence } from "./intentLedger";
 import { detectCategoricalIntentEvidence, type CategoricalEvidenceCheck } from "./categoricalIntentEvidence";
 import { v2PlannerWireSchema } from "./v2PlannerWire";
-import { createCategoricalClarification, parseCategoricalClarificationChoice, validateCategoricalClarificationChoice, type BoundV2Clarification, type CategoricalClarification } from "./v2Clarification";
+import { createCategoricalClarification, compileCategoricalClarificationDecision, parseCategoricalClarificationChoice, validateCategoricalClarificationChoice, type BoundV2Clarification, type CategoricalClarification } from "./v2Clarification";
 import { LANGUAGES, SAARAS_LANGUAGES, SARVAM_CHAT_LANGUAGES, isSarvamChatLanguage, isSaarasLanguage, translateSarvamTranscript } from "./sarvamLanguage";
 
 export interface ConversationTurn {
@@ -64,6 +64,8 @@ export interface AssistantResponse {
   issue?: string;
   /** Fixed stage label only; no request or provider payload. */
   plannerStage?: "provider" | "decision" | "ledger" | "binding" | "review" | "admission" | "execution";
+  /** Fixed provenance label: no planner response exists on a typed compiled continuation. */
+  plannerProvenance?: "bound-categorical-compiler";
   /** Internal server-persisted clarification context; chatRoute removes it from the public response. */
   pendingIntent?: { accountId: string; turnId: string; planDigest: string; expiresAt: string; question: string; categorical?: CategoricalClarification };
 }
@@ -1576,9 +1578,12 @@ export async function runAssistantTurn(
       : "Should the task repeat every day or only on the specified weekdays? Please resend the complete corrected request, including its title and other details. Nothing was changed.",
       toolResults };
   };
-  const withReadScope = (response: AssistantResponse): AssistantResponse => discoveredServerRead
-    ? { ...response, reply: `${response.reply}\n\n(These additional task/schedule reads use confirmed server records; unsynced device edits may not be included.)` }
-    : response;
+  let compiledCategoricalDecision: ReturnType<typeof compileCategoricalClarificationDecision> = null;
+  const withReadScope = (response: AssistantResponse): AssistantResponse => ({
+    ...response,
+    ...(discoveredServerRead && { reply: `${response.reply}\n\n(These additional task/schedule reads use confirmed server records; unsynced device edits may not be included.)` }),
+    ...(compiledCategoricalDecision && { plannerProvenance: "bound-categorical-compiler" as const }),
+  });
   let plannerStage: AssistantResponse["plannerStage"] = "provider";
   const failure = (issue: string, reply: string): AssistantResponse => {
     // Recover a useful no-effect clarification from known conflicting
@@ -1592,14 +1597,20 @@ export async function runAssistantTurn(
   if (signal?.aborted) return failure("cancelled", "This request was stopped before it started.");
   if (options.boundClarification && !boundClarification) return failure("pending-context-unavailable",
     "This clarification expired or is no longer available for the selected planner. Please resend the complete request. Nothing was changed.");
-  if (boundClarification?.categorical && !boundCategoricalSelection) return failure("categorical-intent-unresolved",
+  if (boundClarification?.categorical && (!boundCategoricalSelection || importedDocument)) return failure("categorical-intent-unresolved",
     "That reply did not select exactly one offered option. Please resend the complete corrected request. Nothing was changed.");
+  if (boundClarification?.categorical) {
+    // Compile a fresh typed decision from the consumed server-owned masked
+    // draft and exact user choice, not a provider response or approved graph.
+    compiledCategoricalDecision = compileCategoricalClarificationDecision(boundClarification.categorical, userMessage);
+    if (!compiledCategoricalDecision) return failure("categorical-intent-mismatch", "I couldn't safely reconstruct the exact selected change. Please resend the complete corrected request. Nothing was changed.");
+  }
   const selectedV2Model = v2PlannerEnabled ? selectedAssistantV2Model() : undefined;
   if (selectedV2Model && !isSupportedAssistantV2Model(selectedV2Model)) {
     return failure("unsupported-v2-model", "Strict Sarvam V2 planning supports sarvam-105b or explicitly configured glm5.3-flash. Review the configured model before trying again; no action was started.");
   }
   let languageAid: { sourceLanguageCode: string; translatedText: string } | undefined;
-  if (v2PlannerEnabled && provider === "sarvam" && options.sourceLanguageCode && isSaarasLanguage(options.sourceLanguageCode) &&
+  if (v2PlannerEnabled && !compiledCategoricalDecision && provider === "sarvam" && options.sourceLanguageCode && isSaarasLanguage(options.sourceLanguageCode) &&
       !isSarvamChatLanguage(options.sourceLanguageCode)) {
     const sarvamKey = process.env.SARVAM_API_KEY?.trim();
     if (!sarvamKey) return failure("language-assistance-unavailable", "This Sarvam language needs the configured translation aid before planning. No action was started.");
@@ -2172,7 +2183,7 @@ The authenticated app bound one current continuation to a pending clarification.
       return true;
     };
     const requestV2Correction = (step: number, reason: string) => {
-      if (!v2PlannerEnabled || v2CorrectionUsed || toolCallsUsed !== 0 || toolResults.some(result => result.tool !== "get_scene") ||
+      if (!v2PlannerEnabled || compiledCategoricalDecision || v2CorrectionUsed || toolCallsUsed !== 0 || toolResults.some(result => result.tool !== "get_scene") ||
           signal?.aborted || step + 1 >= MAX_PROVIDER_ROUNDS_PER_TURN || turnDeadline - Date.now() < 5_000) return false;
       v2CorrectionUsed = true;
       const last = messages.at(-1);
@@ -2199,7 +2210,7 @@ The authenticated app bound one current continuation to a pending clarification.
     // One bounded opportunity to correct a rejected, fully explicit plan.
     // No execution, receipt, plan binding or device claim may have happened.
     const requestPlanCorrection = (step: number, reason: string) => {
-      if (recurrenceClarification() || structuredCreationRepair) return false;
+      if (compiledCategoricalDecision || recurrenceClarification() || structuredCreationRepair) return false;
       // A newly repairable title-only mismatch must be tied to a fully
       // consumed current request, not merely a classifier substring. Only
       // the bounded typed route may repair it; other ambiguous forms clarify.
@@ -2218,8 +2229,14 @@ The authenticated app bound one current continuation to a pending clarification.
     };
 
     for (let step = 0; step < MAX_PROVIDER_ROUNDS_PER_TURN; step++) {
-      plannerStage = "provider";
+      const locallyCompiled = step === 0 ? compiledCategoricalDecision : null;
+      if (compiledCategoricalDecision && !locallyCompiled) return finishWithReceipts();
+      plannerStage = locallyCompiled ? "decision" : "provider";
       const recoveryRound = structuredCreationRepair;
+      let completion: ReturnType<typeof readCompletion> | undefined;
+      let strictDecision: unknown = locallyCompiled ?? undefined;
+      let repairedPlan: Record<string, unknown> | undefined;
+      if (!locallyCompiled) {
       const roundTools = recoveryRound ? undefined : tools;
       const roundFormat = recoveryRound ? structuredCreationFormat : responseFormat;
       const remainingMs = Math.min(28_000, turnDeadline - Date.now());
@@ -2239,7 +2256,9 @@ The authenticated app bound one current continuation to a pending clarification.
           ...(roundFormat && { response_format: roundFormat, temperature: 0.2 }), stream: false,
           // Sarvam 105B documents explicit null to disable reasoning. Reserve
           // the correction's completion budget for the strict decision itself.
-          ...(sarvam && { max_tokens: 4096, reasoning_effort: recoveryRound || v2PlannerEnabled && model === SARVAM_DEFAULT_MODEL ? null : "low" }) }),
+          ...(sarvam && { max_tokens: 4096, reasoning_effort: recoveryRound || v2PlannerEnabled && model === SARVAM_DEFAULT_MODEL ? null :
+            v2PlannerEnabled && model === "glm5.3-flash" && boundClarification && !boundClarification.categorical &&
+            process.env.KARMA_V2_GLM_CONTINUATION_REASONING_EFFORT !== "low" ? "high" : "low" }) }),
       }, remainingMs, roundSignal);
       if (signal?.aborted) return failure("cancelled", "The request was cancelled. Review any completed actions below.");
       const responseBody = res && roundFormat
@@ -2247,13 +2266,13 @@ The authenticated app bound one current continuation to a pending clarification.
         : await res?.json().catch(() => null);
       if (signal?.aborted) return failure("cancelled", "The request was cancelled. Review any completed actions below.");
       if (roundSignal.aborted || Date.now() >= turnDeadline) return failure("provider-timeout", "The assistant provider did not finish within the request deadline. Review any completed actions below.");
-      const completion = readCompletion(responseBody);
+      completion = readCompletion(responseBody);
       const responseEnvelope = jsonObject(responseBody);
       const modelMismatch = (v2PlannerEnabled || recoveryRound) && !!responseEnvelope &&
         ((model === "glm5.3-flash" && res?.ok && responseEnvelope.model !== model) ||
           (Object.hasOwn(responseEnvelope, "model") && responseEnvelope.model !== model));
       if (modelMismatch) return failure("provider-model-mismatch", recoveryRound ? "The provider returned a different model than the configured repair model. No action was started." : "The provider returned a different model than the configured V2 planner. No new action was started.");
-      const strictDecision = v2PlannerEnabled || recoveryRound ? readStrictPlannerDecision(responseBody) : undefined;
+      strictDecision = v2PlannerEnabled || recoveryRound ? readStrictPlannerDecision(responseBody) : undefined;
       const status = res?.ok && completion.hasError ? Number(completion.errorCode) : res?.status;
       if (sarvam && (status === 401 || status === 403)) return failure("provider-denied", "Sarvam rejected the server credentials. Contact the Karma administrator.");
       if (sarvam && status === 429) return failure("rate-limit", "Sarvam is temporarily rate limited. Review completed actions before retrying.");
@@ -2291,7 +2310,6 @@ The authenticated app bound one current continuation to a pending clarification.
       if (completion.refusal || completion.reason === "content_filter") {
         return failure("provider-filtered", completion.refusal || "The model did not answer because of its content filter.");
       }
-      let repairedPlan: Record<string, unknown> | undefined;
       if (recoveryRound) {
         if (!strictDecision) {
           return failure("invalid-tool-json", "The provider did not return a valid structured repair. No action was started.");
@@ -2378,23 +2396,26 @@ The authenticated app bound one current continuation to a pending clarification.
         }
         return withReadScope(finalTextReply(completion.content, toolResults, availableToolNames));
       }
-      if (!isToolBatchWithinBudget(toolCallsUsed, v2PlannerEnabled || recoveryRound ? 1 : completion.calls.length)) {
+      } // End selected provider transport; compiled decisions skip it entirely.
+      if (locallyCompiled && (signal?.aborted || Date.now() >= turnDeadline)) return failure(signal?.aborted ? "cancelled" : "provider-timeout", "The request stopped before validation. Nothing was changed.");
+      const nativeCalls = completion?.calls ?? [];
+      if (!isToolBatchWithinBudget(toolCallsUsed, v2PlannerEnabled || recoveryRound ? 1 : nativeCalls.length)) {
         return failure("tool-budget", "This request reached the safe action limit. Review completed actions before continuing.");
       }
-      if (v2PlannerEnabled || recoveryRound) {
-        // Keep strict decisions as JSON conversation content, not synthetic
-        // native assistant/tool-call transcripts.
+      if (!locallyCompiled && (v2PlannerEnabled || recoveryRound)) {
+        // Preserve real strict provider decisions. A compiler decision has
+        // no provider assistant message to synthesize.
         messages.push({ role: "assistant", content: JSON.stringify(strictDecision) });
-      } else {
+      } else if (!locallyCompiled && completion) {
         messages.push({ role: "assistant", content: completion.content || null,
-          tool_calls: completion.calls.map(call => ({ id: call.id, type: "function",
+          tool_calls: nativeCalls.map(call => ({ id: call.id, type: "function",
             function: { name: call.name, arguments: JSON.stringify(call.args) } })),
           ...(openRouter && completion.reasoningDetails.length && { reasoning_details: completion.reasoningDetails }),
         });
       }
-      const workflowCalls = completion.calls.filter(call => call.name === planner.name);
+      const workflowCalls = nativeCalls.filter(call => call.name === planner.name);
       if (v2PlannerEnabled || recoveryRound || workflowCalls.length) {
-        if (!v2PlannerEnabled && !recoveryRound && (completion.calls.length !== 1 || workflowCalls.length !== 1)) {
+        if (!v2PlannerEnabled && !recoveryRound && (nativeCalls.length !== 1 || workflowCalls.length !== 1)) {
           return failure("invalid-action-plan", "A workflow plan must be returned alone so every step can be validated together.");
         }
         let planInput: unknown = recoveryRound ? repairedPlan : v2PlannerEnabled ? strictDecision : workflowCalls[0].args;
@@ -2403,7 +2424,7 @@ The authenticated app bound one current continuation to a pending clarification.
           const parsed = parseV2PlannerDecision(planInput);
           if (!parsed.valid) {
             if (requestV2Correction(step, parsed.error)) continue;
-            return failure("invalid-planner-decision", "The provider returned a malformed decision. No action was run.");
+            return failure("invalid-planner-decision", locallyCompiled ? "The bound selection could not be compiled safely. No action was run." : "The provider returned a malformed decision. No action was run.");
           }
           decision = parsed.decision;
           if (toolCallsUsed > 0 && decision.action !== "ANSWER") {
@@ -2590,7 +2611,7 @@ The authenticated app bound one current continuation to a pending clarification.
             // conflict can be asked as an app-authored option question;
             // multiple or unbound prior conflicts require a complete request.
             const check = currentConflicts.length === 1 && !priorConflicts && !boundClarification ? currentConflicts[0] : undefined;
-            const metadata = check ? createCategoricalClarification(proposed.plan, check) : null;
+            const metadata = check ? createCategoricalClarification(proposed.plan, check, ledger, authenticatedEvidence.current) : null;
             if (!check || !metadata) return failure("categorical-intent-unresolved", "Please resend the complete request with one intended option for each change. Nothing was changed.");
             const target = check.targetEvidence && !/[\p{Cc}\p{Zl}\p{Zp}<>]/u.test(check.targetEvidence) ? check.targetEvidence : undefined;
             const hindi = options.sourceLanguageCode === "hi-IN" || /[\u0900-\u097f]/u.test(originalUserMessage);
@@ -2724,9 +2745,9 @@ The authenticated app bound one current continuation to a pending clarification.
         }
         const outcomeSummary = { objective: proposed.plan.objective, outcomes: execution.outcomes,
           approvalRequired: execution.status === "WAITING_APPROVAL" };
-        if (v2PlannerEnabled) {
+        if (v2PlannerEnabled && !locallyCompiled) {
           messages.push({ role: "user", content: `App-generated execution evidence, not a new request or authorization. Return only an ANSWER decision summarizing these recorded outcomes. Do not plan more actions. ${untrustedProviderBlock("tool_result_untrusted", outcomeSummary)}` });
-        } else if (!recoveryRound) {
+        } else if (!locallyCompiled && !recoveryRound) {
           messages.push({ role: "tool", tool_call_id: workflowCalls[0].id,
             content: untrustedProviderBlock("tool_result_untrusted", outcomeSummary) });
         }
@@ -2735,7 +2756,7 @@ The authenticated app bound one current continuation to a pending clarification.
         if (execution.status === "WAITING_DEVICE") return failure("device-action-pending", "The requested device action is waiting for this app to confirm it.");
         if (execution.status === "FAILED" && execution.outcomes.some(outcome =>
           typeof jsonObject(outcome.result)?.error === "string" && String(jsonObject(outcome.result)?.error).includes("Ambiguous task search result"))) {
-          return { reply: "I found more than one matching task or habit. Which exact item should I use?", toolResults };
+          return withReadScope({ reply: "I found more than one matching task or habit. Which exact item should I use?", toolResults });
         }
         if (execution.status === "FAILED" && creation?.kind === "create" && creation.tasks.some(task => task.onlyIfAbsent) &&
           execution.outcomes.some(outcome => String(jsonObject(outcome.result)?.error ?? "").includes("absence condition was not met"))) {
@@ -2743,15 +2764,16 @@ The authenticated app bound one current continuation to a pending clarification.
         }
         if (execution.status === "FAILED" && execution.outcomes.some(outcome =>
           String(jsonObject(outcome.result)?.error ?? "").includes("not a scheduled occurrence"))) {
-          return { reply: "That date is not one of this weekly habit’s scheduled days. Which scheduled date should I use?", toolResults };
+          return withReadScope({ reply: "That date is not one of this weekly habit’s scheduled days. Which scheduled date should I use?", toolResults });
         }
         if (execution.status === "FAILED") return failure("plan-step-failed", "The plan stopped at a failed step. Review completed and pending actions before continuing.");
-        if (previewReady() || execution.status === "WAITING_APPROVAL") return { reply: "Your changes are ready to review. Approve them to save.", toolResults };
+        if (previewReady() || execution.status === "WAITING_APPROVAL") return withReadScope({ reply: "Your changes are ready to review. Approve them to save.", toolResults });
         const summary = verifiedMutationSummary(toolResults);
         if (summary) return withReadScope({ reply: summary, toolResults });
-        if (recoveryRound) return finishWithReceipts();
+        if (recoveryRound || locallyCompiled) return finishWithReceipts();
         continue;
       }
+      if (!completion) return failure("invalid-planner-decision", "No validated action was available. Nothing was changed.");
       const planned = validatedProviderPlan({ version: 1, constraints: { maxSteps: 8, validateAllBeforeExecution: true },
         steps: directProviderPlanSteps(completion.calls, requestCapabilities, step) }, PROVIDER_CAPABILITIES,
       capability => availableTools.some(tool => tool.name === capability.tool.name), cleanUserMessage, semanticActionTargets, scene.timeZone, requestTime);

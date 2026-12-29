@@ -277,7 +277,7 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
           priorTurnId:parsed.value.requestId,priorRequest:parsed.value.message,pending:pendingIntent,now:new Date()});
         if (!prepared) throw new Error("invalid clarification");
         const saved=await persistV2ConversationClarification({accountId:auth.user.id,sessionId:parsed.value.conversationId,
-          workflowId,details:{...prepared.details}});
+          workflowId,details:JSON.parse(JSON.stringify(prepared.details))});
         if (!saved) {
           await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","clarification_superseded",{issue:"clarification-unavailable"});
           return NextResponse.json({error:"A newer turn replaced this clarification. Please restate the complete request if needed.",issue:"clarification-unavailable",workflowId},{status:409});

@@ -11,7 +11,7 @@ registerHooks({resolve(specifier,context,nextResolve){
   return nextResolve(specifier,context);
 }});
 const {makePendingV2Clarification,claimV2Clarification,clarificationTokenHash,V2_CLARIFICATION_TTL_MS,
-  createCategoricalClarification,parseCategoricalClarificationChoice,validateCategoricalClarificationChoice}=
+  createCategoricalClarification,compileCategoricalClarificationDecision,parseCategoricalClarificationChoice,validateCategoricalClarificationChoice}=
   await import("../src/lib/assistant/v2Clarification.ts");
 const {validateAssistantRequest}=await import("../src/lib/assistant/requestValidation.ts");
 const {validateV2IntentLedger}=await import("../src/lib/assistant/intentLedger.ts");
@@ -101,7 +101,7 @@ test("continuation ledger requires current and separately bound prior source ref
 
 const enumSchema={type:"string",enum:["S","A","B","C"]};
 const testCapability=(id,properties)=>({id,policy:"preview",risk:"significant",tool:{name:id,parameters:{type:"object",properties}}});
-const lookup=testCapability("tasks.search",{query:{type:"string"}});
+const lookup={...testCapability("tasks.search",{query:{type:"string"}}),policy:"read",risk:"read"};
 const change=testCapability("tasks.update",{taskId:{type:"string"},tier:enumSchema,notes:{type:"string"}});
 const makeGraph=(tier="B",query="Gym",suffix="")=>({version:1,constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[
   {id:"find"+suffix,capabilityId:lookup.id,capability:lookup,input:{query},dependsOn:[]},
@@ -109,10 +109,19 @@ const makeGraph=(tier="B",query="Gym",suffix="")=>({version:1,constraints:{maxSt
 ]});
 const categoricalCheck={stepId:"change",capabilityId:change.id,field:"tier",allowedValues:enumSchema.enum,
   proposedValue:"B",currentValues:["S","B"],priorValues:[],targetEvidence:"Gym"};
+function categoricalMeta(graph,check,ledger){
+  const requestedStep=graph.steps.find(step=>step.id===check.stepId);
+  const source=graph.steps.find(step=>step.id==="find");
+  return createCategoricalClarification(graph,check,ledger??{
+    requested:[{id:"req",capabilityId:requestedStep.capabilityId,stepId:requestedStep.id,evidenceSource:"current"}],
+    prerequisites:source?[{stepId:source.id,forRequestedId:"req"}]:[],
+  },"Change Gym to B then S.");
+}
+
 
 test("categorical option binds exact operation, target, other arguments and graph, independent of step symbol names",()=>{
   const graph=makeGraph();
-  const meta=createCategoricalClarification(graph,categoricalCheck);
+  const meta=categoricalMeta(graph,categoricalCheck);
   assert.ok(meta);
   assert.deepEqual(meta.options,["S","B"]);
   assert.equal(parseCategoricalClarificationChoice(meta," S "),"S");
@@ -129,20 +138,20 @@ test("categorical option binds exact operation, target, other arguments and grap
   assert.equal(validateCategoricalClarificationChoice(meta,"S",substituted),false);
   const extraStep=makeGraph("S");extraStep.steps.push({...extraStep.steps[1],id:"third"});
   assert.equal(validateCategoricalClarificationChoice(meta,"S",extraStep),false);
-  assert.equal(createCategoricalClarification(graph,{...categoricalCheck,currentValues:["S"]}),null);
-  assert.equal(createCategoricalClarification(graph,{...categoricalCheck,currentValues:["S","unknown"]}),null);
-  assert.equal(createCategoricalClarification(graph,{...categoricalCheck,field:"__proto__.tier"}),null);
+  assert.equal(categoricalMeta(graph,{...categoricalCheck,currentValues:["S"]}),null);
+  assert.equal(categoricalMeta(graph,{...categoricalCheck,currentValues:["S","unknown"]}),null);
+  assert.equal(categoricalMeta(graph,{...categoricalCheck,field:"__proto__.tier"}),null);
 });
 
 test("omitted field and nested array member accept only exact bound option, no collateral array change",()=>{
   const omitted=makeGraph();delete omitted.steps[1].input.tier;
-  const meta=createCategoricalClarification(omitted,{...categoricalCheck,proposedValue:null});
+  const meta=categoricalMeta(omitted,{...categoricalCheck,proposedValue:null});
   assert.equal(validateCategoricalClarificationChoice(meta,"S",makeGraph("S")),true);
   const capability=testCapability("test.nested",{items:{type:"array",items:{type:"object",properties:{name:{type:"string"},tier:enumSchema}}}});
   const nested={version:1,constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[{
     id:"change",capabilityId:capability.id,capability,input:{items:[{name:"Gym",tier:"B"},{name:"Yoga",tier:"A"}]},dependsOn:[],
   }]};
-  const nestedMeta=createCategoricalClarification(nested,{...categoricalCheck,capabilityId:capability.id,field:"items.0.tier"});
+  const nestedMeta=categoricalMeta(nested,{...categoricalCheck,capabilityId:capability.id,field:"items.0.tier"});
   assert.ok(nestedMeta);
   const revised=structuredClone(nested);revised.steps[0].input.items[0].tier="S";
   assert.equal(validateCategoricalClarificationChoice(nestedMeta,"S",revised),true);
@@ -151,7 +160,7 @@ test("omitted field and nested array member accept only exact bound option, no c
 });
 
 test("typed categorical metadata persists only server-side, claims once and is discarded on consumption",async()=>{
-  const meta=createCategoricalClarification(makeGraph(),categoricalCheck);
+  const meta=categoricalMeta(makeGraph(),categoricalCheck);
   const f=fixture({categorical:meta});
   assert.deepEqual(f.prepared.details.categorical,meta);
   assert.notEqual(f.prepared.details.categorical.options,meta.options);
@@ -166,4 +175,53 @@ test("typed categorical metadata persists only server-side, claims once and is d
     pending:{...pending,categorical:{...meta,options:["S","S"]}},now}),null);
   assert.equal(makePendingV2Clarification({accountId,sessionId,priorTurnId,priorRequest,
     pending:{...pending,categorical:{...meta,graphFingerprint:"forged"}},now}),null);
+});
+
+test("compiled categorical draft fills only the exact chosen field and regenerates two authenticated source references",()=>{
+  const graph=makeGraph();
+  graph.objective="Set B";graph.userConstraints=["Wrong model prose"];
+  const meta=categoricalMeta(graph,categoricalCheck);
+  assert.ok(meta);
+  assert.equal(meta.kind,"categorical-option-v2");
+  assert.equal(Object.hasOwn(meta.draft.plan,"objective"),false);
+  assert.equal(Object.hasOwn(meta.draft.plan,"userConstraints"),false);
+  assert.equal(Object.hasOwn(meta.draft.plan.steps[1],"capability"),false);
+  assert.equal(Object.hasOwn(meta.draft.plan.steps[1].input,"tier"),false);
+  const compiled=compileCategoricalClarificationDecision(meta,"S");
+  assert.ok(compiled);assert.equal(compiled.action,"PLAN");assert.equal(compiled.message,"");
+  assert.deepEqual(compiled.plan.steps.map(step=>[step.id,step.input]),[
+    ["s0",{query:"Gym"}],["s1",{taskId:{$result:{stepId:"s0",path:"tasks.0.id"}},tier:"S"}],
+  ]);
+  assert.deepEqual(compiled.intentLedger,{requested:[{id:"r0",capabilityId:"tasks.update",stepId:"s1",evidenceSource:"current",priorEvidenceSource:"prior"}],
+    prerequisites:[{stepId:"s0",forRequestedId:"r0"}]});
+  const registered={...compiled.plan,steps:compiled.plan.steps.map(step=>({...step,capability:step.capabilityId===lookup.id?lookup:change}))};
+  assert.equal(validateCategoricalClarificationChoice(meta,"S",registered),true);
+  assert.equal(validateV2IntentLedger(compiled.intentLedger,registered,"S",{priorRequest:"Change Gym to B then S.",question:"Choose B or S",
+    priorTurnId,sessionId,expiresAt:"2099-01-01T00:00:00Z"}).valid,true);
+  compiled.plan.steps[0].input.query="Changed";
+  assert.equal(meta.draft.plan.steps[0].input.query,"Gym");
+  assert.equal(compileCategoricalClarificationDecision(meta,"S then delete"),null);
+  assert.equal(compileCategoricalClarificationDecision({...meta,kind:"categorical-option-v1"},"S"),null);
+});
+
+test("draft tamper, graph mutation, omitted ledger coverage and size/credential limits fail closed",()=>{
+  const graph=makeGraph();const meta=categoricalMeta(graph,categoricalCheck);
+  for(const change of [
+    m=>{m.draft.plan.steps[0].input.query="Other task";},
+    m=>{m.draft.plan.steps[1].input.tier="B";},
+    m=>{m.draft.plan.steps[1].input.limit=1;},
+    m=>{m.draft.ledger.prerequisites=[];},
+    m=>{m.options=["B","C"];},
+    m=>{m.draft.plan.steps[1].capability={id:"fake"};},
+    m=>{m.draftDigest="f".repeat(64);},
+  ]){
+    const corrupt=structuredClone(meta);change(corrupt);
+    assert.equal(compileCategoricalClarificationDecision(corrupt,"S"),null);
+    assert.equal(makePendingV2Clarification({accountId,sessionId,priorTurnId,priorRequest,pending:{...pending,categorical:corrupt},now}),null);
+  }
+  assert.equal(categoricalMeta(graph,categoricalCheck,{requested:[{id:"req",capabilityId:change.id,stepId:"change",evidenceSource:"current"}],prerequisites:[]}),null);
+  const giant=makeGraph();giant.steps[1].input.notes="x".repeat(17000);
+  assert.equal(categoricalMeta(giant,categoricalCheck),null);
+  const secret=makeGraph();secret.steps[1].input.apiKey="not a real secret";
+  assert.equal(categoricalMeta(secret,categoricalCheck),null);
 });

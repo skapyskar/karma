@@ -99,7 +99,7 @@ export function summarizeReviewWire(responseBody,requestBody){
 }
 export function summarizeRoute(data,status,phase,turn){
   const row=record(data)??{},results=Array.isArray(row.toolResults)?row.toolResults:[];
-  return {phase,turn,status,issue:safe(row.issue,issueCodes),plannerStage:safe(row.plannerStage,plannerStages),workflowStatus:safe(row.workflowStatus,workflowStates),
+  return {phase,turn,status,issue:safe(row.issue,issueCodes),plannerStage:safe(row.plannerStage,plannerStages),plannerProvenance:safe(row.plannerProvenance,new Set(["bound-categorical-compiler"])),workflowStatus:safe(row.workflowStatus,workflowStates),
     toolResultCount:count(row.toolResults),clarificationIssued:typeof row.clarificationId==="string",
     tools:results.slice(0,8).map(item=>({tool:safe(record(item)?.tool,knownTools),ok:record(item)?.ok===true,
       receipt:typeof record(item)?.logId==="string",approval:record(item?.result)?.requiresConfirmation===true,deviceHandoff:!!record(item?.result)?.pendingDeviceAction}))};

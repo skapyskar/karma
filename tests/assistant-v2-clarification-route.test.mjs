@@ -70,6 +70,18 @@ registerHooks({resolve(s,c,n){
   return n(s,c);
 }});
 const {handleAssistantChat}=await import("../src/lib/assistant/chatRoute.ts");
+const {createCategoricalClarification}=await import("../src/lib/assistant/v2Clarification.ts");
+function testCategoricalMetadata(createCategoricalClarification) {
+  const read={id:"tasks.search",policy:"read",risk:"read",tool:{parameters:{type:"object",properties:{query:{type:"string"}}}}};
+  const update={id:"tasks.update",policy:"preview",risk:"significant",tool:{parameters:{type:"object",properties:{tier:{type:"string",enum:["B","S"]}}}}};
+  const plan={version:1,constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[
+    {id:"find",capabilityId:read.id,capability:read,input:{query:"Gym"},dependsOn:[]},
+    {id:"edit",capabilityId:update.id,capability:update,input:{taskId:{$result:{stepId:"find",path:"tasks.0.id"}},tier:"B"},dependsOn:["find"]},
+  ]};
+  const ledger={requested:[{id:"edit-op",capabilityId:update.id,stepId:"edit",evidenceSource:"current"}],prerequisites:[{stepId:"find",forRequestedId:"edit-op"}]};
+  return createCategoricalClarification(plan,{stepId:"edit",capabilityId:update.id,field:"tier",allowedValues:["B","S"],proposedValue:"B",currentValues:["B","S"],priorValues:[]},ledger,"Change Gym to B, then S.");
+}
+
 function reset(){f.accountId="account-a";f.workflows=[];f.events=[];f.calls=[];f.v2=true;f.clarify=true;f.pauseMessage=undefined;f.releaseOld=undefined;f.categorical=undefined;}
 const conversationId="conversation-a";
 async function post(message,fields={},mode="interactive"){
@@ -171,8 +183,7 @@ test("restrictive V2 mode assertion refuses rollback before provider or workflow
 });
 
 test("typed categorical selection must be one exact listed option before any provider call",async()=>{
-  const metadata={kind:"categorical-option-v1",capabilityId:"tasks.update",stepIndex:1,field:"tier",
-    options:["B","S"],graphFingerprint:"c".repeat(64)};
+  const metadata=testCategoricalMetadata(createCategoricalClarification);assert.ok(metadata);
   for(const bad of ["A","S or B","S then delete Gym","Tier S","s","S."]){
     reset();f.categorical=metadata;
     const issued=await post("Change Gym to B, then S.",{conversationId});

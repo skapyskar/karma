@@ -18,7 +18,7 @@ const { resolveCreationClarification, creationIntentRequest, explicitCreationInt
 const { SARVAM_CHAT_LANGUAGES } = await jiti.import("../src/lib/assistant/sarvamLanguage.ts");
 const { LOCAL_ASSISTANT_CAPABILITIES, capabilitiesForV2Planning } = await jiti.import("../src/lib/assistant/capabilityRegistry.ts");
 const realFetch = globalThis.fetch;
-const oldEnv = Object.fromEntries(["AI_PROVIDER", "AI_API_KEY", "AI_MODEL", "SARVAM_API_KEY", "SARVAM_MODEL", "KARMA_ASSISTANT_V2", "KARMA_V2_PLANNER_MODEL"].map(key => [key, process.env[key]]));
+const oldEnv = Object.fromEntries(["AI_PROVIDER", "AI_API_KEY", "AI_MODEL", "SARVAM_API_KEY", "SARVAM_MODEL", "KARMA_ASSISTANT_V2", "KARMA_V2_PLANNER_MODEL", "KARMA_V2_GLM_CONTINUATION_REASONING_EFFORT"].map(key => [key, process.env[key]]));
 const personal = { apiKey: "synthetic-only", model: "openrouter/free" };
 // Synthetic account-local snapshot fixture, explicitly attested as synced.
 const scene = { screen: "assistant", timeZone: "UTC", taskStateChecked: true, pendingSyncCount: 0 };
@@ -2029,4 +2029,27 @@ for(const mode of ["fallback","fabricated-narrative","authorization-adverse","un
     assert.equal(result.issue,mode==="unavailable"?"semantic-reply-review-unavailable":"semantic-reply-review-rejected");
     assert.ok(!result.reply.includes(title));
   }
+});
+
+for (const effort of ["high", "low"]) test("only ordinary bound GLM continuation uses the configured bounded reasoning effort: " + effort, async () => {
+  process.env.KARMA_ASSISTANT_V2 = "true";
+  process.env.SARVAM_MODEL = "glm5.3-flash";
+  process.env.SARVAM_API_KEY = "synthetic-sarvam";
+  if (effort === "low") process.env.KARMA_V2_GLM_CONTINUATION_REASONING_EFFORT = "low";
+  else delete process.env.KARMA_V2_GLM_CONTINUATION_REASONING_EFFORT;
+  let planners=0;
+  globalThis.fetch=async(url,init)=>{
+    const body=JSON.parse(init.body);
+    assert.equal(url,"https://api.sarvam.ai/v2/chat/completions");
+    planners++; assert.equal(body.model,"glm5.3-flash");
+    assert.equal(body.reasoning_effort,effort);
+    assert.equal(body.max_tokens,4096);
+    return Response.json({model:"glm5.3-flash",choices:[{finish_reason:"stop",message:{
+      content:JSON.stringify({action:"ANSWER",message:"No action has been started.",plan:null,intentLedger:null}),
+    }}]});
+  };
+  const response=await runAssistantTurn("account","Wednesday",scene,[],undefined,undefined,undefined,[],undefined,undefined,"sarvam",
+    {boundClarification:{priorRequest:"Please explain Monday versus Wednesday.",question:"Which day?",priorTurnId:"prior",sessionId:"session",expiresAt:new Date(Date.now()+60000).toISOString()}});
+  assert.equal(response.issue,undefined,JSON.stringify(response));
+  assert.equal(planners,1);
 });

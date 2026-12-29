@@ -6,6 +6,17 @@ import { Pool } from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { qualificationDatabaseUrl, verifyQualificationDatabase } from "../scripts/qualification-db-identity.mjs";
 
+function testCategoricalMetadata(createCategoricalClarification) {
+  const read={id:"tasks.search",policy:"read",risk:"read",tool:{parameters:{type:"object",properties:{query:{type:"string"}}}}};
+  const update={id:"tasks.update",policy:"preview",risk:"significant",tool:{parameters:{type:"object",properties:{tier:{type:"string",enum:["B","S"]}}}}};
+  const plan={version:1,constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[
+    {id:"find",capabilityId:read.id,capability:read,input:{query:"Gym"},dependsOn:[]},
+    {id:"edit",capabilityId:update.id,capability:update,input:{taskId:{$result:{stepId:"find",path:"tasks.0.id"}},tier:"B"},dependsOn:["find"]},
+  ]};
+  const ledger={requested:[{id:"edit-op",capabilityId:update.id,stepId:"edit",evidenceSource:"current"}],prerequisites:[{stepId:"find",forRequestedId:"edit-op"}]};
+  return createCategoricalClarification(plan,{stepId:"edit",capabilityId:update.id,field:"tier",allowedValues:["B","S"],proposedValue:"B",currentValues:["B","S"],priorValues:[]},ledger,"Change Gym to B, then S.");
+}
+
 const url=qualificationDatabaseUrl(process.env.KARMA_TEST_DATABASE_URL);
 const disposableMarker=process.env.KARMA_QUALIFICATION_DB_MARKER;
 const jiti=createJiti(import.meta.url,{alias:{"@":fileURLToPath(new URL("../src",import.meta.url))}});
@@ -20,11 +31,10 @@ try {
   const [a,b]=users;
   const {clarificationStore,redactPendingClarifications,admitV2ConversationTurn,persistV2ConversationClarification}=
     await jiti.import("../src/lib/assistant/v2ClarificationStore.ts");
-  const {makePendingV2Clarification,claimV2Clarification,V2_CLARIFICATION_PENDING,V2_CLARIFICATION_CONSUMED,V2_CLARIFICATION_EXPIRED,V2_CLARIFICATION_TTL_MS}=
+  const {createCategoricalClarification,makePendingV2Clarification,claimV2Clarification,V2_CLARIFICATION_PENDING,V2_CLARIFICATION_CONSUMED,V2_CLARIFICATION_EXPIRED,V2_CLARIFICATION_TTL_MS}=
     await jiti.import("../src/lib/assistant/v2Clarification.ts");
   const now=new Date(),sessionId=randomUUID(),priorRequest="Create a weekly task Graph revision at 6 PM; clarify day";
-  const categorical={kind:"categorical-option-v1",capabilityId:"tasks.update",stepIndex:1,field:"tier",
-    options:["B","S"],graphFingerprint:"d".repeat(64)};
+  const categorical=testCategoricalMetadata(createCategoricalClarification);assert.ok(categorical);
   async function seed({expired=false,status="COMPLETED",thread=sessionId,owner=a,typed=false}={}){
     const priorTurnId=randomUUID(),issued=expired?new Date(now.getTime()-V2_CLARIFICATION_TTL_MS-100):now;
     const pending={accountId:owner.id,turnId:priorTurnId,question:"Which weekday?",planDigest:"a".repeat(64),

@@ -63,3 +63,10 @@ test("categorical trace emits only generic option index and no source or target"
   assert.equal(trace.reviewPhase,"categorical-intent");assert.equal(trace.gatePassed,true);assert.equal(trace.dimensions[0].choice,"option_1");assert.equal(trace.comparisonPerformedByApp,true);assert.doesNotMatch(JSON.stringify(trace),new RegExp(secret));
   assert.equal(summarizeReviewWire(response("ambiguous"),request).gatePassed,false);
 });
+
+test("route trace exposes only recognized local compiler provenance",()=>{
+  assert.equal(summarizeRoute({plannerProvenance:"bound-categorical-compiler"},200,"route",2).plannerProvenance,"bound-categorical-compiler");
+  const trace=summarizeRoute({plannerProvenance:secret},200,"route",2);
+  assert.equal(trace.plannerProvenance,"other");
+  assert.doesNotMatch(JSON.stringify(trace),new RegExp(secret));
+});
