@@ -20,6 +20,46 @@ function explicitWeekdays(text: string) {
     matches(text, escapeRegex(label) + (/[a-z]$/i.test(label) ? "s?" : "")).length) ? [day] : []);
 }
 
+/** A recurrence phrase is not the same as a weekday start date. For
+ * example, "daily starting Wednesday" means every day, not Wednesdays only. */
+function recurrenceEvidence(text: string) {
+  const recurrence = matches(text, "every|weekly|daily|each week|weekdays|weekends|habit|habits|repeat|repeats|repeating|recurrence|recurring|har|hafte|roz|roj|हर|साप्ताहिक|हफ्ते|हफ़्ते|रोज़|रोज|प्रतिदिन|रिपीट|दोहराना|आदत").length > 0;
+  const daily = matches(text, "daily|every day|roz|roj|रोज़|रोज|हर दिन|प्रतिदिन").length > 0;
+  const negativeDaily = matches(text, "not daily|not every day|roz nahi|roz nahin|रोज़ नहीं|रोज नहीं|हर दिन नहीं").length > 0;
+  const weekdayTokens = weekdayLabels.flat().map(label => escapeRegex(label) + (/[a-z]$/i.test(label) ? "s?" : "")).join("|");
+  // Exclude only explicit start-date phrases. A bare weekday next to "daily"
+  // is still ambiguous; never infer that the user meant every day.
+  const weekdayText = text
+    .replace(token("(?:starting(?:\\s+on)?|from|beginning(?:\\s+on)?|commencing(?:\\s+on)?)\\s+(?:" + weekdayTokens + ")"), " ")
+    .replace(token("(?:" + weekdayTokens + ")\\s+(?:से\\s+शुरू|से\\s+चालू)"), " ");
+  const days = explicitWeekdays(weekdayText);
+  if (matches(text, "weekdays").length) for (const day of [1,2,3,4,5]) if (!days.includes(day)) days.push(day);
+  if (matches(text, "weekends").length) for (const day of [0,6]) if (!days.includes(day)) days.push(day);
+  days.sort((a,b) => a-b);
+  return { recurrence, days, daily, negativeDaily, conflict: recurrence && daily && !negativeDaily && days.length > 0 && days.length < 7 };
+}
+
+function scheduleText(message: string, titles: readonly string[]) {
+  let text = normalize(message);
+  for (const raw of titles) {
+    const title = normalize(raw).trim();
+    if (title) text = text.replace(token(escapeRegex(title)), " ");
+  }
+  // Quoted task names or examples are not schedule constraints.
+  return titles.length ? text : text.replace(/["“][^"”\r\n]+["”]/gu, " ");
+}
+
+/** Non-authorizing ambiguity evidence: no title/operation is inferred. */
+export function hasConflictingTaskRecurrence(message: string, titles: readonly string[] = []): boolean {
+  return recurrenceEvidence(scheduleText(message, titles)).conflict;
+}
+
+/** Literal task reference only for a safe clarification if semantic discovery
+ * itself failed. This never adds a domain or enables a tool. */
+export function hasTaskScheduleReference(message: string): boolean {
+  return matches(scheduleText(message, []), "tasks?|quests?|habits?|टास्क|हैबिट|आदत").length > 0;
+}
+
 type Clock = { hour: number; minute: number; period?: string };
 const dayParts = "subah|savera|dopahar|shaam|sham|raat|सुबह|सवेरे|दोपहर|शाम|रात|morning|afternoon|evening|night";
 const part = (word: string) => /^(?:सुबह|सवेरे|subah|savera|morning|a\.?m\.?)$/iu.test(word) ? "am" :
@@ -79,7 +119,7 @@ export function validateLiteralTaskSchedule(input: Record<string, unknown>, mess
   const title = typeof input.title === "string" ? normalize(input.title).trim() : "";
   // Words in a title are data, not schedule instructions (e.g. a task named
   // "Tomorrow"). Remove literal complete title occurrences before extraction.
-  const text = title ? normalize(message).replace(token(escapeRegex(title)), " ") : normalize(message);
+  const text = scheduleText(message, title ? [title] : []);
   const anchors = calendarAnchorsInTimeZone(requestTime, timeZone);
   const explicitDates = [...text.matchAll(/(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/g)].map(m => m[0]);
   const dates = new Set(explicitDates);
@@ -97,18 +137,12 @@ export function validateLiteralTaskSchedule(input: Record<string, unknown>, mess
       calendarDateKeyInTimeZone(new Date(supplied), timeZone) : supplied;
     if (suppliedDate !== date) return "The task date does not match the explicit local calendar date.";
   }
-  const recurrence = matches(text, "every|weekly|daily|each week|weekdays|weekends|habit|habits|repeat|repeats|repeating|recurrence|recurring|har|hafte|roz|roj|हर|साप्ताहिक|हफ्ते|हफ़्ते|रोज़|रोज|प्रतिदिन|रिपीट|दोहराना|आदत").length > 0;
-  const days = explicitWeekdays(text);
-  if (matches(text, "weekdays").length) for (const day of [1,2,3,4,5]) if (!days.includes(day)) days.push(day);
-  if (matches(text, "weekends").length) for (const day of [0,6]) if (!days.includes(day)) days.push(day);
-  days.sort((a,b) => a-b);
-  const daily = matches(text, "daily|every day|roz|roj|रोज़|रोज|हर दिन|प्रतिदिन").length > 0;
-  const negativeDaily = matches(text, "not daily|not every day|roz nahi|roz nahin|रोज़ नहीं|रोज नहीं|हर दिन नहीं").length > 0;
+  const { recurrence, days, daily, conflict } = recurrenceEvidence(text);
   if (input.type === "WEEKLY" && (matches(text, "one-off|one time|once|एक बार|sirf ek baar").length || date && !recurrence)) {
     return "A recurring habit is not supported by the explicit one-off date; clarify the recurrence.";
   }
   if (recurrence && (days.length || daily)) {
-    if (days.length && daily && !negativeDaily) return "The daily and weekday recurrence constraints conflict; clarify the intended repeat days.";
+    if (conflict) return "The daily and weekday recurrence constraints conflict; clarify the intended repeat days.";
     const expected = days.length ? days.join(",") : "0,1,2,3,4,5,6";
     if (input.type !== "WEEKLY" || input.repeatDays !== expected) return "The repeat days do not match the explicit recurrence (Sunday=0 through Saturday=6).";
     if (date && days.length && !days.includes(new Date(date + "T00:00:00Z").getUTCDay())) return "The first date does not fall on a requested repeat weekday.";

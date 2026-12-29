@@ -1377,3 +1377,36 @@ for(const provider of ['sarvam','openrouter']) test(`${provider} incorrect one-t
     assert.equal(calls,2,'bounded retry after invalid plan');
   }
 });
+
+for (const provider of ['sarvam','openrouter']) test(`${provider} known contradictory recurrence clarifies without trusting truncated provider output`,async()=>{
+  const message='हर शुक्रवार रोज शाम 7 से 8 बजे तक लेखन नाम का टास्क रिपीट कर दो।';
+  for(const discover of ['creation','domain-only','empty']){
+    reset();fixture.allowCreate=true;fixture.allowDurable=true;
+    let calls=0;
+    globalThis.fetch=async()=> {
+      if(++calls===1)return response({content:JSON.stringify({domains:discover==='empty'?[]:['tasks'],actions:discover==='creation'?[{id:'tasks.create',targets:['लेखन']}]:[]})});
+      return Response.json({choices:[{finish_reason:'length',message:{content:'incomplete'}}]});
+    };
+    const result=await runAssistantTurn('account-a',message,hindiScene,[],personal,undefined,'clarification-truncated-test',[],'workflow-clarification',undefined,provider,{semanticDiscovery:true});
+    assert.equal(result.issue,undefined,JSON.stringify(result));
+    assert.match(result.reply,/हर दिन.*\?/u);
+    assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0);
+    assert.equal(fixture.savedPlans.length,0);
+    assert.equal(calls,discover==='creation'?1:2);
+  }
+});
+
+test('a valid daily task with weekday start is not treated as conflicting',async()=>{
+  reset();fixture.allowCreate=true;fixture.allowDurable=true;
+  const title='Daily Review',day=regressionTomorrow();
+  const weekday=new Intl.DateTimeFormat('en-US',{weekday:'long',timeZone:'UTC'}).format(new Date(day+'T00:00:00Z'));
+  const request=`Create a recurring task named "${title}" every day starting ${weekday} tomorrow from 4 PM to 5 PM.`;
+  const args={title,type:'WEEKLY',repeatDays:'0,1,2,3,4,5,6',scheduledDate:day,plannedStartTime:`${day}T16:00:00+05:30`,plannedEndTime:`${day}T17:00:00+05:30`};
+  let calls=0;
+  globalThis.fetch=async()=>++calls===1?response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:[title]}]})}):
+    response({tool_calls:[toolCall('create_task',args)]});
+  const result=await runAssistantTurn('account-a',request,hindiScene,[],personal,undefined,'valid-daily-start-test',[],'workflow-daily-start',undefined,'sarvam',{semanticDiscovery:true});
+  assert.equal(result.issue,undefined,JSON.stringify(result));
+  assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,1);
+  assert.equal(result.toolResults.find(row=>row.tool==='create_task'&&row.ok)?.logId,'receipt-Daily Review');
+});

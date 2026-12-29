@@ -22,7 +22,7 @@ import { ASSISTANT_CAPABILITIES, executeAssistantTool, type SceneContext } from 
 import { capabilitiesForDiscoveredContext, LOCAL_ASSISTANT_CAPABILITIES, normalizeCapabilityArguments, toolsForContext, validateCapabilityInput, type AssistantCapability } from "./capabilityRegistry";
 import { discoverProviderSelection } from "./capabilityDiscoveryTransport";
 import { normalizeScheduledTaskTitle } from "./taskTitleNormalization";
-import { validateLiteralTaskSchedule } from "./taskScheduleEvidence";
+import { hasConflictingTaskRecurrence, hasTaskScheduleReference, validateLiteralTaskSchedule } from "./taskScheduleEvidence";
 import { DEFAULT_OPENROUTER_MODEL } from "./openRouterModels";
 import { SARVAM_CHAT_ENDPOINT, SARVAM_DEFAULT_MODEL, sharedSarvamModel, assistantV2Enabled } from "./sarvamConfig";
 import { ASSISTANT_HISTORY_MAX_MESSAGES, ASSISTANT_MESSAGE_MAX_LENGTH } from "./chatLimits";
@@ -863,6 +863,11 @@ function validateProviderPlanIntent(plan: ValidatedWorkflowPlan, message: string
     return { valid: true as const };
   }
   const creation = explicitCreationIntent(message);
+  if (plan.steps.some(step => step.capabilityId === "tasks.create") &&
+      hasConflictingTaskRecurrence(message, plan.steps.flatMap(step =>
+        step.capabilityId === "tasks.create" && typeof step.input.title === "string" ? [step.input.title] : []))) {
+    return { valid: false as const, error: "The daily and weekday recurrence constraints conflict; clarify the intended repeat days." };
+  }
   if (creation?.kind === "clarify") return { valid: false as const, error: creation.reply };
   if (!creation && semanticActionTargets["tasks.create"]) {
     return validateSemanticCreatePlan(plan, message, semanticActionTargets["tasks.create"], timeZone ?? "UTC", requestTime);
@@ -1404,10 +1409,31 @@ export async function runAssistantTurn(
   // not model arguments or scene/history. Invalidate before a new search or write.
   let priorUniqueOpenTaskId: string | undefined;
   let discoveredServerRead = false;
+  let conflictingRecurrence = false;
+  const recurrenceClarification = (): AssistantResponse | undefined => {
+    if (v2PlannerEnabled || !conflictingRecurrence || signal?.aborted || toolCallsUsed !== 0 ||
+        toolResults.some(result => result.tool !== "get_scene")) return undefined;
+    // This is localized UI copy for a known contradiction, not an executable
+    // tool or a template containing user data. The user must restate the
+    // corrected request; the earlier history never authorizes a mutation.
+    const hindi = options.sourceLanguageCode === "hi-IN" || /[\u0900-\u097f]/u.test(userMessage);
+    return { reply: hindi
+      ? "आपने हर दिन और सप्ताह के कुछ खास दिन, दोनों बताए हैं। टास्क हर दिन दोहराना है या सिर्फ बताए गए दिनों पर? कृपया टास्क के नाम और सभी सही विवरण के साथ पूरा अनुरोध फिर भेजें। कोई बदलाव नहीं हुआ।"
+      : "Should the task repeat every day or only on the specified weekdays? Please resend the complete corrected request, including its title and other details. Nothing was changed.",
+      toolResults };
+  };
   const withReadScope = (response: AssistantResponse): AssistantResponse => discoveredServerRead
     ? { ...response, reply: `${response.reply}\n\n(These additional task/schedule reads use confirmed server records; unsynced device edits may not be included.)` }
     : response;
-  const failure = (issue: string, reply: string): AssistantResponse => withReadScope({ issue, reply, toolResults });
+  const failure = (issue: string, reply: string): AssistantResponse => {
+    // Recover a useful no-effect clarification from known conflicting
+    // constraints even when model output is truncated or malformed.
+    if (["invalid-action-plan", "invalid-tool-json", "truncated-reply"].includes(issue)) {
+      const clarification = recurrenceClarification();
+      if (clarification) return withReadScope(clarification);
+    }
+    return withReadScope({ issue, reply, toolResults });
+  };
   if (signal?.aborted) return failure("cancelled", "This request was stopped before it started.");
   const selectedV2Model = v2PlannerEnabled
     ? (process.env.KARMA_V2_PLANNER_MODEL?.trim() || sharedSarvamModel() || SARVAM_DEFAULT_MODEL) : undefined;
@@ -1508,6 +1534,17 @@ export async function runAssistantTurn(
     : { domains: baselineDomains, actionIds: [], actionTargets: {} };
   const semanticWriteCapabilityIds = new Set(semanticSelection.actionIds);
   const semanticActionTargets = { ...semanticSelection.actionTargets };
+  // The recognized contradiction alone cannot authorize any tool. An explicit
+  // creation selection permits an immediate question; a read-only/uncertain
+  // selection only gets a fallback if the provider cannot answer.
+  conflictingRecurrence = !v2PlannerEnabled && !importedDocument && !calendarImport.found &&
+    (semanticSelection.domains.includes("tasks") || semanticSelection.domains.includes("schedule") ||
+      !!semanticActionTargets["tasks.create"]?.length || hasTaskScheduleReference(userMessage)) &&
+    hasConflictingTaskRecurrence(userMessage, semanticActionTargets["tasks.create"] ?? []);
+  if (conflictingRecurrence && semanticActionTargets["tasks.create"]?.length) {
+    const clarification = recurrenceClarification();
+    if (clarification) return withReadScope(clarification);
+  }
   if (timedTask) {
     semanticWriteCapabilityIds.add("tasks.create");
     semanticActionTargets["tasks.create"] = [timedTask.title];
@@ -1848,6 +1885,7 @@ export async function runAssistantTurn(
     // One bounded opportunity to correct a rejected, fully explicit plan.
     // No execution, receipt, plan binding or device claim may have happened.
     const requestPlanCorrection = (step: number, reason: string) => {
+      if (recurrenceClarification()) return false;
       if (planCorrectionUsed || toolCallsUsed !== 0 || toolResults.some(result => result.tool !== "get_scene") || signal?.aborted ||
           step + 1 >= MAX_PROVIDER_ROUNDS_PER_TURN || turnDeadline - Date.now() < 5_000 ||
           !(creation?.kind === "create" || semanticActionTargets["tasks.complete"]?.length || timedTask !== null || localizedMinutes !== null ||
@@ -1926,6 +1964,8 @@ export async function runAssistantTurn(
         return failure("invalid-planner-decision", "The provider did not return a complete valid structured decision. Review any recorded action results.");
       }
       if (!v2PlannerEnabled && (completion.malformed || completion.reason === "length" || (!completion.content && !completion.calls.length))) {
+        const clarification = recurrenceClarification();
+        if (clarification) return withReadScope(clarification);
         if (step === 0) {
           messages.push({ role: "user", content: "Answer the same request again. Return a complete native tool call with valid JSON arguments for actions, or a concise text reply." });
           continue;

@@ -41,3 +41,23 @@ test("titles and timezone offsets are evidence, not inferred schedule commands",
   assert.equal(valid({...task("Study","16:00","17:00"),plannedStartTime:"2031-01-01T10:30:00Z",plannedEndTime:"2031-01-01T11:30:00Z"},"Add Study tomorrow from 4 PM to 5 PM"),null);
   assert.match(valid(task("Study","16:00","17:00"),"Add Study tomorrow from 4 to 5 बजे"),/ambiguous/);
 });
+
+test("recurrence conflicts distinguish a repeat weekday from a start date and negations", async()=>{
+  const {hasConflictingTaskRecurrence,hasTaskScheduleReference}=await import("../src/lib/assistant/taskScheduleEvidence.ts");
+  for(const phrase of [
+    "Add a task named Yoga every Monday daily",
+    "हर शुक्रवार रोज़ शाम 7 से 8 बजे टास्क रख दो",
+    "Set a recurring habit each Tuesday and daily",
+    "Create a task daily on Wednesday",
+    "Create a habit weekdays and every day",
+  ]) assert.equal(hasConflictingTaskRecurrence(phrase),true,phrase);
+  for(const phrase of [
+    "Add a habit daily starting Wednesday",
+    "Create a task every Wednesday, not daily",
+    "हर बुधवार, रोज़ नहीं",
+    "Create a task named “every Wednesday” daily",
+  ]) assert.equal(hasConflictingTaskRecurrence(phrase),false,phrase);
+  assert.equal(hasTaskScheduleReference("हर बुधवार रोज़ शाम 7 बजे टास्क रिपीट कर दो"),true);
+  assert.equal(hasTaskScheduleReference("Explain the word “task”"),false);
+  assert.equal(valid(task("Study","18:00","19:00",{type:"WEEKLY",repeatDays:"0,1,2,3,4,5,6"}),"Add Study every day starting Wednesday tomorrow from 6 PM to 7 PM"),null);
+});
