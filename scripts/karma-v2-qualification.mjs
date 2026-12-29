@@ -15,6 +15,7 @@ import { buildQualificationMatrix, QUALIFICATION_LOCALES } from "../tests/fixtur
 import { Pool } from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { qualificationDatabaseUrl, verifyQualificationDatabase } from "./qualification-db-identity.mjs";
+import { summarizePlannerWire,summarizeReviewWire,summarizeRoute,fieldParity } from "./qualification-safe-trace.mjs";
 
 const {values}=parseArgs({options:{live:{type:"boolean"},locale:{type:"string",default:"rotate"},rounds:{type:"string"},case:{type:"string"},model:{type:"string"}}});
 const live=values.live===true, rounds=Number(values.rounds??(live?"2":"1")), locale=values.locale;
@@ -61,29 +62,64 @@ function prism(body){
   }));
   return json({model:"sarvam-prism",answers});
 }
+let trace=[],traceTasks=[],traceOracle=[];
+function traceWire(response,body,phase){
+  // Inspect an independently bounded clone; never consume or replace the body
+  // used by production. No diagnostics can authorize or change execution.
+  const entry={phase,turn:turnIndex+1,httpStatus:response.status,httpOk:response.ok};
+  trace.push(entry);
+  const context={currentRequest:turnIndex===1?current.answer:current.request,
+    priorRequest:turnIndex===1?current.request:undefined,
+    allowedCapabilities:body.response_format?.json_schema?.schema?.properties?.plan?.properties?.steps?.items?.properties?.capabilityId?.enum??[]};
+  const task=(async()=>{
+    let reader,timer,timedOut=false;
+    try{
+      const clone=response.clone();reader=clone.body?.getReader();
+      if(!reader){entry.traceRead="empty";return;}
+      let size=0;const chunks=[];
+      const sample=async()=>{
+        while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;
+          if(size>64*1024){entry.traceRead="oversized";return;}chunks.push(part.value);}
+        if(timedOut)return;
+        if(!size){entry.traceRead="empty";return;}
+        let parsed;try{parsed=JSON.parse(Buffer.concat(chunks.map(chunk=>Buffer.from(chunk))).toString("utf8"));}catch{entry.traceRead="invalid-json";return;}
+        entry.traceRead="parsed";
+        Object.assign(entry,phase==="planner"?summarizePlannerWire(parsed,body,context):summarizeReviewWire(parsed,body));
+      };
+      await Promise.race([sample(),new Promise(resolve=>{timer=setTimeout(()=>{timedOut=true;entry.traceRead="timeout";resolve();},2000);})]);
+    }catch{entry.traceRead="unavailable";}
+    finally{clearTimeout(timer);if(reader)void reader.cancel().catch(()=>{});}
+  })();
+  traceTasks.push(task);
+  return response;
+}
+async function liveFetchWithTrace(input,init,body,phase){
+  try{return traceWire(await oldFetch(input,init),body,phase);}
+  catch(error){trace.push({phase,turn:turnIndex+1,httpStatus:null,traceRead:"transport-error"});throw error;}
+}
 let afterDecision=false,hadMalformed=false;
 globalThis.fetch=async(input,init)=>{
   const endpoint=String(input);assert.ok(allowedUrls.has(endpoint),"blocked unexpected provider endpoint");
   const body=JSON.parse(init.body);
   if(endpoint.endsWith("/systemone")){
     reviewCalls++;
-    if(live)return oldFetch(input,init);
-    return prism(body);
+    if(live)return liveFetchWithTrace(input,init,body,"review");
+    return traceWire(prism(body),body,"review");
   }
   plannerCalls++;
   assert.equal(body.model,model);
   assert.equal(body.response_format?.type,"json_schema");
   assert.equal(body.response_format?.json_schema?.name,"karma_decision");
   assert.equal(body.tools,undefined);
-  if(live)return oldFetch(input,init);
-  if(malformed&&!hadMalformed){hadMalformed=true;return json({model,choices:[{finish_reason:"stop",message:{content:"{"}}]});}
+  if(live)return liveFetchWithTrace(input,init,body,"planner");
+  if(malformed&&!hadMalformed){hadMalformed=true;return traceWire(json({model,choices:[{finish_reason:"stop",message:{content:"{"}}]}),body,"planner");}
   const decision=turnIndex===1&&current.followup?current.followup(current.answer):current.mock;
   // Any follow-up after a completed READ needs only a grounded textual summary.
   const supplementalSummary={C19:"Zero XP and no completed tasks in the last seven days.",C20:"No Fam memberships.",C21:"No saved routines."};
   const readSummary=current.fault==="fabricated-read"?"There are 9999 completed tasks.":supplementalSummary[current.id]??`Saved tasks: ${current.seeds.map(task=>task.title).join(", ")}. Requested read results are shown.`;
   const output=afterDecision&&decision.action==="READ"?{action:"ANSWER",message:readSummary,plan:null,intentLedger:null}:decision;
   afterDecision=true;
-  return json({model,choices:[{finish_reason:"stop",message:{content:JSON.stringify(output)}}]});
+  return traceWire(json({model,choices:[{finish_reason:"stop",message:{content:JSON.stringify(output)}}]}),body,"planner");
 };
 function localDateInZone(date,zone="Asia/Kolkata"){return new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"}).format(date);}
 function dateContext(){
@@ -116,9 +152,10 @@ async function call(user,message,conversationId,requestId=randomUUID(),clarifica
     startBefore:Date.now()+10_000,
   })});
   const reply=await route(request);
-  return {status:reply.status,data:await reply.json(),requestId};
+  const data=await reply.json();trace.push(summarizeRoute(data,reply.status,"route",turnIndex+1));
+  return {status:reply.status,data,requestId};
 }
-function assertCheck(value,code){if(!value)throw Object.assign(Error(code),{code});}
+function assertCheck(value,code){if(!value)throw Object.assign(Error(code),{qualificationReason:code});}
 async function inspect(userId){
   const tasks=(await db.task.findMany({where:{userId},orderBy:{id:"asc"}})).map(projection);
   const logs=await db.assistantActionLog.findMany({where:{userId}});
@@ -139,7 +176,8 @@ async function validate(caseItem,before,after,reply){
     const created=after.tasks.filter(task=>!before.tasks.some(old=>old.id===task.id));
     assertCheck(created.length===expected.created.length&&after.tasks.length===before.tasks.length+expected.created.length,"unexpected-created-count");
     for(const item of expected.created){
-      const task=created.find(row=>matchFields(row,item));assertCheck(task,"created-fields");
+      const task=created.find(row=>matchFields(row,item));
+      traceOracle.push({stage:"created-fields",...fieldParity(task??created[0],item)});assertCheck(task,"created-fields");
       const receipt=commits.find(row=>row.toolName==="create_task"&&matchFields(row.argsJson,item)&&row.resultJson?.id===task.id);
       assertCheck(receipt&&succeeded.some(row=>row.logId===receipt.id),"receipt-missing");
     }
@@ -150,6 +188,7 @@ async function validate(caseItem,before,after,reply){
     const changes=pending[0].resultJson?.changes??pending[0].argsJson?.changes;
     const tool=succeeded.find(row=>row.result?.requiresConfirmation&&row.result?.approvalId===pending[0].id);
     const proposed=tool?.result?.changes??changes;
+    traceOracle.push({stage:"proposal-fields",proposalCount:Array.isArray(proposed)?proposed.length:null,targetMatch:Array.isArray(proposed)&&proposed[0]?.taskId===target?.id,...fieldParity(Array.isArray(proposed)?proposed[0]?.input:null,expected.patch)});
     assertCheck(Array.isArray(proposed)&&proposed.length===1&&proposed[0].taskId===target?.id&&matchFields(proposed[0].input,expected.patch),"proposal-fields");
     assertCheck(workflow.status==="AWAITING_APPROVAL","proposal-not-awaiting-approval");
   }else if(expected.kind==="complete"){
@@ -193,7 +232,7 @@ try{
         const rowLocale=selection==="rotate"?QUALIFICATION_LOCALES[(index+round)%QUALIFICATION_LOCALES.length]:selection;
         current=selection==="rotate"?buildQualificationMatrix({locale:rowLocale,token:randomUUID().slice(0,6),...dateContext()})[index]:all[index];
         if(filter&&!filter.has(current.id))continue;
-        plannerCalls=0;reviewCalls=0;turnIndex=0;malformed=false;hadMalformed=false;
+        plannerCalls=0;reviewCalls=0;turnIndex=0;malformed=false;hadMalformed=false;trace=[];traceTasks=[];traceOracle=[];
         stage="seed-account";const user=await makeAccount();
         let reason="pass",status=0;
         try{
@@ -236,8 +275,9 @@ try{
             }
           }
           assertCheck(plannerCalls>=1&&reviewCalls>=1,"provider-or-review-missing");
-        }catch(error){failed++;reason=typeof error.code==="string"&&!/[^a-z0-9-]/.test(error.code)?error.code:"unexpected-failure";}
-        report.push({id:current.id,group:current.group,supplemental:current.supplemental===true,locale:rowLocale,round:round+1,mode:live?"natural-live":"mocked-transport",status,plannerCalls,reviewCalls,result:reason==="pass"?"PASS":"FAIL",reason});
+        }catch(error){failed++;reason=typeof error.qualificationReason==="string"?error.qualificationReason:"unexpected-failure";}
+        await Promise.allSettled(traceTasks);
+        report.push({id:current.id,group:current.group,supplemental:current.supplemental===true,locale:rowLocale,round:round+1,mode:live?"natural-live":"mocked-transport",status,plannerCalls,reviewCalls,result:reason==="pass"?"PASS":"FAIL",reason,trace,traceOracle});
         log(JSON.stringify(report.at(-1)));
       }
     }
@@ -248,7 +288,7 @@ try{
   if(!live&&!filter){
     const source=buildQualificationMatrix({locale:"en",token:randomUUID().slice(0,6),...dateContext()});
     for(const [id,fault] of [["C01","malformed-first"],["C03","fabricated-read"],["C03","review-unavailable"],["C05","stale-sync"]]){
-      current={...source.find(row=>row.id===id),fault};plannerCalls=0;reviewCalls=0;turnIndex=0;malformed=fault==="malformed-first";hadMalformed=false;
+      current={...source.find(row=>row.id===id),fault};plannerCalls=0;reviewCalls=0;turnIndex=0;malformed=fault==="malformed-first";hadMalformed=false;trace=[];traceTasks=[];traceOracle=[];
       const user=await makeAccount();let reason="pass",status=0;
       try{
         for(const seed of current.seeds)await taskService.createTaskForUser(user.id,seed,undefined,"Asia/Kolkata");
@@ -262,8 +302,9 @@ try{
           assertCheck(JSON.stringify(before.tasks)===JSON.stringify(after.tasks)&&after.logs.length===0,"fault-admitted-effect");
           if(fault!=="stale-sync"){assertCheck(plannerCalls===2&&reviewCalls>=2,"fault-read-repeated");assertCheck(!String(reply.data.reply).includes("9999"),"fabrication-disclosed");}
         }
-      }catch(error){failed++;reason=typeof error.code==="string"&&!/[^a-z0-9-]/.test(error.code)?error.code:"unexpected-failure";}
-      report.push({id,fault,mode:"controlled-mocked-fault",status,plannerCalls,reviewCalls,result:reason==="pass"?"PASS":"FAIL",reason});log(JSON.stringify(report.at(-1)));
+      }catch(error){failed++;reason=typeof error.qualificationReason==="string"?error.qualificationReason:"unexpected-failure";}
+      await Promise.allSettled(traceTasks);
+      report.push({id,fault,mode:"controlled-mocked-fault",status,plannerCalls,reviewCalls,result:reason==="pass"?"PASS":"FAIL",reason,trace,traceOracle});log(JSON.stringify(report.at(-1)));
     }
     log(JSON.stringify({mode:"controlled-mocked-fault",selected:report.length-naturalCount,passed:report.length-naturalCount-(failed-naturalFailed),failed:failed-naturalFailed}));
   }
