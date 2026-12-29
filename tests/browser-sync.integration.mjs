@@ -132,7 +132,7 @@ try {
   assert.equal((await phone.request.post("/api/auth/mobile-exchange", { data: { code, verifier } })).status(), 401);
   const connectionPath = "/api/assistant/connection";
   assert.equal((await web.request.get(connectionPath)).status(), 403);
-  assert.deepEqual(await (await web.request.get(connectionPath, { headers })).json(), { connected: false, model: null, enabled: false });
+  assert.deepEqual(await (await web.request.get(connectionPath, { headers })).json(), { connected: false, model: null, enabled: false, v2PlannerEnabled: false });
   assert.equal((await web.request.put(connectionPath, { headers, data: { model: "paid-model" } })).status(), 400);
   const create = await web.request.post("/api/tasks/create", { data: {
     title: "Release gate", type: "DAILY", tier: "A", frequency: 2, scheduledDate: new Date().toISOString(),
@@ -409,7 +409,7 @@ try {
     await assistant.getByRole("button", { name: "Save OpenRouter settings" }).click();
     await assistant.getByText("OpenRouter settings saved.", { exact: true }).waitFor();
     assert.deepEqual(await (await web.request.get(connectionPath, { headers })).json(),
-      { connected: true, model: "nvidia/nemotron-3.5-lightning:free", enabled: false });
+      { connected: true, model: "nvidia/nemotron-3.5-lightning:free", enabled: false, v2PlannerEnabled: false });
     const { rows: [savedConnection] } = await pool.query('SELECT "encryptedKey" FROM "AssistantConnection" WHERE "userId" = $1', [userId]);
     assert.equal(savedConnection.encryptedKey, "disposable-encrypted-fixture");
     await assistant.getByRole("button", { name: "Done", exact: true }).click();
@@ -418,7 +418,7 @@ try {
     assert.equal(await assistant.getByLabel("OpenRouter model ID").inputValue(), "nvidia/nemotron-3.5-lightning:free");
     await assistant.getByRole("button", { name: "Remove key" }).click();
     await assistant.getByText("OpenRouter key removed.", { exact: true }).waitFor();
-    assert.deepEqual(await (await web.request.get(connectionPath, { headers })).json(), { connected: false, model: null, enabled: false });
+    assert.deepEqual(await (await web.request.get(connectionPath, { headers })).json(), { connected: false, model: null, enabled: false, v2PlannerEnabled: false });
     await assistant.getByRole("button", { name: "Done", exact: true }).click();
     await assistant.getByRole("button", { name: "Back", exact: true }).click();
     await assistant.getByRole("button", { name: "Back", exact: true }).click();
