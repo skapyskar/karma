@@ -398,9 +398,7 @@ const CAPABILITY_EXECUTION_CONTRACTS: Record<string, Pick<AssistantCapability, "
     saved: { type: "boolean" }, reused: { type: "boolean" }, title: { type: "string" },
     scheduledAt: { type: "string" }, timeZone: { type: "string" }, scheduleState: { type: "string" },
   } } },
-  "tasks.update": { recovery: "receipt-reconcile", outputSchema: { type: "object", properties: {
-    requiresConfirmation: { type: "boolean" }, approvalId: { type: "string" },
-  } } },
+  "tasks.update": { recovery: "receipt-reconcile", outputSchema: { type: "object", properties: assistantApprovalResultProperties } },
   "tasks.delete": { recovery: "none", outputSchema: { type: "object", properties: assistantApprovalResultProperties } },
   "tasks.progress.undo": { recovery: "none", outputSchema: { type: "object", properties: assistantApprovalResultProperties } },
   "schedule.plan.apply": { recovery: "none", outputSchema: { type: "object", properties: assistantApprovalResultProperties } },
@@ -614,6 +612,20 @@ export function registerAssistantCapabilities(tools: ToolSchema[]): AssistantCap
       outputSchemaStatus: executionContract?.outputSchema ? "declared" : "opaque",
       recovery: executionContract?.recovery ?? "none" };
   });
+}
+
+/** Registry-driven V2 executes each capability with only its own declared
+ * domain. Legacy scene/routine reads may deliberately have broader scoped
+ * context, so retain their existing contract while projecting exactly the
+ * application-context output for V2 catalogue and graph validation. */
+export function capabilitiesForV2Planning(capabilities: AssistantCapability[]): AssistantCapability[] {
+  return capabilities.map(capability => capability.id === "context.application.read" ? {
+    ...capability,
+    tool: { ...capability.tool, description: "Read the current application screen, active date, today and timezone. This capability does not read saved tasks, habits, schedule commitments, XP or Fam data; use each dedicated read capability for those records." },
+    outputSchema: { type: "object", required: ["screen", "activeDate", "today"], properties: {
+      screen: { type: "string" }, activeDate: { type: "string" }, today: { type: "string" }, timeZone: { type: "string" },
+    } },
+  } : capability);
 }
 
 /** Semantic discovery may expose additional read schemas, never new mutation,

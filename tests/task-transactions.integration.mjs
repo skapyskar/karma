@@ -142,6 +142,47 @@ try {
   }
   console.log("Verified weekly task creation seeds potential XP on the account-local date");
 
+  // A separate disposable account proves canonical scheduling in the actual
+  // approval transaction, not only in the planner or a mocked validator.
+  const schedulingUser = await db.user.create({ data: { email: randomUUID() + "@example.invalid" } });
+  try {
+    const { proposeChanges: proposeScheduleUpdate, approveChanges: approveScheduleUpdate } =
+      await jiti.import("../src/lib/assistant/approval.ts");
+    const task = await createTaskForUser(schedulingUser.id, { title: "Backlog schedule fixture", type: "BACKLOG", tier: "C" });
+    const day = calendarDateKeyInTimeZone(new Date(Date.now() + 3 * 86_400_000), "Asia/Kolkata");
+    const input = { taskId: task.id, timeZone: "Asia/Kolkata", scheduledDate: day,
+      plannedStartTime: day+"T16:00:00+05:30", plannedEndTime: day+"T17:00:00+05:30" };
+    const identity = { operationId: randomUUID(), toolName: "update_task", arguments: input };
+    const proposed = await proposeScheduleUpdate(schedulingUser.id,[{kind:"update",taskId:task.id,input}],undefined,undefined,identity);
+    assert.equal(proposed.requiresConfirmation,true);
+    assert.deepEqual(proposed.changes[0].input,{...input,type:"DAILY"});
+    assert.equal(proposed.changes[0].version,task.version);
+    const replayed = await proposeScheduleUpdate(schedulingUser.id,[{kind:"update",taskId:task.id,input}],undefined,undefined,identity);
+    assert.equal(replayed.approvalId,proposed.approvalId);
+    assert.deepEqual(replayed.changes,proposed.changes);
+    const before = await db.task.findUniqueOrThrow({where:{id:task.id}});
+    assert.equal(before.type,"BACKLOG");
+    assert.equal(before.version,task.version);
+    assert.equal(before.plannedStartTime,null);
+    await approveScheduleUpdate(schedulingUser.id,proposed.approvalId);
+    const after = await db.task.findUniqueOrThrow({where:{id:task.id}});
+    assert.equal(after.type,"DAILY");
+    assert.equal(after.version,task.version+1);
+    assert.equal(after.tier,"C");
+    assert.equal(after.scheduledDate.toISOString().slice(0,10),day);
+    assert.equal(after.plannedStartTime.toISOString(),new Date(input.plannedStartTime).toISOString());
+    await approveScheduleUpdate(schedulingUser.id,proposed.approvalId);
+    assert.equal((await db.task.findUniqueOrThrow({where:{id:task.id}})).version,after.version);
+    const habit = await createTaskForUser(schedulingUser.id,{title:"Habit fixture",type:"WEEKLY",repeatDays:"1"});
+    const habitInput = {taskId:habit.id,scheduledDate:day,timeZone:"Asia/Kolkata"};
+    const habitPreview=await proposeScheduleUpdate(schedulingUser.id,[{kind:"update",taskId:habit.id,input:habitInput}],undefined,undefined,
+      {toolName:"update_task",arguments:habitInput});
+    assert.equal(habitPreview.changes[0].input.type,undefined);
+    assert.equal((await db.task.findUniqueOrThrow({where:{id:habit.id}})).type,"WEEKLY");
+    console.log("Verified backlog schedule conversion is previewed, approved exactly once, and does not convert weekly templates");
+  } finally { await db.user.delete({where:{id:schedulingUser.id}}); }
+
+
   const { beginAssistantWorkflow, beginAssistantWorkflowStep, claimAssistantDeviceStep, finishAssistantWorkflowStep,
     transitionAssistantWorkflow, requestAssistantWorkflowCancellation, classifyAssistantWorkflowOutcome,
     retryFailedAssistantWorkflowStep, saveAssistantWorkflowPlan, getSavedAssistantWorkflowPlan } = await jiti.import("../src/lib/assistant/workflow.ts");

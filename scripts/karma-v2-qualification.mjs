@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createJiti } from "../tests/prisma-jiti.mjs";
-import { buildQualificationMatrix, QUALIFICATION_LOCALES } from "../tests/fixtures/assistant-v2-qualification-matrix.mjs";
+import { buildQualificationMatrix, QUALIFICATION_LOCALES, matchCreationReceipt } from "../tests/fixtures/assistant-v2-qualification-matrix.mjs";
 import { Pool } from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { qualificationDatabaseUrl, verifyQualificationDatabase } from "./qualification-db-identity.mjs";
@@ -55,7 +55,7 @@ function prism(body){
   const postRead=state.reviewPhase==="post-read";
   if(postRead&&current.fault==="review-unavailable")return json({error:"synthetic reviewer unavailable"},503);
   const accepted={completeness:"complete",entities:"grounded_or_not_applicable",arguments:"faithful",negation:"preserved_or_absent",
-    timing:"preserved_or_absent",effects:"requested_only",ambiguity:"clear",reply_grounding:"acceptable"};
+    timing:"preserved_or_absent",effects:"requested_only",ambiguity:"clear",reply_grounding:"acceptable",read_scope:"requested_scoped_read"};
   const answers=Object.fromEntries(Object.entries(body.questions??{}).map(([dimension,q])=>{
     const choice=postRead&&current.fault==="fabricated-read"&&dimension==="reply_grounding"?"fabricated_state_or_effect":accepted[dimension];assert.ok(Object.hasOwn(q.criteria,choice),"unexpected Prism dimensions");
     return [dimension,{type:"choice",choice,confidence:1,probabilities:Object.fromEntries(Object.keys(q.criteria).map(value=>[value,value===choice?1:0]))}];
@@ -178,8 +178,9 @@ async function validate(caseItem,before,after,reply){
     for(const item of expected.created){
       const task=created.find(row=>matchFields(row,item));
       traceOracle.push({stage:"created-fields",...fieldParity(task??created[0],item)});assertCheck(task,"created-fields");
-      const receipt=commits.find(row=>row.toolName==="create_task"&&matchFields(row.argsJson,item)&&row.resultJson?.id===task.id);
-      assertCheck(receipt&&succeeded.some(row=>row.logId===receipt.id),"receipt-missing");
+      const receipt=commits.find(row=>matchCreationReceipt(row,task,item,workflow,reply.requestId,succeeded));
+      traceOracle.push({stage:"creation-receipt",matched:!!receipt});
+      assertCheck(receipt,"receipt-missing");
     }
     assertCheck(commits.length===expected.created.length&&pending.length===0,"extra-effects");
   }else if(expected.kind==="preview"||expected.kind==="follow-up"){

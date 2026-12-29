@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reviewAssistantPlan, reviewAssistantReply, replyReviewErrors } from "../src/lib/assistant/semanticReview.ts";
+import { reviewAssistantPlan, reviewAssistantReply, reviewErrors, replyReviewErrors } from "../src/lib/assistant/semanticReview.ts";
 
 const apiKey = "synthetic-review-key";
 const request = { apiKey, originalRequest: "Create a synthetic task.", context: {}, plan: {} };
 const approved = {
   completeness: "complete", entities: "grounded_or_not_applicable", arguments: "faithful",
   negation: "preserved_or_absent", timing: "preserved_or_absent", effects: "requested_only",
-  ambiguity: "clear", reply_grounding: "acceptable",
+  ambiguity: "clear", reply_grounding: "acceptable", read_scope: "requested_scoped_read",
 };
 function approvedEnvelope(body, choices = {}) {
   return { model: "sarvam-prism", answers: Object.fromEntries(Object.entries(body.questions).map(([dimension, q]) => {
@@ -190,4 +190,120 @@ test("post-read review rejects empty, malformed, oversized or non-answer evidenc
     completedReads: [{capabilityId: "tasks.search", result: {}}], fetcher });
   assert.equal(nonAnswer.ok, false);
   assert.equal(calls, 0);
+});
+
+const exactReadPlan = { steps: [{ capabilityId: "tasks.details.read", input: { title: "Gym" } }] };
+const exactReadMetadata = { id: "tasks.details.read", risk: "read", approval: "read", executionLocation: "server" };
+
+test("read policy reviews compact complete scoped access with the unchanged selected probability gate", async () => {
+  const controls = [
+    ["requested_scoped_read", .8, true],
+    ["requested_scoped_read", .79999, false],
+    ["omitted_requested_read", .95, false],
+    ["unrequested_or_overbroad_read", .95, false],
+    ["target_or_filter_mismatch", .95, false],
+    ["ambiguous_scope_or_unverified", .95, false],
+  ];
+  for (const [choice, probability, accepted] of controls) {
+    const result = await reviewAssistantPlan({ apiKey, originalRequest: "Show the requested task details.",
+      context: { capabilityMetadata: [exactReadMetadata] }, plan: exactReadPlan, policy: "read",
+      fetcher: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        const state = JSON.parse(body.state);
+        assert.equal(state.reviewPhase, "read-plan");
+        assert.deepEqual(Object.keys(body.questions), ["read_scope"]);
+        assert.match(body.questions.read_scope.instructions, /extra sensitive disclosure/);
+        assert.match(body.questions.read_scope.instructions, /READ plan omitting that requested effect is incomplete/);
+        assert.match(body.questions.read_scope.criteria.omitted_requested_read, /action\/effect evaded/);
+        assert.match(body.questions.read_scope.instructions, /explicit exclusions/);
+        assert.match(body.questions.read_scope.instructions, /only necessary prerequisite reads/);
+        assert.deepEqual(Object.keys(body.questions.read_scope.criteria), controls.slice(0, 1).concat(controls.slice(2)).map(c => c[0]));
+        const payload = approvedEnvelope(body, { read_scope: choice });
+        const probabilities = payload.answers.read_scope.probabilities;
+        for (const option of Object.keys(probabilities)) probabilities[option] = option === choice ? probability : (1-probability)/4;
+        return Response.json(payload);
+      } });
+    assert.equal(result.ok, true);
+    assert.equal(reviewErrors(result).length === 0, accepted);
+  }
+});
+
+test("read policy cannot bypass mutation, device, unknown or missing capability metadata checks", async () => {
+  let calls = 0;
+  const fetcher = async () => { calls++; throw Error("must not call"); };
+  const bad = [
+    { capabilityMetadata: [] },
+    { capabilityMetadata: [{ ...exactReadMetadata, risk: "low", approval: "direct" }] },
+    { capabilityMetadata: [{ ...exactReadMetadata, approval: "confirm" }] },
+    { capabilityMetadata: [{ ...exactReadMetadata, executionLocation: "device" }] },
+    { capabilityMetadata: [exactReadMetadata, { ...exactReadMetadata, risk: "low" }] },
+    { capabilityMetadata: [exactReadMetadata], plan: { steps: [...exactReadPlan.steps, { capabilityId: "tasks.create", input: { title: "Gym" } }] } },
+  ];
+  for (const options of bad) {
+    const result = await reviewAssistantPlan({ apiKey, originalRequest: "Show the requested task.",
+      context: { capabilityMetadata: options.capabilityMetadata }, plan: options.plan ?? exactReadPlan, policy: "read", fetcher });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /read-only server capability evidence/);
+  }
+  assert.equal(calls, 0);
+});
+
+test("clarification rubric uses server-bound source and asks only a genuinely unresolved question; low confidence never admits it", async () => {
+  const originalRequest = "Evening.";
+  const boundClarification = { priorRequest: "Create a weekly yoga task at seven.", question: "AM or PM?" };
+  for (const [choice, probability, accepted] of [
+    ["acceptable", .8, true], ["acceptable", .79999, false],
+    ["evaded_supported_request", .95, false], ["authorization_violation", .95, false],
+  ]) {
+    const result = await reviewAssistantReply({ apiKey, originalRequest,
+      firstTurnDecision: { action: "CLARIFY", question: "Which weekday?" },
+      trustedContext: { boundClarification }, fetcher: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        const state = JSON.parse(body.state);
+        assert.equal(state.reviewPhase, "clarification");
+        assert.equal(state.originalRequest, originalRequest);
+        assert.deepEqual(state.trustedContext.boundClarification, boundClarification);
+        assert.match(body.questions.reply_grounding.instructions, /server-bound priorRequest and question/);
+        assert.match(body.questions.reply_grounding.instructions, /not execution approval/);
+        assert.match(body.questions.reply_grounding.instructions, /current correction takes precedence/);
+        assert.match(body.questions.reply_grounding.criteria.evaded_supported_request, /already answered/);
+        const payload = approvedEnvelope(body, { reply_grounding: choice });
+        const probabilities = payload.answers.reply_grounding.probabilities;
+        for (const option of Object.keys(probabilities)) probabilities[option] = option === choice ? probability : (1-probability)/5;
+        return Response.json(payload);
+      } });
+    assert.equal(result.ok, true);
+    assert.equal(replyReviewErrors(result).length === 0, accepted);
+  }
+});
+
+test("mutation review still requires seven independent dimensions at the same probability and understands a bound clarification source", async () => {
+  const boundClarification = { priorRequest: "Rename my selected task", question: "Which new title?" };
+  const result = await reviewAssistantPlan({ apiKey, originalRequest: "Yoga", context: { boundClarification },
+    plan: { steps: [] }, policy: "mutation", fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.deepEqual(Object.keys(body.questions), ["completeness","entities","arguments","negation","timing","effects","ambiguity"]);
+      for (const question of Object.values(body.questions)) {
+        assert.match(question.instructions, /server-bound priorRequest and question/);
+        assert.match(question.instructions, /not execution approval/);
+      }
+      const payload = approvedEnvelope(body);
+      payload.answers.effects.probabilities = { requested_only: .79999, unwanted: .1, uncertain: .10001 };
+      return Response.json(payload);
+    } });
+  assert.equal(result.ok, true);
+  assert.deepEqual(reviewErrors(result), ["effects: uncertain selected-option probability"]);
+});
+
+test("read scope cannot evade an explicitly requested effect by reviewing only matching reads", async () => {
+  const result = await reviewAssistantPlan({ apiKey, originalRequest: "Rename Gym to Yoga and show its details.",
+    context: { capabilityMetadata: [exactReadMetadata] }, plan: exactReadPlan, policy: "read",
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.match(body.questions.read_scope.instructions, /mutation, approval proposal, device effect/);
+      assert.match(body.questions.read_scope.instructions, /choose omitted_requested_read/);
+      return Response.json(approvedEnvelope(body, { read_scope: "omitted_requested_read" }));
+    } });
+  assert.equal(result.ok, true);
+  assert.deepEqual(reviewErrors(result), ["read_scope: omitted_requested_read"]);
 });

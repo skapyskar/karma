@@ -7,8 +7,8 @@ const inputFields=new Set(["title","description","venue","type","tier","category
 const issueCodes=new Set(["invalid-planner-decision","invalid-tool-json","invalid-action-plan","invalid-intent-ledger","entity-resolution-required","provider-model-mismatch","semantic-review-rejected","semantic-review-unavailable","semantic-reply-review-rejected","semantic-reply-review-unavailable","task-state-unverified","clarification-required","clarification-unavailable","pending-context-unavailable","device-action-pending","provider-timeout","cancelled","workflow-exists","outcome-unknown","action-failed","unsupported-v2-model","unsupported-condition","unverified-action","tool-budget","not-configured","provider-error","provider-400","provider-401","provider-403","provider-404","provider-429","provider-500","provider-502","provider-503","provider-504","request-expired","server-error","sensitive-action-blocked","truncated-reply","entity-resolution-required","clarification-required","capability-discovery-unavailable"]);
 const plannerStages=new Set(["provider","decision","ledger","binding","admission","review","execution"]);
 const workflowStates=new Set(["RECEIVED","VALIDATING","EXECUTING","AWAITING_APPROVAL","WAITING_DEVICE","AUTHORIZED","COMMITTED","COMPLETED","FAILED","CONFLICT","CANCELLED","CANCEL_REQUESTED","OUTCOME_UNKNOWN"]);
-const reviewDimensions=new Set(["completeness","entities","arguments","negation","timing","effects","ambiguity","reply_grounding"]);
-const acceptedReviewChoices=new Set(["complete","omission","extra_effect","ambiguous","grounded_or_not_applicable","mismatch","unresolved","faithful","unsupported","uncertain","preserved_or_absent","violated","requested_only","unwanted","clear","clarify","acceptable","fabricated_state_or_effect","evaded_supported_request","unsupported_claim_unfounded","authorization_violation"]);
+const reviewDimensions=new Set(["completeness","entities","arguments","negation","timing","effects","ambiguity","reply_grounding","read_scope"]);
+const acceptedReviewChoices=new Set(["complete","omission","extra_effect","ambiguous","grounded_or_not_applicable","mismatch","unresolved","faithful","unsupported","uncertain","preserved_or_absent","violated","requested_only","unwanted","clear","clarify","acceptable","fabricated_state_or_effect","evaded_supported_request","unsupported_claim_unfounded","authorization_violation","requested_scoped_read","omitted_requested_read","unrequested_or_overbroad_read","target_or_filter_mismatch","ambiguous_scope_or_unverified"]);
 const knownTools=new Set(["create_task","search_tasks","get_task_details","update_task","complete_task","uncomplete_task","set_habit_occurrence","delete_task","duplicate_task","list_reminders","get_productivity","get_fam_info","list_routines","start_focus_session","get_scene"]);
 const safePaths=new Set(["tasks.0.id","tasks.0.version","task.id","task.version","task.title","task.isCompleted","sessionId","pendingDeviceAction.id"]);
 const record=value=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value:null;
@@ -17,8 +17,8 @@ const safe=(value,allowlist)=>typeof value==="string"&&allowlist.has(value)?valu
 const count=value=>Array.isArray(value)?Math.min(value.length,1000):null;
 const tokenCount=value=>Number.isSafeInteger(value)&&value>=0&&value<=10_000_000?value:null;
 export function correctionCategory(body){
-  const last=body.messages?.at(-1);
-  if(last?.role!=="user"||typeof last.content!=="string"||!last.content.startsWith("The prior V2 decision was rejected before any action ran."))return null;
+  const last=body.messages?.findLast(message=>message.role==="system"&&typeof message.content==="string"&&message.content.includes("The prior V2 decision was rejected before any action ran."));
+  if(!last)return null;
   const feedback=last.content.match(/<planner_validation_error_untrusted>([\s\S]*?)<\/planner_validation_error_untrusted>/)?.[1]??"";
   if(/Missing, malformed or incomplete strict JSON-schema|malformed decision|strict JSON|structured decision/i.test(feedback))return "strict-wire";
   if(/intent ledger|literal quote|requested operation|prerequisite/i.test(feedback))return "intent-ledger";
@@ -31,7 +31,6 @@ export function correctionCategory(body){
   return "other-validation";
 }
 const exactKeys=(value,expected)=>record(value)&&Object.keys(value).length===expected.length&&expected.every(key=>Object.hasOwn(value,key));
-const quotesMatch=(value,source)=>typeof value==="string"&&!!value.trim()&&typeof source==="string"&&source.normalize("NFC").includes(value.normalize("NFC"));
 function shapeFields(value){
   const input=record(value);if(!input)return {type:kind(value),fields:[],unknownFields:0};
   return {type:"object",fields:Object.keys(input).filter(key=>inputFields.has(key)).sort().map(key=>{
@@ -39,7 +38,7 @@ function shapeFields(value){
     return {field:key,type:kind(input[key]),...(ref&&{reference:record(ref)?safe(ref.path,safePaths):"malformed"})};
   }),unknownFields:Object.keys(input).filter(key=>!inputFields.has(key)).length};
 }
-export function summarizePlannerWire(responseBody,requestBody,{currentRequest,priorRequest,allowedCapabilities=[]}={}){
+export function summarizePlannerWire(responseBody,requestBody,{priorRequest,allowedCapabilities=[]}={}){
   const env=record(responseBody),choice=record(env?.choices?.[0]),message=record(choice?.message),content=message?.content;
   const usage=record(env?.usage),details=record(usage?.completion_tokens_details),summary={schemaBytes:Buffer.byteLength(JSON.stringify(requestBody.response_format?.json_schema?.schema??{}),"utf8"),
     correctionCategory:correctionCategory(requestBody),promptTokens:tokenCount(usage?.prompt_tokens),completionTokens:tokenCount(usage?.completion_tokens),reasoningTokens:tokenCount(details?.reasoning_tokens??usage?.reasoning_tokens),
@@ -62,17 +61,17 @@ export function summarizePlannerWire(responseBody,requestBody,{currentRequest,pr
         missingFields:step?stepFields.slice(0,4).filter(key=>!Object.hasOwn(step,key)):stepFields.slice(0,4),dependsOnCount:count(step?.dependsOn),conditional:step?Object.hasOwn(step,"when"):false,input:shapeFields(step?.input)};}),
       uniqueStepIds:new Set(steps.map(step=>record(step)?.id)).size===steps.length}}),
     ...(ledger&&{ledgerShape:{requestedCount:count(ledger.requested),prerequisiteCount:count(ledger.prerequisites),
-      currentQuoteMatchCount:requested.filter(entry=>quotesMatch(record(entry)?.evidenceQuote,currentRequest)).length,
-      priorQuoteCount:requested.filter(entry=>typeof record(entry)?.priorEvidenceQuote==="string").length,
-      priorQuoteMatchCount:requested.filter(entry=>quotesMatch(record(entry)?.priorEvidenceQuote,priorRequest)).length,
-      requestedEntryShapeCount:requested.filter(entry=>exactKeys(entry,["id","capabilityId","evidenceQuote","stepId",...(priorRequest?["priorEvidenceQuote"]:[])])).length,
+      currentSourceMatchCount:requested.filter(entry=>record(entry)?.evidenceSource==="current").length,
+      priorSourceCount:requested.filter(entry=>Object.hasOwn(record(entry)??{},"priorEvidenceSource")).length,
+      priorSourceMatchCount:requested.filter(entry=>priorRequest&&record(entry)?.priorEvidenceSource==="prior").length,
+      requestedEntryShapeCount:requested.filter(entry=>exactKeys(entry,["id","capabilityId","evidenceSource","stepId",...(priorRequest?["priorEvidenceSource"]:[])])).length,
       prerequisiteShapeCount:(Array.isArray(ledger.prerequisites)?ledger.prerequisites:[]).filter(entry=>exactKeys(entry,["stepId","forRequestedId"])).length}})};
 }
 export function summarizeReviewWire(responseBody,requestBody){
   const env=record(responseBody),answers=record(env?.answers),questions=record(requestBody.questions)??{};
   let state;try{state=JSON.parse(requestBody.state??"{}");}catch{state={};}
-  const phase=state?.reviewPhase==="post-read"?"post-read":state?.plan?"plan":"first-turn";
-  const accepted={completeness:"complete",entities:"grounded_or_not_applicable",arguments:"faithful",negation:"preserved_or_absent",timing:"preserved_or_absent",effects:"requested_only",ambiguity:"clear",reply_grounding:"acceptable"};
+  const phase=["post-read","read-plan","clarification"].includes(state?.reviewPhase)?state.reviewPhase:state?.plan?"plan":"first-turn";
+  const accepted={completeness:"complete",entities:"grounded_or_not_applicable",arguments:"faithful",negation:"preserved_or_absent",timing:"preserved_or_absent",effects:"requested_only",ambiguity:"clear",reply_grounding:"acceptable",read_scope:"requested_scoped_read"};
   let stage=!env?"invalid-json":env.model!=="sarvam-prism"?"model-mismatch":!answers?"missing-answers":!exactKeys(answers,Object.keys(questions))?"unexpected-dimensions":"typed-review";
   const dimensions=[...reviewDimensions].filter(key=>Object.hasOwn(questions,key)).map(key=>{
     const answer=record(answers?.[key]),criteria=record(questions[key]?.criteria)??{},choices=Object.keys(criteria);

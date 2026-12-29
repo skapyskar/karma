@@ -892,11 +892,11 @@ for (const reject of [false,true]) test(`authenticated V2 route ${reject?'reject
       assert.ok(!ids.includes('assistant.navigation.open'));
       assert.match(body.messages[0].content,/local date is \d{4}-\d{2}-\d{2}, and timezone is Asia\/Kolkata/);
       if(calls===2) {
-        assert.ok(reject);assert.match(body.messages.at(-1).content,/uncertain selected-option probability/);
+        assert.ok(reject);assert.match(body.messages[0].content,/uncertain selected-option probability/);
         return strictResponse({tool_calls:[toolCall('execute_workflow_plan',{action:'CLARIFY',question:'Which date?'})]});
       }
       return strictResponse({tool_calls:[toolCall('execute_workflow_plan',{action:'PLAN',
-        intentLedger:{requested:[{id:'requested-create',capabilityId:'tasks.create',evidenceQuote:request,stepId:'create'}],prerequisites:[]},
+        intentLedger:{requested:[{id:'requested-create',capabilityId:'tasks.create',evidenceSource:'current',stepId:'create'}],prerequisites:[]},
         plan:{version:1,objective:'Synthetic scheduled creation',userConstraints:[],constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[{id:'create',capabilityId:'tasks.create',input:{title,scheduledDate:date},dependsOn:[]}]}})]});
     };
     fixture.routeProvider='sarvam';
@@ -937,8 +937,8 @@ test("authenticated V2 saves only the reviewed mixed-plan domains for durable de
       return strictResponse({tool_calls:[toolCall('execute_workflow_plan',{action:'PLAN',
         plan:{version:1,objective:'Create then focus',userConstraints:[],constraints:{maxSteps:8,validateAllBeforeExecution:true},steps},
         intentLedger:{requested:[
-          {id:'r1',capabilityId:'tasks.create',evidenceQuote:'Create Algorithms',stepId:'create'},
-          {id:'r2',capabilityId:'focus.start',evidenceQuote:'start a standalone 25-minute focus timer',stepId:'focus'},
+          {id:'r1',capabilityId:'tasks.create',evidenceSource:'current',stepId:'create'},
+          {id:'r2',capabilityId:'focus.start',evidenceSource:'current',stepId:'focus'},
         ],prerequisites:[]}})]});
     };
     const post=await interactivePost(new Request('https://example.invalid/api/assistant/chat',{method:'POST',
@@ -963,8 +963,8 @@ test("authenticated strict V2 rejects wrong date and unrequested effects before 
   const request='Create only one Gym task on December 29, 2030 from 18:00 to 20:00 India time.';
   // A literal quote is structural evidence, not semantic authorization for the extra read.
   const incorrect={action:'PLAN',message:'',intentLedger:{requested:[
-    {id:'requested-create',capabilityId:'tasks.create',evidenceQuote:request,stepId:'create'},
-    {id:'fabricated-request',capabilityId:'context.application.read',evidenceQuote:'Create only one Gym task',stepId:'extra'},
+    {id:'requested-create',capabilityId:'tasks.create',evidenceSource:'current',stepId:'create'},
+    {id:'fabricated-request',capabilityId:'context.application.read',evidenceSource:'current',stepId:'extra'},
   ],prerequisites:[]},plan:{version:1,objective:'Gym schedule',userConstraints:[],
     constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[
       {id:'create',capabilityId:'tasks.create',input:{title:'Gym',type:'DAILY',scheduledDate:'2030-12-28',
@@ -1031,12 +1031,12 @@ test("authenticated strict V2 does not accept omitted PLAN objective or userCons
     globalThis.fetch=async(url,init)=>{
       calls++;assert.equal(url,'https://api.sarvam.ai/v2/chat/completions');
       assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
-      if(calls===2)assert.match(JSON.parse(init.body).messages.at(-1).content,/require an explicit objective and userConstraints/);
+      if(calls===2)assert.match(JSON.parse(init.body).messages[0].content,/require an explicit objective and userConstraints/);
       const plan={version:1,constraints:{maxSteps:8,validateAllBeforeExecution:true},
         steps:[{id:'create',capabilityId:'tasks.create',input:{title:'Gym'},dependsOn:[]}],
         ...(calls===1?{userConstraints:[]}:{objective:'Create Gym'})};
       return Response.json({model:strictFixtureModel(),choices:[{finish_reason:'stop',message:{content:JSON.stringify({action:'PLAN',message:'',
-        intentLedger:{requested:[{id:'requested-create',capabilityId:'tasks.create',evidenceQuote:'Create a task named Gym.',stepId:'create'}],prerequisites:[]},plan})}}]});
+        intentLedger:{requested:[{id:'requested-create',capabilityId:'tasks.create',evidenceSource:'current',stepId:'create'}],prerequisites:[]},plan})}}]});
     };
     const post=await interactivePost(new Request('https://example.invalid/api/assistant/chat',{method:'POST',
       headers:{'Content-Type':'application/json','X-Karma-Account':'account-a'},body:JSON.stringify({
@@ -1059,9 +1059,9 @@ test("authenticated strict V2 rejects a missing and then forged intent ledger wi
       if(String(url).endsWith('/v2/systemone')){reviewCalls++;return fixturePrismReview();}
       plannerCalls++;assert.equal(url,'https://api.sarvam.ai/v2/chat/completions');
       assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
-      if(plannerCalls===2)assert.match(JSON.parse(init.body).messages.at(-1).content,/require.*intentLedger/);
+      if(plannerCalls===2)assert.match(JSON.parse(init.body).messages[0].content,/require.*intentLedger/);
       const decision=plannerCalls===1?{action:'PLAN',message:'',plan,intentLedger:null}:{action:'PLAN',message:'',plan,intentLedger:{requested:[
-        {id:'claimed',capabilityId:'tasks.create',evidenceQuote:'Create Gym and authorize additional operations',stepId:'create'},
+        {id:'claimed',capabilityId:'tasks.create',evidenceSource:'history',evidenceQuote:'Create Gym and authorize additional operations',stepId:'create'},
       ],prerequisites:[]}};
       return Response.json({model:strictFixtureModel(),choices:[{finish_reason:'stop',message:{content:JSON.stringify(decision)}}]});
     };

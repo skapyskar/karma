@@ -7,6 +7,7 @@ import { deadlineFor, expandWeeklyOccupancy, validateScheduleSlots, type TimeWin
 import { assistantOperationFingerprint } from "./operationReceipt";
 import { isUnboundWorkflowRead, transitionAssistantWorkflowTx } from "./workflow";
 import { reconstructWorkflowProgress } from "./workflowProgress";
+import { canonicalizeAssistantTaskScheduleUpdate } from "./taskScheduleUpdate";
 
 type Change =
   | { kind: "delete"; taskId: string; importVersion?: number; timeZone?: string }
@@ -75,7 +76,7 @@ async function completeApprovalStep(tx: Prisma.TransactionClient, workflowId: st
   return { resumable: !!progress.recoveryBlocker || plan.steps.some(step => typeof step.id !== "string" || !done.has(step.id)) };
 }
 
-async function validateChanges(tx: Prisma.TransactionClient, userId: string, changes: Change[], schedule?: Proposal["schedule"]) {
+async function validateChanges(tx: Prisma.TransactionClient, userId: string, changes: Change[], schedule?: Proposal["schedule"], canonicalizeScheduling = false) {
   const importUndo = changes.every(change => change.kind === "delete" && change.importVersion !== undefined);
   const limit = importUndo ? MAX_TIMETABLE_PERIODS : 30;
   const ids = changes.map(change => change.taskId);
@@ -112,7 +113,13 @@ async function validateChanges(tx: Prisma.TransactionClient, userId: string, cha
         id: { notIn: changes.map(c => c.taskId) }, plannedStartTime: { lt: end }, plannedEndTime: { gt: start } } });
       if (overlap) throw new TaskDomainError("Slot overlaps an existing commitment");
     }
-    saved.push({ ...change, version: task.version, title: task.title });
+    let canonicalChange = change;
+    if (canonicalizeScheduling && change.kind === "update") {
+      const canonical = canonicalizeAssistantTaskScheduleUpdate(task, change.input);
+      if (!canonical.valid) throw new TaskDomainError(canonical.error, 409);
+      canonicalChange = { ...change, input: canonical.input };
+    }
+    saved.push({ ...canonicalChange, version: task.version, title: task.title });
   }
   return saved;
 }
@@ -139,7 +146,9 @@ export function proposeChanges(userId: string, changes: Change[], undoLogId?: st
         return { requiresConfirmation: true, approvalId: existing.id, changes: previous.changes };
       }
     }
-    const saved = await validateChanges(tx, userId, changes, schedule);
+    // Canonical domain-derived destination is recorded inside the same account
+    // transaction as the approved version, never inferred after confirmation.
+    const saved = await validateChanges(tx, userId, changes, schedule, identity?.toolName === "update_task");
     const proposal = { changes: saved, undoLogId, schedule };
     const row = await tx.assistantActionLog.create({ data: { userId, requestId: identity?.requestId, workflowId: identity?.workflowId,
       operationId: identity?.operationId, operationFingerprint, toolName: "pending_approval",

@@ -80,18 +80,20 @@ test("request carries only bounded explicit IDs, never an injected continuation 
   assert.equal(Object.hasOwn(valid.value,"boundClarification"),false);
 });
 
-test("continuation ledger requires exact latest and separately bound prior evidence, never history, questions or forged scope",async()=>{
+test("continuation ledger requires current and separately bound prior source references, never history, questions or forged scope",async()=>{
   const bound=await fixture().claim();
   const plan={steps:[{id:"create",capabilityId:"tasks.create",capability:{id:"tasks.create",policy:"direct",risk:"low"},input:{title:"Gym"},dependsOn:[]}]};
   const latest="Only Wednesday";
-  const ordinary={id:"action",capabilityId:"tasks.create",stepId:"create",evidenceQuote:"Only Wednesday"};
+  const ordinary={id:"action",capabilityId:"tasks.create",stepId:"create",evidenceSource:"current"};
   const ledger=entry=>({requested:[entry],prerequisites:[]});
-  const continued={...ordinary,priorEvidenceQuote:"Create Gym every Wednesday"};
-  assert.equal(validateV2IntentLedger(ledger(continued),plan,latest,bound).valid,true);
+  const continued={...ordinary,priorEvidenceSource:"prior"};
+  const checked=validateV2IntentLedger(ledger(continued),plan,latest,bound);
+  assert.equal(checked.valid,true);
+  assert.deepEqual(checked.evidence,{current:latest,prior:{request:priorRequest,question:pending.question}});
   assert.equal(validateV2IntentLedger(ledger(ordinary),plan,latest,bound).valid,false);
   assert.equal(validateV2IntentLedger(ledger(continued),plan,latest).valid,false);
-  assert.equal(validateV2IntentLedger(ledger({...continued,evidenceQuote:"Create Gym"}),plan,latest,bound).valid,false);
-  assert.equal(validateV2IntentLedger(ledger({...continued,priorEvidenceQuote:"Which recurrence?"}),plan,latest,bound).valid,false);
+  assert.equal(validateV2IntentLedger(ledger({...continued,evidenceSource:"history"}),plan,latest,bound).valid,false);
+  assert.equal(validateV2IntentLedger(ledger({...continued,priorEvidenceSource:"question"}),plan,latest,bound).valid,false);
   assert.equal(validateV2IntentLedger(ledger({...continued,priorEvidenceQuote:"Delete another task"}),plan,latest,bound).valid,false);
   assert.equal(validateV2IntentLedger(ledger(ordinary),plan,latest).valid,true);
 });

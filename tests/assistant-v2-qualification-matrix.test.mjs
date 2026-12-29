@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { createJiti } from "./prisma-jiti.mjs";
-import { buildQualificationMatrix, QUALIFICATION_LOCALES } from "./fixtures/assistant-v2-qualification-matrix.mjs";
+import { buildQualificationMatrix, QUALIFICATION_LOCALES, matchCreationReceipt } from "./fixtures/assistant-v2-qualification-matrix.mjs";
 
 // Matrix integrity is a fast cloud gate. The executable separately exercises
 // the actual route, Prisma, workflow, approval, tools and real receipts.
@@ -34,11 +34,29 @@ test("all locale scenarios retain distinct semantic coverage and real operation 
       if(row.followup){
         const followup=row.followup(row.answer),checked=validateWorkflowPlan(followup.plan,caps);
         assert.equal(checked.valid,true);
-        const bound={priorRequest:row.request,question:row.mock.message,priorTurnId:"prior-turn",conversationId:"test",expiresAt:"2032-03-10T13:00:00Z"};
+        const bound={priorRequest:row.request,question:row.mock.message,priorTurnId:"prior-turn",sessionId:"test",expiresAt:new Date(Date.now()+60_000).toISOString()};
         assert.equal(validateV2IntentLedger(followup.intentLedger,checked.plan,row.answer,bound).valid,true);
       }
     }
     const title=matrix[0].expected.created[0].title;
     if(locale!=="en")assert.match(title,/\p{Script=Devanagari}/u,"native or code-switched literal title");
   }
+});
+
+test("weekly receipt accepts the task service anchor fallback only with exact durable and returned evidence",()=>{
+  const expected={title:"Synthetic habit",type:"WEEKLY",tier:"A",plannedDate:"2032-03-10",repeatDays:"3",plannedStartTime:"2032-03-10T11:30:00.000Z",plannedEndTime:"2032-03-10T12:30:00.000Z"};
+  const task={...expected,id:"task",plannedDate:"2032-03-10T00:00:00.000Z",scheduledDate:"2032-03-10T00:00:00.000Z"};
+  const receipt={id:"receipt",requestId:"request",workflowId:"workflow",operationId:"operation",operationFingerprint:"fingerprint",toolName:"create_task",argsJson:{...expected,scheduledDate:expected.plannedDate},resultJson:task};
+  delete receipt.argsJson.plannedDate;
+  const workflow={id:"workflow",status:"COMMITTED",steps:[{capabilityId:"tasks.create",state:"COMPLETED",receiptId:receipt.id,operationId:receipt.operationId}]};
+  const succeeded=[{tool:"create_task",logId:receipt.id,result:task,ok:true}];
+  assert.equal(matchCreationReceipt(receipt,task,expected,workflow,"request",succeeded),true);
+  for(const argsJson of [{...receipt.argsJson,scheduledDate:"2032-03-11"},{...receipt.argsJson,type:"DAILY"},{...receipt.argsJson,plannedDate:"2032-03-11"}])
+    assert.equal(matchCreationReceipt({...receipt,argsJson},task,expected,workflow,"request",succeeded),false);
+  for(const resultJson of [{...task,plannedDate:"2032-03-11"},{...task,type:"DAILY"},{...task,scheduledDate:"2032-03-11"}])
+    assert.equal(matchCreationReceipt({...receipt,resultJson},task,expected,workflow,"request",succeeded),false);
+  assert.equal(matchCreationReceipt(receipt,{...task,plannedDate:"2032-03-11"},expected,workflow,"request",succeeded),false);
+  assert.equal(matchCreationReceipt(receipt,task,expected,workflow,"wrong-request",succeeded),false);
+  assert.equal(matchCreationReceipt(receipt,task,expected,{...workflow,steps:[]}, "request",succeeded),false);
+  assert.equal(matchCreationReceipt(receipt,task,expected,workflow,"request",[{...succeeded[0],result:{...task,type:"DAILY"}}]),false);
 });

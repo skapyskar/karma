@@ -8,17 +8,17 @@ test("planner trace exposes only fixed schema shape, counts and match booleans",
   const decision={action:"PLAN",message:secret,plan:{version:1,objective:secret,userConstraints:[secret],constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[
     {id:secret,capabilityId:"tasks.create",input:{title:secret,tier:"B",[secret]:secret},dependsOn:[]},
     {id:"later",capabilityId:secret,input:{taskId:{$result:{stepId:secret,path:secret}}},dependsOn:[secret]},
-  ]},intentLedger:{requested:[{id:secret,capabilityId:"tasks.create",evidenceQuote:actual,stepId:secret},{id:"second",capabilityId:secret,evidenceQuote:secret+"invalid",stepId:"later"}],prerequisites:[]},[secret]:secret};
+  ]},intentLedger:{requested:[{id:secret,capabilityId:"tasks.create",evidenceSource:"current",stepId:secret},{id:"second",capabilityId:secret,evidenceSource:secret,stepId:"later"}],prerequisites:[]},[secret]:secret};
   const response={model:"glm5.3-flash",choices:[{finish_reason:"stop",message:{content:JSON.stringify(decision)}}],usage:{prompt_tokens:12,completion_tokens:27,completion_tokens_details:{reasoning_tokens:3}}};
   const trace=summarizePlannerWire(response,{model:"glm5.3-flash"},{currentRequest:actual,allowedCapabilities:["tasks.create"]});
   assert.equal(trace.action,"PLAN");assert.equal(trace.exactTopKeys,false);assert.equal(trace.topUnknownFields,1);
   assert.equal(trace.planShape.steps[0].input.unknownFields,1);
   assert.equal(trace.planShape.steps[1].capabilityId,"other");assert.equal(trace.planShape.steps[1].input.fields[0].reference,"other");
-  assert.equal(trace.ledgerShape.currentQuoteMatchCount,1);assert.equal(trace.reasoningTokens,3);
+  assert.equal(trace.ledgerShape.currentSourceMatchCount,1);assert.equal(trace.reasoningTokens,3);
   assert.doesNotMatch(JSON.stringify(trace),new RegExp(secret));
 });
 test("correction category uses fixed feedback only and no raw text",()=>{
-  const body={messages:[{role:"user",content:"The prior V2 decision was rejected before any action ran. <planner_validation_error_untrusted>Each requested operation needs a literal quote. "+secret+"</planner_validation_error_untrusted>"}]};
+  const body={messages:[{role:"system",content:"Static planner prompt.\n\nThe prior V2 decision was rejected before any action ran. <planner_validation_error_untrusted>Each requested operation needs a valid source. "+secret+"</planner_validation_error_untrusted>"}]};
   assert.equal(correctionCategory(body),"intent-ledger");
   assert.equal(correctionCategory({messages:[{role:"user",content:secret}]}),null);
   assert.doesNotMatch(JSON.stringify(summarizePlannerWire({choices:[]},body)),new RegExp(secret));
@@ -36,4 +36,13 @@ test("route and field parity summaries redact arbitrary issue, ID and values",()
   const parity=fieldParity({title:secret,tier:"C",[secret]:"private"},{title:secret,tier:"A",plannedDate:"2032-03-10"});
   assert.deepEqual(parity.fields.map(x=>[x.field,x.match]),[["plannedDate",false],["tier",false],["title",true]]);
   assert.equal(parity.unexpectedFieldCount,1);assert.doesNotMatch(JSON.stringify({trace,parity}),new RegExp(secret));
+});
+
+test("read review scope is separate from mutation review and reports no extra labels",()=>{
+  const choices={requested_scoped_read:"ok",omitted_requested_read:"omitted",unrequested_or_overbroad_read:"too broad",target_or_filter_mismatch:"wrong target",ambiguous_scope_or_unverified:"unclear"};
+  const request={state:JSON.stringify({reviewPhase:"read-plan"}),questions:{read_scope:{criteria:choices}}};
+  const answer=choice=>({model:"sarvam-prism",answers:{read_scope:{type:"choice",choice,confidence:1,probabilities:Object.fromEntries(Object.keys(choices).map(label=>[label,label===choice?1:0]))}}});
+  assert.equal(summarizeReviewWire(answer("requested_scoped_read"),request).gatePassed,true);
+  const reject=summarizeReviewWire(answer("unrequested_or_overbroad_read"),request);
+  assert.equal(reject.reviewPhase,"read-plan");assert.equal(reject.gatePassed,false);
 });

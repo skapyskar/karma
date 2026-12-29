@@ -17,7 +17,7 @@ registerHooks({
   },
 });
 
-const { ASSISTANT_CAPABILITY_METADATA, capabilityAvailableInContext, normalizeCapabilityArguments, normalizeWeekdaySet, registerAssistantCapabilities, toolsForContext, validateCapabilityInput, validateTaskScheduleArguments } = await import("../src/lib/assistant/capabilityRegistry.ts");
+const { ASSISTANT_CAPABILITY_METADATA, capabilitiesForV2Planning, capabilityAvailableInContext, normalizeCapabilityArguments, normalizeWeekdaySet, registerAssistantCapabilities, toolsForContext, validateCapabilityInput, validateTaskScheduleArguments } = await import("../src/lib/assistant/capabilityRegistry.ts");
 const { assistantContextDomains } = await import("../src/lib/assistant/contextPolicy.ts");
 
 test("provider preference requests select only the settings capability in English, Hindi, and Hinglish", () => {
@@ -64,6 +64,7 @@ test("productivity, reminders and routine-run reads declare their executor resul
     ["propose_fam_challenge", "Preview Fam challenge"],
     ["propose_fam_challenge_response", "Preview Fam challenge response"],
     ["propose_fam_challenge_contribution", "Preview Fam challenge contribution"],
+    ["update_task", "Preview task scheduling and metadata changes"],
     ["delete_task", "Preview task deletion"],
     ["uncomplete_task", "Preview task progress undo"],
     ["apply_schedule_plan", "Apply reviewed schedule plan"],
@@ -98,7 +99,7 @@ test("productivity, reminders and routine-run reads declare their executor resul
     "famChallengeProposal", "famChallengeResponseProposal", "famChallengeContributionProposal"]) {
     assert.ok(capabilities.some(item => Object.hasOwn(item.outputSchema.properties, key)), key);
   }
-  for (const id of ["tasks.delete", "tasks.progress.undo", "schedule.plan.apply", "actions.undo.last"]) {
+  for (const id of ["tasks.update", "tasks.delete", "tasks.progress.undo", "schedule.plan.apply", "actions.undo.last"]) {
     const capability = capabilities.find(item => item.id === id);
     const expected = ["alreadyApplied", "approvalId", "appliedCount", "changes", "error", "requiresConfirmation"];
     if (id === "actions.undo.last") expected.push("reason", "undone");
@@ -107,6 +108,15 @@ test("productivity, reminders and routine-run reads declare their executor resul
   assert.ok(Object.hasOwn(capabilities.find(item => item.id === "tasks.bulk_move.preview").outputSchema.properties, "bulkMoveSummary"));
   const applicationContext = capabilities.find(item => item.id === "context.application.read");
   assert.deepEqual(applicationContext.outputSchema.required, ["screen", "activeDate", "today"]);
+  assert.ok(Object.hasOwn(applicationContext.outputSchema.properties,"pendingTasks"),"legacy/routine scene contract stays available");
+  const v2 = capabilitiesForV2Planning(capabilities);
+  const v2Application = v2.find(item => item.id === "context.application.read");
+  assert.deepEqual(Object.keys(v2Application.outputSchema.properties).sort(), ["activeDate","screen","timeZone","today"]);
+  assert.match(v2Application.tool.description,/does not read saved tasks/);
+  assert.equal(Object.hasOwn(applicationContext.outputSchema.properties,"pendingTasks"),true,"projection cannot mutate legacy metadata");
+  assert.equal(v2.find(item => item.id === "tasks.update"),capabilities.find(item => item.id === "tasks.update"));
+
+
   const plan = capabilities.find(item => item.id === "schedule.plan.preview");
   assert.equal(plan.outputSchema.properties.previewOnly.enum[0], true);
   assert.ok(Object.hasOwn(plan.outputSchema.properties, "focusRecommendations"));
