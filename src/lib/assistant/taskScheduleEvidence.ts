@@ -383,3 +383,95 @@ export function hasFullyBoundWeeklyTaskCreation(message: string, selectedTitle: 
   const localAdd = `(?:उसको|इसको|इसे|उसके\\s+लिए|usko|isko)\\s+(?:मेरे|मेरी|mere)\\s+${noun}\\s+(?:में|mein|me)\\s+${localVerb}`;
   return new RegExp(`^${localActivity}\\s+${localAdd}\\s+${repeatHi}$`, "iu").test(text);
 }
+
+export type IndependentWeeklyTaskCreationEvidence = ExplicitWeeklyTaskSchedule & {
+  title: string;
+  tier?: "S" | "A" | "B" | "C";
+};
+
+/** Independent title discovery is narrower than validating a selected title.
+ * Unquoted spans with connective, operation, calendar or option words are
+ * not names unless the user quotes them explicitly. */
+const independentWeeklyTitleControls = token([
+  "and|or|then|but|also|if|unless|when|before|after|otherwise|except|instead|without|not|never|no",
+  "create|add|make|delete|remove|erase|complete|finish|start|stop|play|pause|run|schedule|move|rename|update|edit|set|change|send|show|list|ask|explain|tell|say|quote|pretend|example|hypothetical",
+  "tasks?|quests?|habits?|backlog|dump|named|called|titled|name|for|from|to|until|at|on|by|in|as|with|today|tomorrow|yesterday|tonight|daily|weekly|week|month|year|every|once|repeat|recurring|priority|tier|deadline|minutes?|hours?|am|pm|morning|afternoon|evening|night|noon|midnight|please|a|an|one|new|my|the|it|time|venue|location|notes|category",
+  "zero|two|three|four|five|six|seven|eight|nine|ten|hundred|first|second|third|alternate|alternating|biweekly|fortnightly|monthly|yearly|annually|weekday|weekdays|weekend|weekends|twice|thrice|holidays?|दो|तीन|चार|पाँच|छह|सात|आठ|नौ|दस|बार|पाक्षिक|मासिक|सालाना|महीने",
+  "agar|jab|mat|nahi|nahin|aur|ya|phir|baad|pehle|sirf|har|roz|roj|hafte|aaj|kal|subah|savera|dopahar|shaam|sham|raat|baje|se|tak|ka|ki|ke|liye|naam|banao|bana|karo|kar|do|rakh|jod|hata|ho|kya|kyun|mera|meri|mere|ek|naya|usko|isko",
+  "अगर|जब|मत|नहीं|और|या|फिर|बाद|पहले|सिर्फ|हर|रोज़|रोज|प्रतिदिन|साप्ताहिक|हफ्ते|हफ़्ते|आज|कल|परसों|सुबह|सवेरे|दोपहर|शाम|रात|बजे|से|तक|का|की|के|लिए|नाम|टास्क|काम|हैबिट|आदत|बैकलॉग|टियर|प्राथमिकता|प्रायोरिटी|बनाओ|बना|बनाइए|दीजिए|करो|कर|दो|रख|जोड़|जोड़|हटा|मिटा|ऐड|हो|है|क्या|क्यों|बताओ|समझाओ|माना|कहूँ|कहना|कृपया|प्लीज़|मेरा|मेरी|मेरे|एक|नया|नई|टाइम|समय|उसको|इसको|इसे|एंड|रिपीट",
+].join("|"));
+
+/** Independently prove a complete current weekly creation, without a
+ * classifier-selected title. Enumerate only bounded literal name spans
+ * adjacent to the task noun or activity-time relation; then require the
+ * existing complete affirmative grammar and positive schedule evidence.
+ * A complete quoted title is also a candidate, never an embedded command.
+ * Ambiguous/partial names and every unknown residue fail closed. */
+export function extractIndependentWeeklyTaskCreation(message: string, now: Date, timeZone: string):
+  IndependentWeeklyTaskCreationEvidence | null {
+  if (typeof message !== "string" || message.length > 800 || /[?？\r\n\u0000-\u001f\u007f<>;]|__title__/iu.test(message)) return null;
+  const candidates = new Map<string,string>();
+  const remember = (start: number, end: number, quoted = false) => {
+    const title = message.slice(start,end).trim();
+    const clean = normalize(title);
+    // Unquoted discovery intentionally supports at most four ordinary words;
+    // longer or control-bearing literal names must be quoted or discovered
+    // and checked through the separate classifier-bound route.
+    if (!title || title.length > 120 || !quoted &&
+        (!/^[\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+){0,3}$/u.test(title) ||
+          [...clean.matchAll(independentWeeklyTitleControls)].length || explicitWeekdays(clean).length)) return;
+    candidates.set(`${start}:${end}`,title);
+  };
+  if (/["“”]/u.test(message)) {
+    const quotes = [...message.matchAll(/"([^"“”]+)"|“([^"“”]+)”/gu)];
+    if (quotes.length !== 1 || quotes[0].index === undefined) return null;
+    const quote = quotes[0];
+    if (/["“”]/u.test(message.slice(0,quote.index) + message.slice(quote.index+quote[0].length))) return null;
+    remember(quote.index+1,quote.index+quote[0].length-1,true);
+  } else {
+    const noun = "(?:tasks?|quests?|habits?|टास्क|काम|हैबिट|आदत)";
+    const beforeAnchor = token(`(?:(?:नाम\\s+का|नाम\\s+की|naam\\s+ka|naam\\s+ki|का|की|ka|ki)\\s+)?(?:(?:a|one|new|my|एक|नया|नई|मेरे|ek|naya)\\s+)*${noun}|(?:का|की|ka|ki)\\s+(?:टाइम|समय|time)\\s+(?:है|hai)`);
+    const afterAnchor = token(`${noun}(?:\\s+(?:named|called|titled))?`);
+    const boundedWords = "[\\p{L}\\p{M}]+(?:\\s+[\\p{L}\\p{M}]+){0,3}";
+    for(const anchor of message.matchAll(beforeAnchor)) {
+      const prefix = message.slice(0,anchor.index);
+      // Match a suffix of at most four words; never start inside a word.
+      const words = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])(${boundedWords})\\s+$`,"u").exec(prefix);
+      if (!words) continue;
+      for(const word of words[1].matchAll(/[\p{L}\p{M}]+/gu)) {
+        remember(words.index+word.index!,words.index+words[1].length);
+      }
+    }
+    for(const anchor of message.matchAll(afterAnchor)) {
+      const start = anchor.index!+anchor[0].length;
+      const suffix = message.slice(start);
+      const words = new RegExp(`^\\s+(${boundedWords})(?![\\p{L}\\p{M}\\p{N}])`,"u").exec(suffix);
+      if (!words) continue;
+      const offset=start+words[0].length-words[1].length;
+      for(const word of words[1].matchAll(/[\p{L}\p{M}]+/gu)) {
+        remember(offset,offset+word.index!+word[0].length);
+      }
+    }
+  }
+  // Bounded argument discovery only. Do not perform expensive repeated
+  // calendar proof for unnatural high-cardinality candidate input.
+  if (candidates.size > 32) return null;
+  const proven: IndependentWeeklyTaskCreationEvidence[] = [];
+  const letters = "s|a|b|c|एस|ए|बी|सी";
+  const labels = "tier|priority|टियर|टिअर|प्रायोरिटी|प्राथमिकता";
+  const tierPattern = token(`(?:${labels})\\s*[:=]?\\s*(${letters})|(${letters})\\s*[- ]?\\s*(?:tier|टियर)`);
+  const tierMap:Record<string,NonNullable<IndependentWeeklyTaskCreationEvidence["tier"]>> =
+    {s:"S",a:"A",b:"B",c:"C","एस":"S","ए":"A","बी":"B","सी":"C"};
+  for(const title of candidates.values()) {
+    const masked = scheduleText(message,[title]);
+    const tiers = [...masked.matchAll(tierPattern)];
+    if (tiers.length > 1) continue;
+    const tier = tiers.length ? tierMap[tiers[0][1] ?? tiers[0][2]] : undefined;
+    if (tiers.length && !tier) continue;
+    const schedule = extractExplicitWeeklyTaskSchedule(message,title,now,timeZone);
+    if (!schedule || !hasFullyBoundWeeklyTaskCreation(message,title,now,timeZone,tier)) continue;
+    proven.push({title,...schedule,...(tier && {tier})});
+    if (proven.length > 1) return null;
+  }
+  return proven.length === 1 ? proven[0] : null;
+}

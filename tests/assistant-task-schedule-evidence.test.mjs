@@ -149,3 +149,52 @@ test("compact weekly proof consumes the complete standalone create and rejects u
     ["Create a Sketch task today from 6 PM to 7 PM every Wednesday and complete task Study","Sketch",undefined],
   ]) assert.equal(whole(text,title,wednesday,zone,tier),false,text);
 });
+
+test("independent positive weekly creation derives one actual title without a classifier",async()=>{
+  const {extractIndependentWeeklyTaskCreation: independent}=await import("../src/lib/assistant/taskScheduleEvidence.ts");
+  const wednesday=new Date("2030-12-31T20:30:00Z");
+  const expected={title:"जिम",plannedDate:"2031-01-01",startMinutes:1080,endMinutes:1140,repeatDays:"3"};
+  const physical="मेरा आज शाम 6 से 7 बजे तक का जिम का टाइम है, उसको मेरे टास्क में ऐड कर दो एंड ये भी मेक श्योर करना कि हर वेडनेसडे ये टास्क रिपीट हो।";
+  assert.deepEqual(independent(physical,wednesday,zone),expected);
+  for(const [phrase,title,tier] of [
+    ["कल से हर बुधवार शाम 6 से 7 बजे तक चित्रकला अभ्यास का टास्क बनाओ, टियर ए।","चित्रकला अभ्यास","A"],
+    ["Tomorrow create a task named Graph Revision from 6 PM to 7 PM, repeat every Wednesday, tier B.","Graph Revision","B"],
+    ["Tomorrow add Graph Revision task from 6 PM to 7 PM, repeat every Wednesday.","Graph Revision",undefined],
+    ["Tomorrow create task Graph Revision from 6 PM to 7 PM, weekly on Wednesday.","Graph Revision",undefined],
+    ['Tomorrow create a task named "Advanced Graph Theory Practice Session" from 6 PM to 7 PM every Wednesday.',"Advanced Graph Theory Practice Session",undefined],
+    ['Tomorrow create task "Morning Review" from 6 PM to 7 PM every Wednesday.',"Morning Review",undefined],
+  ]) assert.deepEqual(independent(phrase,now,zone),{...expected,title,...(tier&&{tier})},phrase);
+  const long="कल से हर बुधवार शाम 6 से 7 बजे तक Advanced Graph Theory Practice Session का टास्क बनाओ, टियर ए।";
+  assert.equal(independent(long,now,zone),null);
+  const {hasFullyBoundWeeklyTaskCreation: checked}=await import("../src/lib/assistant/taskScheduleEvidence.ts");
+  assert.equal(checked(long,"Advanced Graph Theory Practice Session",now,zone,"A"),true);
+});
+test("independent weekly proof cannot swallow an extra effect or assume title/action/recurrence",async()=>{
+  const {extractIndependentWeeklyTaskCreation: independent}=await import("../src/lib/assistant/taskScheduleEvidence.ts");
+  const wednesday=new Date("2030-12-31T20:30:00Z");
+  const bad=[
+    "I go to gym today every Wednesday 6 PM to 7 PM",
+    "मेरा आज शाम 6 से 7 बजे तक का जिम का टाइम है हर बुधवार",
+    "Don't create \"Morning Yoga\" today every Wednesday 6 PM to 7 PM",
+    "Explain \"add gym today every Wednesday 6–7 PM\"",
+    "Add task Gym today every Wednesday 6–7 PM then start music",
+    "Add task Gym today every Wednesday 6–7 PM at Green Park",
+    "Add task Gym and delete Study today every Wednesday 6–7 PM",
+    "Add \"Gym\" today every Monday through Friday 6–7 PM",
+    "Add \"Gym\" today every weekday except Friday 6–7 PM",
+    "Add task Gym today every Wednesday daily 6–7 PM",
+    "Add task Wednesday today every Wednesday 6–7 PM",
+    "Add task Gym tomorrow every Wednesday 6–7 PM",
+    "Add task Gym Wednesdays starting next Wednesday 6–7 PM",
+    "Add task Gym today every Wednesday 11 PM to 1 AM",
+    "Add task Gym today every Wednesday 3 PM to 4 PM and Thursday 4 PM to 5 PM",
+    "Add task Gym Gym today every Wednesday 6–7 PM; remove Gym",
+    "Add task “Gym\" today every Wednesday 6–7 PM",
+    "Add task Gym today every Wednesday 6–7 PM tier A tier C",
+    "Add task Gym today every Wednesday 6–7 PM with notes leg day",
+    "Add task Gym biweekly today every Wednesday 6–7 PM",
+    "Add task Gym twice today every Wednesday 6–7 PM",
+    "Add task two Gym today every Wednesday 6–7 PM",
+  ];
+  for(const phrase of bad) assert.equal(independent(phrase,wednesday,zone),null,phrase);
+});

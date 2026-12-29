@@ -1500,8 +1500,8 @@ test('Sarvam weekly classifier title mismatch gets one strict exact-name and spo
   const day=regressionTomorrow();
   const weekday=new Date(day+'T00:00:00Z').getUTCDay();
   const spoken=['संडे','मंडे','ट्यूसडे','वेडनेसडे','थर्सडे','फ्राइडे','सैटरडे'][weekday];
-  const title='चित्रकला अभ्यास';
-  const message=`कल से हर ${spoken} शाम 5 से 6 बजे तक चित्रकला अभ्यास का टास्क बनाओ, टियर ए।`;
+  const title='Advanced Graph Theory Practice Session';
+  const message=`कल से हर ${spoken} शाम 5 से 6 बजे तक Advanced Graph Theory Practice Session का टास्क बनाओ, टियर ए।`;
   const good={title,type:'WEEKLY',tier:'A',repeatDays:String(weekday),plannedDate:day,
     plannedStartTime:new Date(day+'T17:00:00+05:30').toISOString(),
     plannedEndTime:new Date(day+'T18:00:00+05:30').toISOString()};
@@ -1559,7 +1559,7 @@ test('spoken clause-style weekly request binds exact current local weekday; extr
   const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   const weekday=new Date(day+'T00:00:00Z').getUTCDay();
   const spoken=['संडे','मंडे','ट्यूसडे','वेडनेसडे','थर्सडे','फ्राइडे','सैटरडे'][weekday];
-  const title='तैराकी अभ्यास';
+  const title='Advanced Swimming Technique Practice Session';
   const original=`मेरा आज शाम 7 से 8 बजे तक का ${title} का टाइम है, उसको मेरे टास्क में ऐड कर दो एंड ये भी मेक श्योर करना कि हर ${spoken} ये टास्क रिपीट हो।`;
   const good={title,type:'WEEKLY',repeatDays:String(weekday),plannedDate:day,
     plannedStartTime:new Date(day+'T19:00:00+05:30').toISOString(),
@@ -1600,5 +1600,108 @@ test('spoken clause-style weekly request binds exact current local weekday; extr
       assert.equal(compact,0,mode);assert.equal(writes.length,0,mode);assert.equal(fixture.savedPlans.length,0,mode);
       assert.equal(result.toolResults.some(row=>row.tool==='create_task'&&row.ok),false,mode);
     }
+  }
+});
+
+// A complete independently bound weekly request must not rely on the
+// fallible semantic classifier. The same original selected provider receives
+// only a schema-constrained proposal; no effect occurs before validation.
+test('independent weekly literal proof survives unavailable discovery with one exact typed Sarvam receipt',async()=>{
+  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const tomorrow=regressionTomorrow();
+  const spoken=['संडे','मंडे','ट्यूसडे','वेडनेसडे','थर्सडे','फ्राइडे','सैटरडे'];
+  const english=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  const todayWeekday=new Date(today+'T00:00:00Z').getUTCDay(),nextWeekday=new Date(tomorrow+'T00:00:00Z').getUTCDay();
+  const variants=[
+    [`मेरा आज शाम 7 से 8 बजे तक का संगीत साधना का टाइम है, उसको मेरे टास्क में ऐड कर दो एंड ये भी मेक श्योर करना कि हर ${spoken[todayWeekday]} ये टास्क रिपीट हो।`,'संगीत साधना',today,todayWeekday,'19:00','20:00',undefined],
+    [`कल से हर ${spoken[nextWeekday]} शाम 5 से 6 बजे तक योग अभ्यास का टास्क बनाओ, टियर ए।`,'योग अभ्यास',tomorrow,nextWeekday,'17:00','18:00','A'],
+    [`Add a task named Sketch Practice tomorrow from 4 PM to 5 PM, repeat every ${english[nextWeekday]}.`,'Sketch Practice',tomorrow,nextWeekday,'16:00','17:00',undefined],
+  ];
+  for(const [message,title,day,weekday,start,end,tier] of variants){
+    for(const mode of ['valid','wrong-title','wrong-time','wrong-weekday','wrong-date','extra-field','malformed','clarify']){
+      reset();process.env.SARVAM_MODEL='sarvam-105b';fixture.allowCreate=true;fixture.allowDurable=true;
+      const good={title,type:'WEEKLY',plannedDate:day,repeatDays:String(weekday),plannedStartTime:new Date(day+'T'+start+':00+05:30').toISOString(),
+        plannedEndTime:new Date(day+'T'+end+':00+05:30').toISOString(),...(tier?{tier}:{})};
+      let discovery=0,direct=0,native=0;
+      globalThis.fetch=async(url,init)=>{
+        assert.equal(String(url),'https://api.sarvam.ai/v2/chat/completions');
+        const body=JSON.parse(init.body);assert.equal(body.model,'sarvam-105b');
+        assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0);
+        assert.equal(fixture.savedPlans.length,0);
+        if(body.response_format?.json_schema?.name==='karma_capability_discovery'){
+          discovery++;
+          return response({content:JSON.stringify({domains:[],actions:[]})});
+        }
+        if(body.response_format?.json_schema?.name!=='karma_creation_repair'){
+          native++;return response({content:'No action.'});
+        }
+        direct++;assert.equal(direct,1);
+        assert.equal(body.tools,undefined);assert.equal(body.tool_choice,undefined);assert.equal(body.reasoning_effort,null);
+        assert.equal(body.response_format.json_schema.strict,true);
+        assert.match(body.messages[0].content,/Evidence-bound initial weekly creation decision/);
+        const schema=body.response_format.json_schema.schema.properties.tasks;
+        assert.equal(schema.minItems,1);assert.equal(schema.maxItems,1);
+        assert.deepEqual(Object.keys(schema.items.properties).sort(),Object.keys(good).sort());
+        assert.deepEqual([...schema.items.required].sort(),Object.keys(good).sort());
+        assert.equal(schema.items.additionalProperties,false);
+        for(const [key,value] of Object.entries(good))assert.deepEqual(schema.items.properties[key].enum,[value],key);
+        if(mode==='malformed')return response({content:'{"action":"PLAN",'});
+        if(mode==='clarify')return response({content:JSON.stringify({action:'CLARIFY',message:'कृपया समय स्पष्ट करें?',tasks:null})});
+        const changed={...good};
+        if(mode==='wrong-title')changed.title='Other name';
+        if(mode==='wrong-time')changed.plannedStartTime=new Date(Date.parse(good.plannedStartTime)+3600000).toISOString();
+        if(mode==='wrong-weekday')changed.repeatDays=String((weekday+1)%7);
+        if(mode==='wrong-date')changed.plannedDate=new Date(Date.parse(day)+86400000).toISOString().slice(0,10);
+        if(mode==='extra-field')changed.venue='Stadium';
+        return response({content:JSON.stringify({action:'PLAN',message:'',tasks:[changed]})});
+      };
+      const result=await runAssistantTurn('account-a',message,hindiScene,[],personal,undefined,'weekly-independent-proof',[],'workflow-weekly-independent-proof',undefined,'sarvam',{semanticDiscovery:true});
+      assert.equal(discovery,0,JSON.stringify({message,mode,result}));assert.equal(native,0,mode);assert.equal(direct,1,mode);
+      assert.equal(fixture.reads.some(row=>row.tool==='get_scene'),false,'no eager account data for direct proof');
+      const writes=fixture.reads.filter(row=>row.tool==='create_task');
+      if(mode==='valid'){
+        assert.equal(result.issue,undefined,JSON.stringify(result));
+        assert.equal(writes.length,1);assert.deepEqual(writes[0].args,good);
+        assert.equal(result.toolResults.find(row=>row.tool==='create_task'&&row.ok)?.logId,`receipt-${title}`);
+      }else{
+        assert.equal(writes.length,0,mode);assert.equal(fixture.savedPlans.length,0,mode);
+        assert.equal(result.toolResults.some(row=>row.tool==='create_task'&&row.ok),false,mode);
+        if(mode==='clarify'){assert.equal(result.issue,undefined,JSON.stringify(result));assert.match(result.reply,/समय स्पष्ट/);}
+        else assert.ok(result.issue,JSON.stringify({mode,result}));
+      }
+    }
+  }
+});
+
+test('ambiguous, conflicting, negated or compound weekly requests cannot obtain independent typed admission',async()=>{
+  const day=regressionTomorrow();
+  const weekday=new Date(day+'T00:00:00Z').getUTCDay();
+  const spoken=['संडे','मंडे','ट्यूसडे','वेडनेसडे','थर्सडे','फ्राइडे','सैटरडे'];
+  const known=`कल से हर ${spoken[weekday]} शाम 5 से 6 बजे तक योग अभ्यास का टास्क बनाओ।`;
+  for(const message of [
+    `कल से हर ${spoken[weekday]} रोज़ शाम 5 से 6 बजे तक योग अभ्यास का टास्क बनाओ।`,
+    `कल से हर ${spoken[(weekday+1)%7]} शाम 5 से 6 बजे तक योग अभ्यास का टास्क बनाओ।`,
+    `कल से हर ${spoken[weekday]} शाम 5 से 6 बजे तक योग अभ्यास का टास्क मत बनाओ।`,
+    `कल से हर ${spoken[weekday]} शाम 5 से 6 बजे तक योग अभ्यास का टास्क बनाओ और म्यूजिक रोक दो।`,
+    known+' स्टेडियम में करना है।',
+    `अगर कल से हर ${spoken[weekday]} शाम 5 से 6 बजे तक योग अभ्यास का टास्क बनाओ।`,
+    'कल से हर बुधवार एक टास्क बनाओ।',
+  ]){
+    reset();process.env.SARVAM_MODEL='sarvam-105b';fixture.allowCreate=true;fixture.allowDurable=true;
+    let bound=0,discovery=0;
+    globalThis.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      if(body.response_format?.json_schema?.name==='karma_capability_discovery'){discovery++;return response({content:JSON.stringify({domains:[],actions:[]})});}
+      if(body.response_format?.json_schema?.name==='karma_creation_repair'){
+        if(body.messages[0].content.includes('Evidence-bound initial weekly creation decision'))bound++;
+        return response({content:JSON.stringify({action:'PLAN',message:'',tasks:[{title:'योग अभ्यास',type:'WEEKLY'}]})});
+      }
+      return response({content:'Please clarify.'});
+    };
+    const result=await runAssistantTurn('account-a',message,hindiScene,[],personal,undefined,'weekly-independent-negative',[],'workflow-weekly-independent-negative',undefined,'sarvam',{semanticDiscovery:true});
+    assert.equal(bound,0,message);assert.ok(discovery<=2,message);
+    assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0,message);
+    assert.equal(fixture.savedPlans.length,0,message);
+    assert.equal(result.toolResults.some(row=>row.tool==='create_task'&&row.ok),false,message);
   }
 });
