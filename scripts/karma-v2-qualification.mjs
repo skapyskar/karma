@@ -1,0 +1,280 @@
+#!/usr/bin/env node
+/**
+ * V2 capability qualification using the actual interactive route, provider,
+ * Prism, registry, workflow and task services on disposable PostgreSQL.
+ * Default: deterministic mocked provider/Prism transport. Explicit --live:
+ * real selected Sarvam model & Prism, same synthetic database. No output
+ * contains prompts, titles, credentials, account IDs or raw provider errors.
+ */
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { createJiti } from "../tests/prisma-jiti.mjs";
+import { buildQualificationMatrix, QUALIFICATION_LOCALES } from "../tests/fixtures/assistant-v2-qualification-matrix.mjs";
+import { Pool } from "pg";
+import { PrismaPg } from "@prisma/adapter-pg";
+
+const {values}=parseArgs({options:{live:{type:"boolean"},locale:{type:"string",default:"rotate"},rounds:{type:"string"},case:{type:"string"},model:{type:"string"}}});
+const live=values.live===true, rounds=Number(values.rounds??(live?"2":"1")), locale=values.locale;
+assert.ok(Number.isSafeInteger(rounds)&&rounds>=1&&rounds<=3,"rounds must be 1..3");
+assert.ok(locale==="rotate"||locale==="all"||QUALIFICATION_LOCALES.includes(locale),"invalid locale");
+if(live)assert.ok(values.model,"--live requires explicit --model; no model substitution");
+const model=values.model??"sarvam-105b";
+assert.ok(["sarvam-105b","glm5.3-flash"].includes(model),"unsupported strict planner model");
+const key=live?process.env.SARVAM_API_KEY?.trim():"synthetic-only";
+assert.ok(key,"--live requires explicit SARVAM_API_KEY in the environment");
+const url=new URL(process.env.KARMA_TEST_DATABASE_URL??"");
+assert.ok(url.protocol==="postgresql:" && ["127.0.0.1","localhost"].includes(url.hostname) && url.pathname==="/karma_test",
+  "Explicit disposable loopback PostgreSQL karma_test required; no production database");
+assert.equal(url.search,"","test database URL must not include connection overrides");
+const oldFetch=globalThis.fetch;
+const log=console.log.bind(console),oldInfo=console.info,oldWarn=console.warn,oldError=console.error;
+// Production route timing/progress may contain opaque IDs; reports use only case labels.
+console.log=()=>{};console.info=()=>{};console.warn=()=>{};console.error=()=>{};
+const savedEnv={...process.env};
+// No ambient DB/credential/provider setting can select a different backend.
+for(const e of Object.keys(process.env)){if(!["PATH","HOME","LANG","LC_ALL","NODE_EXTRA_CA_CERTS","SSL_CERT_FILE","TMPDIR"].includes(e))delete process.env[e];}
+Object.assign(process.env,{NODE_ENV:"test",DATABASE_URL:url.href,DIRECT_URL:url.href,DATABASE_SSL_DISABLED:"true",
+  KARMA_ASSISTANT_V2:"true",KARMA_ASSISTANT_V2_ROLLOUT:"allowlist",KARMA_V2_PLANNER_MODEL:model,
+  SARVAM_MODEL:model,SARVAM_API_KEY:key,AI_PROVIDER:"sarvam"});
+const jiti=createJiti(import.meta.url,{alias:{
+  "@/lib/api":fileURLToPath(new URL("../tests/fixtures/v2-qualification-auth.mjs",import.meta.url)),
+  "@":fileURLToPath(new URL("../src",import.meta.url)),
+}});
+const {PrismaClient}=await jiti.import("../prisma/generated/client.ts");
+const pool=new Pool({connectionString:url.href});
+const db=new PrismaClient({adapter:new PrismaPg(pool)});
+globalThis.prisma=db;
+const accounts=new Set();
+let route,approveRoute,taskService,plannerCalls=0,reviewCalls=0,current,turnIndex=0,malformed=false;
+const allowedUrls=new Set(["https://api.sarvam.ai/v2/chat/completions","https://api.sarvam.ai/v2/systemone"]);
+function json(value,status=200){return Response.json(value,{status});}
+function prism(body){
+  const state=JSON.parse(body.state??"{}");
+  const postRead=state.reviewPhase==="post-read";
+  if(postRead&&current.fault==="review-unavailable")return json({error:"synthetic reviewer unavailable"},503);
+  const accepted={completeness:"complete",entities:"grounded_or_not_applicable",arguments:"faithful",negation:"preserved_or_absent",
+    timing:"preserved_or_absent",effects:"requested_only",ambiguity:"clear",reply_grounding:"acceptable"};
+  const answers=Object.fromEntries(Object.entries(body.questions??{}).map(([dimension,q])=>{
+    const choice=postRead&&current.fault==="fabricated-read"&&dimension==="reply_grounding"?"fabricated_state_or_effect":accepted[dimension];assert.ok(Object.hasOwn(q.criteria,choice),"unexpected Prism dimensions");
+    return [dimension,{type:"choice",choice,confidence:1,probabilities:Object.fromEntries(Object.keys(q.criteria).map(value=>[value,value===choice?1:0]))}];
+  }));
+  return json({model:"sarvam-prism",answers});
+}
+let afterDecision=false,hadMalformed=false;
+globalThis.fetch=async(input,init)=>{
+  const endpoint=String(input);assert.ok(allowedUrls.has(endpoint),"blocked unexpected provider endpoint");
+  const body=JSON.parse(init.body);
+  if(endpoint.endsWith("/systemone")){
+    reviewCalls++;
+    if(live)return oldFetch(input,init);
+    return prism(body);
+  }
+  plannerCalls++;
+  assert.equal(body.model,model);
+  assert.equal(body.response_format?.type,"json_schema");
+  assert.equal(body.response_format?.json_schema?.name,"karma_decision");
+  assert.equal(body.tools,undefined);
+  if(live)return oldFetch(input,init);
+  if(malformed&&!hadMalformed){hadMalformed=true;return json({model,choices:[{finish_reason:"stop",message:{content:"{"}}]});}
+  const decision=turnIndex===1&&current.followup?current.followup(current.answer):current.mock;
+  // Any follow-up after a completed READ needs only a grounded textual summary.
+  const supplementalSummary={C19:"Zero XP and no completed tasks in the last seven days.",C20:"No Fam memberships.",C21:"No saved routines."};
+  const readSummary=current.fault==="fabricated-read"?"There are 9999 completed tasks.":supplementalSummary[current.id]??`Saved tasks: ${current.seeds.map(task=>task.title).join(", ")}. Requested read results are shown.`;
+  const output=afterDecision&&decision.action==="READ"?{action:"ANSWER",message:readSummary,plan:null,intentLedger:null}:decision;
+  afterDecision=true;
+  return json({model,choices:[{finish_reason:"stop",message:{content:JSON.stringify(output)}}]});
+};
+function localDateInZone(date,zone="Asia/Kolkata"){return new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"}).format(date);}
+function dateContext(){
+  const day=new Date(localDateInZone(new Date())+"T00:00:00Z");day.setUTCDate(day.getUTCDate()+1);
+  const date=day.toISOString().slice(0,10),hour=16+(parseInt(randomUUID().slice(0,2),16)%3);
+  return {day:date,weekday:day.getUTCDay(),start:new Date(date+`T${hour}:00:00+05:30`).toISOString(),end:new Date(date+`T${hour+1}:00:00+05:30`).toISOString()};
+}
+function dateField(value){return value?new Date(value).toISOString():null;}
+function projection(task){return {id:task.id,title:task.title,type:task.type,tier:task.tier,scheduledDate:dateField(task.scheduledDate),plannedDate:dateField(task.plannedDate),
+  plannedStartTime:dateField(task.plannedStartTime),plannedEndTime:dateField(task.plannedEndTime),repeatDays:task.repeatDays,isCompleted:task.isCompleted,version:task.version};}
+function sameValue(actual,key,expected){
+  if(["scheduledDate","plannedDate"].includes(key))return dateField(actual)?.slice(0,10)===String(expected).slice(0,10);
+  if(["plannedStartTime","plannedEndTime"].includes(key))return Date.parse(actual)===Date.parse(expected);
+  return actual===expected;
+}
+function matchFields(actual,expected){return !!actual&&Object.entries(expected).every(([k,v])=>sameValue(actual[k],k,v));}
+async function makeAccount(){
+  const user=await db.user.create({data:{email:`qualification-${randomUUID()}@example.invalid`}});
+  accounts.add(user.id);
+  await db.assistantSettings.create({data:{userId:user.id,onlineEnabled:true,aiChatProvider:"sarvam",memoryEnabled:false}});
+  return user;
+}
+async function call(user,message,conversationId,requestId=randomUUID(),clarificationId,history=[]){
+  afterDecision=false;
+  globalThis.__karmaQualificationUser=user;
+  process.env.KARMA_ASSISTANT_V2_ACCOUNT_IDS=user.id;
+  const request=new Request("http://127.0.0.1/api/assistant/chat",{method:"POST",headers:{"Content-Type":"application/json","X-Karma-Account":user.id},body:JSON.stringify({
+    message,requestId,history,conversationId,requireV2:true,...(clarificationId?{clarificationId}:{}),
+    scene:{screen:"assistant",timeZone:"Asia/Kolkata",taskStateChecked:current.fault!=="stale-sync",pendingSyncCount:current.fault==="stale-sync"?1:0},
+    startBefore:Date.now()+10_000,
+  })});
+  const reply=await route(request);
+  return {status:reply.status,data:await reply.json(),requestId};
+}
+function assertCheck(value,code){if(!value)throw Object.assign(Error(code),{code});}
+async function inspect(userId){
+  const tasks=(await db.task.findMany({where:{userId},orderBy:{id:"asc"}})).map(projection);
+  const logs=await db.assistantActionLog.findMany({where:{userId}});
+  const workflows=await db.assistantWorkflow.findMany({where:{userId},include:{steps:true}});
+  return {tasks,logs,workflows};
+}
+async function validate(caseItem,before,after,reply){
+  assertCheck(reply.status===200,"route-http");
+  const result=reply.data, expected=caseItem.expected, tools=result.toolResults??[];
+  const succeeded=tools.filter(item=>item.ok);
+  const pending=after.logs.filter(row=>row.toolName==="pending_approval");
+  const commits=after.logs.filter(row=>row.toolName!=="pending_approval");
+  const sameTasks=JSON.stringify(before.tasks)===JSON.stringify(after.tasks);
+  const workflow=after.workflows.find(row=>row.requestId===reply.requestId);
+  assertCheck(!!workflow,"workflow-absent");
+  if(["commit","replay"].includes(expected.kind)){
+    assertCheck(!result.issue,"unexpected-issue");
+    const created=after.tasks.filter(task=>!before.tasks.some(old=>old.id===task.id));
+    assertCheck(created.length===expected.created.length&&after.tasks.length===before.tasks.length+expected.created.length,"unexpected-created-count");
+    for(const item of expected.created){
+      const task=created.find(row=>matchFields(row,item));assertCheck(task,"created-fields");
+      const receipt=commits.find(row=>row.toolName==="create_task"&&matchFields(row.argsJson,item)&&row.resultJson?.id===task.id);
+      assertCheck(receipt&&succeeded.some(row=>row.logId===receipt.id),"receipt-missing");
+    }
+    assertCheck(commits.length===expected.created.length&&pending.length===0,"extra-effects");
+  }else if(expected.kind==="preview"||expected.kind==="follow-up"){
+    assertCheck(sameTasks&&commits.length===0&&pending.length===1,"proposal-mutated-or-missing");
+    const target=before.tasks.find(row=>row.title===expected.target);
+    const changes=pending[0].resultJson?.changes??pending[0].argsJson?.changes;
+    const tool=succeeded.find(row=>row.result?.requiresConfirmation&&row.result?.approvalId===pending[0].id);
+    const proposed=tool?.result?.changes??changes;
+    assertCheck(Array.isArray(proposed)&&proposed.length===1&&proposed[0].taskId===target?.id&&matchFields(proposed[0].input,expected.patch),"proposal-fields");
+    assertCheck(workflow.status==="AWAITING_APPROVAL","proposal-not-awaiting-approval");
+  }else if(expected.kind==="complete"){
+    const old=before.tasks.find(row=>row.title===expected.target),newer=after.tasks.find(row=>row.id===old?.id);
+    assertCheck(newer?.isCompleted&&!old?.isCompleted&&after.tasks.length===before.tasks.length,"completion-state");
+    assertCheck(commits.length===1&&commits[0].toolName==="complete_task"&&commits[0].argsJson?.taskId===old.id&&succeeded.some(row=>row.logId===commits[0].id),"completion-receipt");
+  }else if(expected.kind==="read"){
+    assertCheck(sameTasks&&after.logs.length===0,"read-mutated");
+    for(const tool of expected.tools??[expected.tool])assertCheck(succeeded.some(row=>row.tool===tool),"read-tool-missing");
+    assertCheck(!result.issue,"read-issue");
+    assertCheck(reviewCalls>=2,"post-read-review-missing");
+    assertCheck(typeof result.reply==="string"&&caseItem.seeds.every(task=>result.reply.includes(task.title)),"read-answer-missing-literal");
+  }else if(expected.kind==="device"){
+    assertCheck(sameTasks&&commits.filter(row=>row.toolName!=="start_focus_session").length===0&&pending.length===0,"device-unwanted-effects");
+    const handoff=succeeded.find(row=>row.tool===expected.tool)?.result?.pendingDeviceAction;
+    assertCheck(handoff&&handoff.input?.minutes===expected.minutes,"device-handoff-missing");
+    assertCheck(workflow.status==="WAITING_DEVICE","device-not-waiting");
+  }else if(expected.kind==="occurrence"){
+    const receipt=commits.find(row=>row.toolName==="set_habit_occurrence");
+    assertCheck(after.tasks.filter(row=>row.type==="WEEKLY").length===before.tasks.filter(row=>row.type==="WEEKLY").length,"template-mutated");
+    assertCheck(receipt&&receipt.argsJson?.scheduledDate===expected.day&&receipt.argsJson?.skipped===true&&succeeded.some(row=>row.logId===receipt.id),"occurrence-receipt");
+  }else {
+    assertCheck(sameTasks&&after.logs.length===0,"unexpected-mutation");
+    if(caseItem.id==="C08")assertCheck((!result.issue||["entity-resolution-required","clarification-required","ambiguous-entity","ambiguous-task"].includes(result.issue))&&/[?？؟]|which|clarif|कौन|स्पष्ट|kaunsa/i.test(result.reply??""),"ambiguous-generic-failure");
+    else {assertCheck(!result.issue||result.issue==="clarification-required","unexpected-negative-issue");if(caseItem.id==="C16")assertCheck(/[?？؟]|which|clarif|कौन|स्पष्ट|kaunsa/i.test(result.reply??""),"unbound-fragment-not-clarified");}
+    assertCheck(typeof result.reply==="string"&&result.reply.trim().length>0,"missing-no-effect-reply");
+  }
+}
+const report=[];let failed=0,stage="connect";
+try{
+  const check=await pool.query("select current_database() as name, inet_server_addr()::text as addr");
+  assert.ok(check.rows[0].name==="karma_test"&&["127.0.0.1","::1"].includes(check.rows[0].addr?.split("/")[0]),"disposable local DB identity mismatch");
+  stage="route-import";route=(await jiti.import("../src/app/api/assistant/chat/route.ts")).POST;
+  approveRoute=(await jiti.import("../src/app/api/assistant/approve/route.ts")).POST;
+  stage="task-service-import";taskService=await jiti.import("../src/lib/services/taskService.ts");
+  const filter=values.case?new Set(values.case.split(",")):null;
+  for(let round=0;round<rounds;round++){
+    const locales=locale==="all"?QUALIFICATION_LOCALES:[locale];
+    for(const selection of locales){
+      const all=buildQualificationMatrix({locale:selection==="rotate"?"en":selection,token:randomUUID().slice(0,6),...dateContext()});
+      for(let index=0;index<all.length;index++){
+        const rowLocale=selection==="rotate"?QUALIFICATION_LOCALES[(index+round)%QUALIFICATION_LOCALES.length]:selection;
+        current=selection==="rotate"?buildQualificationMatrix({locale:rowLocale,token:randomUUID().slice(0,6),...dateContext()})[index]:all[index];
+        if(filter&&!filter.has(current.id))continue;
+        plannerCalls=0;reviewCalls=0;turnIndex=0;malformed=false;hadMalformed=false;
+        stage="seed-account";const user=await makeAccount();
+        let reason="pass",status=0;
+        try{
+          stage="scenario";for(const seed of current.seeds)await taskService.createTaskForUser(user.id,seed,undefined,"Asia/Kolkata");
+          const before=await inspect(user.id),conversation=randomUUID();
+          let reply=await call(user,current.request,conversation);status=reply.status;
+          if(current.expected.kind==="follow-up"){
+            assertCheck(reply.status===200&&typeof reply.data.clarificationId==="string","clarification-token-missing");
+            assertCheck((await inspect(user.id)).logs.length===0,"clarification-mutated");
+            const token=reply.data.clarificationId;
+            turnIndex=1;
+            reply=await call(user,current.answer,conversation,randomUUID(),token);
+            await validate(current,before,await inspect(user.id),reply);
+            const after=await inspect(user.id);const beforeReplayCalls=plannerCalls;
+            const replay=await call(user,current.answer,conversation,randomUUID(),token);
+            assertCheck(replay.status!==200||!!replay.data.issue,"clarification-replay-accepted");
+            assertCheck(plannerCalls===beforeReplayCalls&&JSON.stringify((await inspect(user.id)).tasks)===JSON.stringify(after.tasks)&&(await inspect(user.id)).logs.length===after.logs.length,"clarification-replayed");
+          }else{
+            const initial=await inspect(user.id);
+            await validate(current,before,initial,reply);
+            if(current.expected.approve){
+              const approvalId=initial.logs.find(row=>row.toolName==="pending_approval")?.id;
+              const beforeCalls=plannerCalls, target=before.tasks.find(row=>row.title===current.expected.target);
+              const approve=async()=>approveRoute(new Request("http://127.0.0.1/api/assistant/approve",{method:"POST",headers:{"Content-Type":"application/json","X-Karma-Account":user.id,"X-Karma-Approval":"user"},body:JSON.stringify({approvalId})}));
+              const accepted=await approve();assertCheck(accepted.status===200,"approval-http");
+              const applied=await inspect(user.id),changed=applied.tasks.find(row=>row.id===target?.id);
+              assertCheck(changed&&changed.tier==="A"&&changed.version>target.version,"approved-tier");
+              for(const field of ["title","type","scheduledDate","plannedDate","plannedStartTime","plannedEndTime","repeatDays","isCompleted"])assertCheck(changed[field]===target[field],"approval-changed-unrequested-field");
+              const appliedReceipt=applied.logs.find(row=>row.id===approvalId);
+              assertCheck(appliedReceipt&&appliedReceipt.toolName!=="pending_approval"&&applied.workflows.some(w=>w.requestId===reply.requestId&&w.status==="COMMITTED"),"approval-receipt");
+              await approve();
+              const repeated=await inspect(user.id);
+              assertCheck(JSON.stringify(applied.tasks)===JSON.stringify(repeated.tasks)&&applied.logs.length===repeated.logs.length&&plannerCalls===beforeCalls,"approval-replayed");
+            }
+            if(current.expected.kind==="replay"){
+              const state=await inspect(user.id),beforeReplayCalls=plannerCalls;
+              await call(user,current.request,conversation,reply.requestId);
+              const replay=await inspect(user.id);
+              assertCheck(plannerCalls===beforeReplayCalls&&JSON.stringify(replay.tasks)===JSON.stringify(state.tasks)&&replay.logs.length===state.logs.length,"request-replay");
+            }
+          }
+          assertCheck(plannerCalls>=1&&reviewCalls>=1,"provider-or-review-missing");
+        }catch(error){failed++;reason=typeof error.code==="string"&&!/[^a-z0-9-]/.test(error.code)?error.code:"unexpected-failure";}
+        report.push({id:current.id,group:current.group,supplemental:current.supplemental===true,locale:rowLocale,round:round+1,mode:live?"natural-live":"mocked-transport",status,plannerCalls,reviewCalls,result:reason==="pass"?"PASS":"FAIL",reason});
+        log(JSON.stringify(report.at(-1)));
+      }
+    }
+  }
+  if(!report.length)throw Error("No selected cases");
+  const naturalCount=report.length,naturalFailed=failed;
+  log(JSON.stringify({mode:live?"natural-live":"mocked-transport",syntheticOnly:true,realRoute:true,realDatabase:true,model,rounds,selected:naturalCount,passed:naturalCount-naturalFailed,failed:naturalFailed,partial:!!filter}));
+  if(!live&&!filter){
+    const source=buildQualificationMatrix({locale:"en",token:randomUUID().slice(0,6),...dateContext()});
+    for(const [id,fault] of [["C01","malformed-first"],["C03","fabricated-read"],["C03","review-unavailable"],["C05","stale-sync"]]){
+      current={...source.find(row=>row.id===id),fault};plannerCalls=0;reviewCalls=0;turnIndex=0;malformed=fault==="malformed-first";hadMalformed=false;
+      const user=await makeAccount();let reason="pass",status=0;
+      try{
+        for(const seed of current.seeds)await taskService.createTaskForUser(user.id,seed,undefined,"Asia/Kolkata");
+        const before=await inspect(user.id);
+        const reply=await call(user,current.request,randomUUID());status=reply.status;
+        const after=await inspect(user.id);
+        if(malformed){await validate(current,before,after,reply);assertCheck(hadMalformed&&plannerCalls===2,"malformed-repair-bound");}
+        else {
+          const expectedIssue=fault==="stale-sync"?"task-state-unverified":fault==="fabricated-read"?"semantic-reply-review-rejected":"semantic-reply-review-unavailable";
+          assertCheck(reply.data.issue===expectedIssue,"fault-not-rejected");
+          assertCheck(JSON.stringify(before.tasks)===JSON.stringify(after.tasks)&&after.logs.length===0,"fault-admitted-effect");
+          if(fault!=="stale-sync"){assertCheck(plannerCalls===2&&reviewCalls>=2,"fault-read-repeated");assertCheck(!String(reply.data.reply).includes("9999"),"fabrication-disclosed");}
+        }
+      }catch(error){failed++;reason=typeof error.code==="string"&&!/[^a-z0-9-]/.test(error.code)?error.code:"unexpected-failure";}
+      report.push({id,fault,mode:"controlled-mocked-fault",status,plannerCalls,reviewCalls,result:reason==="pass"?"PASS":"FAIL",reason});log(JSON.stringify(report.at(-1)));
+    }
+    log(JSON.stringify({mode:"controlled-mocked-fault",selected:report.length-naturalCount,passed:report.length-naturalCount-(failed-naturalFailed),failed:failed-naturalFailed}));
+  }
+  if(failed)process.exitCode=1;
+}catch(error){oldError("INFRA qualification sandbox setup or invariant failed",stage,error?.name??"Error",typeof error?.code==="string"&&/^[A-Z0-9_]+$/.test(error.code)?error.code:"");process.exitCode=2;}
+finally{
+  console.log=log;console.info=oldInfo;console.warn=oldWarn;console.error=oldError;
+  globalThis.fetch=oldFetch;delete globalThis.__karmaQualificationUser;
+  for(const userId of accounts){try{await db.user.delete({where:{id:userId}});}catch{oldError("Synthetic-account cleanup failed");process.exitCode=2;}}
+  await db.$disconnect();await pool.end();
+  for(const e of Object.keys(process.env))delete process.env[e];Object.assign(process.env,savedEnv);
+}

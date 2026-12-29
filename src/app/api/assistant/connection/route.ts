@@ -5,7 +5,7 @@ import { withActiveDeviceWrite, activeDeviceLostResponse } from "@/lib/activeDev
 import { sealOpenRouterKey } from "@/lib/assistant/openRouterConnection";
 import { isOpenRouterModel } from "@/lib/assistant/openRouterModels";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { sharedSarvamModel } from "@/lib/assistant/sarvamConfig";
+import { assistantV2Enabled, sharedSarvamModel } from "@/lib/assistant/sarvamConfig";
 
 function json(data: object, status = 200) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -26,10 +26,12 @@ export async function GET(req: Request) {
   try {
     const [connection, settings] = await Promise.all([
       prisma.assistantConnection.findUnique({ where: { userId }, select: { model: true } }),
-      prisma.assistantSettings.findUnique({ where: { userId }, select: { onlineEnabled: true } }),
+      prisma.assistantSettings.findUnique({ where: { userId }, select: { onlineEnabled: true, aiChatProvider: true } }),
     ]);
     const shared = sharedSarvamModel();
+    const selectedProvider = settings?.aiChatProvider === "sarvam" ? "sarvam" : "openrouter";
     return json({ connected: !!connection, model: connection?.model ?? null, enabled: settings?.onlineEnabled ?? false,
+      v2PlannerEnabled: assistantV2Enabled(selectedProvider, userId),
       ...(shared && { sharedSarvamModel: shared }) });
   } catch (error) {
     return activeDeviceLostResponse(error) ?? unavailable();

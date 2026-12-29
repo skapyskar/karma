@@ -35,6 +35,10 @@ jobs:
       - run: npx prisma migrate deploy
       - run: node tests/task-transactions.integration.mjs
       - run: node tests/native-google.integration.mjs
+      - name: V2 semantic planner and clarification database qualification
+        run: |
+          node tests/assistant-v2-clarification-db.integration.mjs
+          node scripts/karma-v2-qualification.mjs --locale all
       - run: npm test
       - run: npm run build
         env:

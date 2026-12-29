@@ -14,7 +14,7 @@ type Memory = { id: string; content: string; scope: string; sourceType?: string 
 type ProbeCheck = { supported: boolean | null; code?: string };
 type ProbeResult = { model: string; checks: { plainChat: ProbeCheck; strictToolCall: ProbeCheck; toolResultRoundTrip: ProbeCheck; streaming: ProbeCheck } };
 
-export default function OpenRouterSettings({ userId, onChange, active = true }: { userId: string; onChange: (connected: boolean) => void; active?: boolean }) {
+export default function OpenRouterSettings({ userId, onChange, active = true }: { userId: string; onChange: (connected: boolean, v2PlannerEnabled?: boolean) => void; active?: boolean }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [providers, setProviders] = useState<ProviderPreferences>(DEFAULT_PROVIDER_PREFERENCES);
   const [providerFeedback, setProviderFeedback] = useState("");
@@ -61,7 +61,8 @@ export default function OpenRouterSettings({ userId, onChange, active = true }: 
       const enabled = data.enabled === true;
       setModel(selected ?? DEFAULT_OPENROUTER_MODEL);
       setStatus({ connected: data.connected === true, model: selected, enabled, sharedSarvamModel: typeof data.sharedSarvamModel === "string" ? data.sharedSarvamModel : undefined });
-      onChange(enabled);
+      // An absent flag is unknown, not evidence that this account is legacy.
+      onChange(enabled, typeof data.v2PlannerEnabled === "boolean" ? data.v2PlannerEnabled : undefined);
       setFeedback("");
     })().finally(() => { if (connectionRead.current === pending) connectionRead.current = null; });
     connectionRead.current = pending;

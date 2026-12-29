@@ -101,7 +101,8 @@ const originalKey=process.env.SARVAM_API_KEY;
 const originalModel=process.env.SARVAM_MODEL;
 const originalV2Model=process.env.KARMA_V2_PLANNER_MODEL;
 const personal={apiKey:'fixture-openrouter',model:'fixture-model'};
-const scene={screen:'assistant',timeZone:'UTC',selectedTaskId:'private-scene-id'};
+// Synthetic account-local snapshot fixture, explicitly attested as synced.
+const scene={screen:'assistant',timeZone:'UTC',selectedTaskId:'private-scene-id',taskStateChecked:true,pendingSyncCount:0};
 const response=(message)=>Response.json({choices:[{message,finish_reason:message.tool_calls?'tool_calls':'stop'}]});
 const toolCall=(name,args)=>({id:'call-1',type:'function',function:{name,arguments:JSON.stringify(args)}});
 function reset(){fixture.allowDurable=false;fixture.allowAutoplay=false;fixture.savedPlans=[];fixture.begun=[];fixture.finished=[];fixture.reads=[];fixture.workflowCancellationCalls=[];fixture.workflowCancellationOutcome=null;fixture.workflowResumeOutcome={requestId:'abcdefgh',status:'COMMITTED',resumed:true,message:'Recorded.'};fixture.allowCreate=false;fixture.allowComplete=false;fixture.allowHabit=false;fixture.completingTitle='';fixture.ambiguousCompleteQuery=null;fixture.ambiguousHabitQuery=null;fixture.searchResultTitleOverride=null;fixture.searchResultOverride=null;fixture.searchRepeatDaysOverride=null;fixture.allowCopy=false;fixture.allowToggle=false;process.env.SARVAM_API_KEY='fixture-sarvam';process.env.SARVAM_MODEL='fixture-sarvam-model';delete process.env.KARMA_V2_PLANNER_MODEL;}
@@ -864,6 +865,7 @@ for (const reject of [false,true]) test(`authenticated V2 route ${reject?'reject
         reviewCalls++;
         const reviewed=JSON.parse(body.state);
         assert.equal(reviewed.originalRequest,request);
+        if(body.questions.reply_grounding){assert.ok(reject);assert.equal(reviewed.firstTurnDecision.action,"CLARIFY");assert.deepEqual(fixture.reads,[]);return fixturePrismReply();}
         assert.equal(reviewed.plan.steps[0].input.title,title);
         assert.match(reviewed.context.trustedLocalDate,/^\d{4}-\d{2}-\d{2}$/);
         assert.deepEqual(fixture.reads,[]);
@@ -903,9 +905,9 @@ for (const reject of [false,true]) test(`authenticated V2 route ${reject?'reject
     assert.equal(post.status,200,JSON.stringify(result));
     assert.equal(fixture.routeAdmission.userId,'account-a');
     assert.deepEqual(result.assistantDiagnostics,{provider:'sarvam',planner:'v2'});
-    assert.equal(reviewCalls,1);
+    assert.equal(reviewCalls,reject?2:1);
     assert.equal(calls,reject?2:1);
-    if(reject){assert.equal(result.reply,'Which date?');assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);}
+    if(reject){assert.equal(result.reply,'Which date? Please include your complete corrected request in the next message.');assert.equal(result.clarificationId,undefined);assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);}
     else {assert.equal(result.issue,undefined,JSON.stringify(result));assert.equal(fixture.reads.length,1);assert.equal(fixture.reads[0].args.title,title);assert.equal(fixture.reads[0].args.scheduledDate,date);assert.ok(result.toolResults.some(item=>item.tool==='create_task'&&item.logId));}
   } finally {if(oldV2===undefined)delete process.env.KARMA_ASSISTANT_V2;else process.env.KARMA_ASSISTANT_V2=oldV2;}
 });
@@ -926,7 +928,8 @@ test("authenticated V2 saves only the reviewed mixed-plan domains for durable de
       if(String(url).endsWith('/v2/systemone')) {
         reviewCalls++;
         const reviewed=JSON.parse(JSON.parse(init.body).state);
-        assert.deepEqual(reviewed.context.scene.contextDomains,['application']);
+        assert.equal(reviewed.context.scene,undefined,'Prism receives the reviewed scoped metadata, not a raw scene');
+        assert.deepEqual(reviewed.context.capabilityMetadata.map(item=>item.id),steps.map(s=>s.capabilityId));
         assert.deepEqual(reviewed.plan.steps.map(s=>s.capabilityId),steps.map(s=>s.capabilityId));
         return fixturePrismReview();
       }
@@ -1169,7 +1172,7 @@ for(const repeated of [false,true])test("authenticated V2 first-turn reply revie
       if(String(url).endsWith('/v2/systemone')){
         reviewCalls++;assert.ok(body.questions.reply_grounding);
         assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
-        return fixturePrismReply('evaded_supported_request');
+        return fixturePrismReply(reviewCalls===1||repeated?'evaded_supported_request':'acceptable');
       }
       plannerCalls++;
       return strictResponse({tool_calls:[toolCall('execute_workflow_plan',(plannerCalls===1||repeated)
@@ -1177,11 +1180,11 @@ for(const repeated of [false,true])test("authenticated V2 first-turn reply revie
     };
     const post=await interactivePost(new Request('https://example.invalid/api/assistant/chat',{method:'POST',
       headers:{'Content-Type':'application/json','X-Karma-Account':'account-a'},body:JSON.stringify({
-        message:'Create a task named Gym.',scene,history:[],requestId:'request-v2-evasive-reply'})}));
+        message:'Create a task named Gym on either Monday or Tuesday; ask me which day.',scene,history:[],requestId:'request-v2-evasive-reply'})}));
     const result=await post.json();
     assert.equal(post.status,200,JSON.stringify(result));
-    if(repeated)assert.equal(result.issue,'semantic-reply-review-rejected');else assert.equal(result.reply,'Which day should Gym be on?');
-    assert.equal(plannerCalls,2);assert.equal(reviewCalls,repeated?2:1);
+    if(repeated)assert.equal(result.issue,'semantic-reply-review-rejected');else assert.equal(result.reply,'Which day should Gym be on? Please include your complete corrected request in the next message.');assert.equal(result.clarificationId,undefined);
+    assert.equal(plannerCalls,2);assert.equal(reviewCalls,2);
     assert.deepEqual(fixture.reads,[]);assert.deepEqual(fixture.savedPlans,[]);
   } finally {if(oldV2===undefined)delete process.env.KARMA_ASSISTANT_V2;else process.env.KARMA_ASSISTANT_V2=oldV2;}
 });

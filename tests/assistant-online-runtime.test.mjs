@@ -15,7 +15,7 @@ const now = new Date(2026, 11, 19, 14, 30);
 const clean = { pendingCount: 0, conflicts: [] };
 function setup(message = "what are my tasks?") {
   const abort = new AbortController();
-  const input = {userId: "account-a", requestId: "request-001", message, history: [], screen: "overview", availableFrom: "09:00", availableUntil: "18:00", signal: abort.signal};
+  const input = {userId: "account-a", requestId: "request-001", message, v2PlannerEnabled: false, history: [], screen: "overview", availableFrom: "09:00", availableUntil: "18:00", signal: abort.signal};
   const calls = [];
   const adapters = {activeAccount: () => "account-a", readSync: async uid => { calls.push(["read", uid]); return clean; },
     synchronize: async uid => { calls.push(["sync", uid]); return clean; }, onDispatch: () => calls.push(["dispatch"]),
@@ -153,4 +153,115 @@ test("whitespace reply cannot authorize a pending device effect", () => {
   assert.equal(decoded.pendingDeviceAction, undefined);
   assert.ok(decoded.issue);
   assert.ok(decoded.reply.trim());
+});
+
+test("V2 checks outbox metadata independent of language and does not sync a clean account", async () => {
+  for (const text of ["ए टास्क जिम को टियर ए बना दो", "এই কাজটা বদলে দাও", "explain a tree"]) {
+    const {input, adapters, calls} = setup(text);
+    input.v2PlannerEnabled = true;
+    assert.equal((await sendOnlineAssistantRequest(input, adapters)).kind, "response");
+    assert.deepEqual(calls.map(c => c[0]), ["read", "read", "dispatch", "fetch"]);
+    const body = JSON.parse(calls.at(-1)[2].body);
+    assert.equal(body.scene.pendingSyncCount, 0);
+    assert.equal(body.scene.taskStateChecked, true);
+    assert.equal(Object.hasOwn(body, "v2PlannerEnabled"), false);
+    assert.equal(body.requireV2, true);
+  }
+});
+test("V2 reports only truthful metadata and allows unrelated or sync-resolution turns to dispatch", async () => {
+  for (const invalid of [{pendingCount: NaN, conflicts: []}, {pendingCount: -1, conflicts: []}, {pendingCount: 0, conflicts: -1}]) {
+    const {input, adapters, calls} = setup("मेरे जिम का टियर बदलो");
+    input.v2PlannerEnabled = true;
+    adapters.readSync = async () => invalid;
+    assert.equal((await sendOnlineAssistantRequest(input, adapters)).kind, "response");
+    const {scene} = JSON.parse(calls.at(-1)[2].body);
+    assert.equal(Object.hasOwn(scene, "taskStateChecked"), false);
+    assert.equal(Object.hasOwn(scene, "pendingSyncCount"), false);
+  }
+  const {input, adapters, calls} = setup("मेरे जिम का टियर बदलो");
+  input.v2PlannerEnabled = true;
+  let count = 0;
+  adapters.readSync = async () => ++count === 1 ? clean : {pendingCount: 1, conflicts: [{}]};
+  adapters.synchronize = async () => ({pendingCount: 1, conflicts: [{}]});
+  assert.equal((await sendOnlineAssistantRequest(input, adapters)).kind, "response");
+  const dirty = JSON.parse(calls.at(-1)[2].body).scene;
+  assert.equal(dirty.taskStateChecked, true);
+  assert.equal(dirty.pendingSyncCount, 1);
+  const unbound = setup("मेरे जिम का टियर बदलो");
+  unbound.input.v2PlannerEnabled = true;
+  unbound.adapters.activeAccount = () => null;
+  assert.equal((await sendOnlineAssistantRequest(unbound.input, unbound.adapters)).kind, "response");
+  const {scene} = JSON.parse(unbound.calls.at(-1)[2].body);
+  assert.equal(Object.hasOwn(scene, "taskStateChecked"), false);
+  assert.equal(Object.hasOwn(scene, "pendingSyncCount"), false);
+});
+test("unknown planner mode cannot bypass legacy sync protection, but authenticated V2 refresh can permit dirty inspection", async () => {
+  for (const [mode, expected] of [[undefined,"blocked"], [false,"blocked"], [true,"response"]]) {
+    const {input, adapters, calls} = setup("resolve my sync conflict");
+    delete input.v2PlannerEnabled;
+    adapters.readSync = async () => {calls.push(["read"]); return {pendingCount:1, conflicts:[{}]};};
+    adapters.readPlannerMode = async () => {calls.push(["mode"]); return mode;};
+    assert.equal((await sendOnlineAssistantRequest(input, adapters)).kind, expected);
+    assert.deepEqual(calls.map(c => c[0]), expected==="response" ? ["read","read","mode","dispatch","fetch"] : ["read","read","mode"]);
+    if(expected==="response"){
+      const {scene} = JSON.parse(calls.at(-1)[2].body);
+      assert.equal(scene.taskStateChecked, true);
+      assert.equal(scene.pendingSyncCount, 1);
+      assert.equal(JSON.parse(calls.at(-1)[2].body).requireV2,true);
+    }
+  }
+  const dirty = setup("ए टास्क जिम को टियर ए बना दो");
+  delete dirty.input.v2PlannerEnabled;
+  dirty.adapters.readSync = async () => ({pendingCount:1, conflicts:[]});
+  dirty.adapters.synchronize = async () => ({pendingCount:1, conflicts:[]});
+  assert.equal((await sendOnlineAssistantRequest(dirty.input, dirty.adapters)).kind, "blocked");
+  const unavailable = setup("explain a tree");
+  delete unavailable.input.v2PlannerEnabled;
+  unavailable.adapters.readSync = async () => {throw Error("metadata unavailable");};
+  assert.equal((await sendOnlineAssistantRequest(unavailable.input, unavailable.adapters)).kind, "blocked");
+  const cleanUnknown = setup("অসমীয়া মূল অনুৰোধ");
+  delete cleanUnknown.input.v2PlannerEnabled;
+  assert.equal((await sendOnlineAssistantRequest(cleanUnknown.input, cleanUnknown.adapters)).kind, "response");
+  assert.deepEqual(cleanUnknown.calls.map(c=>c[0]),["read","read","dispatch","fetch"]);
+  assert.equal(Object.hasOwn(JSON.parse(cleanUnknown.calls.at(-1)[2].body),"requireV2"),false);
+});
+
+test("V2 account epoch transition blocks even when the original account returns", async () => {
+  const {input, adapters, calls} = setup("अपना काम बताओ");
+  input.v2PlannerEnabled = true;
+  let epoch = 1;
+  adapters.activeEpoch = () => epoch;
+  adapters.readSync = async () => { epoch++; return clean; };
+  assert.equal((await sendOnlineAssistantRequest(input, adapters)).kind, "blocked");
+  assert.equal(calls.length, 0);
+});
+test("interactive conversation and continuation fields travel exactly once without altering the utterance", async () => {
+  const {input, adapters, calls} = setup("केवल बुधवार");
+  input.v2PlannerEnabled = true;
+  input.conversationId = "conversation-abc";
+  input.clarificationId = "a".repeat(64);
+  await sendOnlineAssistantRequest(input, adapters);
+  const body = JSON.parse(calls.at(-1)[2].body);
+  assert.equal(body.message, input.message);
+  assert.equal(body.conversationId, input.conversationId);
+  assert.equal(body.clarificationId, input.clarificationId);
+  const noConversation = setup("केवल बुधवार");
+  noConversation.input.clarificationId = input.clarificationId;
+  await sendOnlineAssistantRequest(noConversation.input, noConversation.adapters);
+  assert.equal(Object.hasOwn(JSON.parse(noConversation.calls.at(-1)[2].body), "clarificationId"), false);
+});
+
+test("clarification handles require exact live account, epoch, chat and prior assistant response", async () => {
+  const {readClientClarification, consumeClientClarification} = await import("../src/lib/assistant/clarificationClient.ts");
+  const scope = {accountId:"acct",conversationId:"conversation-abc",epoch:1,requestId:"question-id"};
+  const now = Date.parse("2030-01-01T12:00:00Z"), id = "c".repeat(64);
+  const pending = readClientClarification({clarificationId:id,clarificationExpiresAt:new Date(now+30000).toISOString()},scope,now);
+  assert.equal(consumeClientClarification(pending,scope,now),id);
+  for (const mismatch of [{accountId:"other"},{conversationId:"conversation-def"},{epoch:2},{requestId:"new-answer"}]){
+    assert.equal(consumeClientClarification(pending,{...scope,...mismatch},now),undefined);
+  }
+  assert.equal(consumeClientClarification(pending,scope,now+30000),undefined);
+  assert.equal(consumeClientClarification(null,scope,now),undefined);
+  assert.equal(readClientClarification({clarificationId:"invalid",clarificationExpiresAt:new Date(now+30000).toISOString()},scope,now),null);
+  assert.equal(readClientClarification({clarificationId:id,clarificationExpiresAt:new Date(now+86400000).toISOString()},scope,now),null);
 });

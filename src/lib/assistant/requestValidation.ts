@@ -1,5 +1,6 @@
 import { ASSISTANT_HISTORY_MAX_MESSAGES, ASSISTANT_MESSAGE_MAX_LENGTH } from "./chatLimits";
 import { isSaarasLanguage } from "./sarvamLanguage";
+import { validClarificationId, validConversationId } from "./v2Clarification";
 
 // Nine prior turns plus a 5k current message can contain up to 50k characters;
 // reserve up to four UTF-8 bytes per character and a small JSON envelope.
@@ -8,6 +9,10 @@ export const ASSISTANT_REQUEST_MAX_BYTES = 220_000;
 export interface ValidatedAssistantRequest {
   message: string;
   requestId: string;
+  /** Restrictive mode assertion only; never selects or enables a planner. */
+  requireV2?: true;
+  conversationId?: string;
+  clarificationId?: string;
   history: Array<{ role: "user" | "assistant"; content: string }>;
   scene?: unknown;
   startBefore?: number;
@@ -56,6 +61,13 @@ export function validateAssistantRequest(rawBody: string): AssistantRequestValid
   if (typeof record.requestId !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(record.requestId)) {
     return { valid: false, status: 400, error: "Assistant request ID is invalid." };
   }
+  if (record.requireV2 !== undefined && record.requireV2 !== true) {
+    return { valid: false, status: 400, error: "Invalid V2 planner requirement." };
+  }
+  if (record.conversationId !== undefined && !validConversationId(record.conversationId) ||
+      record.clarificationId !== undefined && (!validClarificationId(record.clarificationId) || !validConversationId(record.conversationId))) {
+    return { valid: false, status: 400, error: "Assistant clarification or conversation ID is invalid." };
+  }
   if (record.startBefore !== undefined && (typeof record.startBefore !== "number" || !Number.isSafeInteger(record.startBefore) || record.startBefore <= 0)) {
     return { valid: false, status: 400, error: "Assistant request deadline is invalid." };
   }
@@ -81,6 +93,9 @@ export function validateAssistantRequest(rawBody: string): AssistantRequestValid
   }
   return { valid: true, value: { message: record.message, requestId: record.requestId,
     history: history as ValidatedAssistantRequest["history"], scene: record.scene, attachment,
+    ...(record.requireV2 === true ? { requireV2: true as const } : {}),
+    ...(validConversationId(record.conversationId) ? { conversationId: record.conversationId } : {}),
+    ...(validClarificationId(record.clarificationId) ? { clarificationId: record.clarificationId } : {}),
     ...((record.backgroundPurpose === "completion-plan-v1" || record.backgroundPurpose === "action-plan-v1") ? { backgroundPurpose: record.backgroundPurpose } : {}),
     ...(record.recoverAnswer === true ? { recoverAnswer: true as const } : {}),
     ...(typeof record.sourceLanguageCode === "string" ? { sourceLanguageCode: record.sourceLanguageCode } : {}),

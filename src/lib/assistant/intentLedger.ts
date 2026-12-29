@@ -1,4 +1,5 @@
 import type { ValidatedWorkflowPlan, WorkflowPlanStep } from "./workflowPlan";
+import type { BoundV2Clarification } from "./v2Clarification";
 
 function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value) &&
@@ -11,7 +12,7 @@ function actualReference(value: unknown): string | null {
   return value.$result.stepId;
 }
 /** Structural evidence only; the ledger never supplies permission or semantic authorization. */
-export function validateV2IntentLedger(ledger: unknown, plan: ValidatedWorkflowPlan, originalRequest: string):
+export function validateV2IntentLedger(ledger: unknown, plan: ValidatedWorkflowPlan, originalRequest: string, boundClarification?: BoundV2Clarification):
   { valid: true } | { valid: false; error: string } {
   const fail = (error: string) => ({ valid: false as const, error });
   if (!exact(ledger, ["requested", "prerequisites"]) || !Array.isArray(ledger.requested) ||
@@ -28,9 +29,17 @@ export function validateV2IntentLedger(ledger: unknown, plan: ValidatedWorkflowP
   };
   const source = originalRequest.normalize("NFC");
   for (const entry of ledger.requested) {
-    if (!exact(entry, ["id", "capabilityId", "evidenceQuote", "stepId"]) || !identifier(entry.id) || requested.has(entry.id) ||
+    if (!exact(entry, ["id", "capabilityId", "evidenceQuote", "stepId", ...(boundClarification ? ["priorEvidenceQuote"] : [])]) ||
+        !identifier(entry.id) || requested.has(entry.id) ||
         typeof entry.evidenceQuote !== "string" || !entry.evidenceQuote.trim() || entry.evidenceQuote.length > 500 ||
         !source.includes(entry.evidenceQuote.normalize("NFC")) || !claim(entry.stepId)) return fail("Each requested operation needs a unique step and a literal quote from the latest user request.");
+    // Prior evidence is available only for a claimed server continuation and
+    // must be quoted separately. A quote from assistant prose/history can
+    // never serve as evidence. Semantic review still verifies the relationship.
+    if (boundClarification && (typeof entry.priorEvidenceQuote !== "string" || !entry.priorEvidenceQuote.trim() ||
+        entry.priorEvidenceQuote.length > 500 || !boundClarification.priorRequest.normalize("NFC").includes(entry.priorEvidenceQuote.normalize("NFC")))) {
+      return fail("Each continued operation requires a separate literal quote from its bound prior user request.");
+    }
     const step = byStep.get(entry.stepId)!.step;
     if (entry.capabilityId !== step.capabilityId || step.capability.id !== step.capabilityId) return fail("A requested ledger capability does not match its registered plan step.");
     requested.set(entry.id, entry.stepId);

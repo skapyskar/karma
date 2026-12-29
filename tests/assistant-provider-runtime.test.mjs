@@ -20,7 +20,8 @@ const { LOCAL_ASSISTANT_CAPABILITIES } = await jiti.import("../src/lib/assistant
 const realFetch = globalThis.fetch;
 const oldEnv = Object.fromEntries(["AI_PROVIDER", "AI_API_KEY", "AI_MODEL", "SARVAM_API_KEY", "SARVAM_MODEL", "KARMA_ASSISTANT_V2", "KARMA_V2_PLANNER_MODEL"].map(key => [key, process.env[key]]));
 const personal = { apiKey: "synthetic-only", model: "openrouter/free" };
-const scene = { screen: "assistant", timeZone: "UTC" };
+// Synthetic account-local snapshot fixture, explicitly attested as synced.
+const scene = { screen: "assistant", timeZone: "UTC", taskStateChecked: true, pendingSyncCount: 0 };
 const completion = message => Response.json({ choices: [{ message }] });
 const fixtureLedger = (plan, evidenceQuote) => ({
   requested: plan.steps.map((step, index) => ({ id: `intent-${index + 1}`, capabilityId: step.capabilityId, evidenceQuote, stepId: step.id })),
@@ -64,9 +65,14 @@ async function runAssistantTurn(...args) {
       const body = JSON.parse(init.body);
       if (body.questions?.reply_grounding) {
         const state = JSON.parse(body.state);
-        assert.deepEqual(state.trustedContext.completedReads, []);
-        assert.deepEqual(state.trustedContext.effectReceipts, []);
-        assert.equal(state.trustedContext.effectsDispatched, 0);
+        if (state.reviewPhase === "post-read") {
+          assert.ok(Array.isArray(state.completedReads) && state.completedReads.length > 0);
+          assert.equal(state.trustedContext.effectsDispatched, 0);
+        } else {
+          assert.deepEqual(state.trustedContext.completedReads, []);
+          assert.deepEqual(state.trustedContext.effectReceipts, []);
+          assert.equal(state.trustedContext.effectsDispatched, 0);
+        }
         return replyReviewFixture(body);
       }
     }
@@ -83,7 +89,7 @@ function strictPlanner(body) {
   assert.equal(body.tools, undefined);
   assert.equal(body.tool_choice, undefined);
   assert.equal(body.parallel_tool_calls, undefined);
-  assert.equal(body.reasoning_effort, "low");
+  assert.equal(body.reasoning_effort, body.model === "sarvam-105b" ? null : "low");
   assert.equal(body.temperature, 0.2);
   assert.equal(body.max_tokens, 4096);
   return body.response_format.json_schema;
@@ -1065,7 +1071,7 @@ test("V2 corrects a rejected plan once with bounded escaped evidence and no effe
   assert.equal(creates, 0);
   assert.equal(bodies.length, 2, "only one bounded correction");
   assert.deepEqual(bodies.map(entry => entry.creates), [0, 0]);
-  assert.deepEqual(bodies.map(entry => entry.body.reasoning_effort), ["low", null]);
+  assert.deepEqual(bodies.map(entry => entry.body.reasoning_effort), [null, null]);
   assert.deepEqual(bodies.map(entry => entry.body.max_tokens), [4096, 4096]);
   assert.equal(reviewed.steps.length, 1);
   assert.equal(reviewed.steps[0].input.plannedStartTime, requestedStart);
@@ -1209,7 +1215,7 @@ test("a Prism-approved V2 READ plan enters the durable workflow executor", async
   assert.equal(result.reply, "Online assistance is enabled.");
   assert.equal(result.toolResults.some(item => item.tool === "get_assistant_settings" && item.ok), true);
   assert.equal(calls, 3);
-  assert.deepEqual(plannerEfforts, ["low", "low"]);
+  assert.deepEqual(plannerEfforts, [null, null]);
 });
 
 test("final replies strip internal conversation wrappers and opaque task identifiers", () => {
@@ -1860,4 +1866,88 @@ test('timezone and date-override requests expose the full-profile preview in Eng
  const proposedProfile={...currentProfile,timeZone:'Asia/Kolkata'};
  const out=finalTextReply('Updated.',[{tool:'propose_availability_profile_update',ok:true,result:{availabilityProfileProposal:{expectedProfile:currentProfile,currentProfile,proposedProfile}}}]);
  assert.match(out.reply,/confirm the complete availability profile/i);
+});
+
+for (const reject of [false, true]) test("V2 post-read answer " + (reject ? "rejects invented state without replay" : "grounds text in its completed scoped read"), async () => {
+  process.env.KARMA_ASSISTANT_V2 = "true";
+  process.env.SARVAM_MODEL = "sarvam-105b";
+  process.env.SARVAM_API_KEY = "synthetic-sarvam";
+  const request = "Read my assistant settings";
+  let reads = 0, plannerCalls = 0, planReviews = 0, replyReviews = 0;
+  db.assistantSettings = { findUnique: async () => {
+    reads++;
+    return { aiChatProvider: "sarvam", onlineEnabled: true, autoPlayAssistantReplies: false,
+      memoryEnabled: false, memoryAutoVersion: 1, sessionSyncEnabled: false };
+  } };
+  const answer = reject ? "Online assistance is disabled." : "Online assistance is enabled.";
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (String(url).endsWith("/v2/systemone")) {
+      if (body.questions.reply_grounding) {
+        replyReviews++;
+        const state = JSON.parse(body.state);
+        assert.equal(state.reviewPhase, "post-read");
+        assert.equal(state.completedReads.length, 1);
+        assert.equal(state.completedReads[0].capabilityId, "assistant.settings.read");
+        assert.equal(state.completedReads[0].result.onlineEnabled, true);
+        return replyReviewFixture(body, reject ? "fabricated_state_or_effect" : "acceptable");
+      }
+      planReviews++;
+      assert.equal(reads, 0);
+      return prismApproved();
+    }
+    plannerCalls++;
+    if (plannerCalls > 1) return strictCompletion({ tool_calls: [toolCall("execute_workflow_plan", { action: "ANSWER", answer })] });
+    return strictCompletion({ tool_calls: [toolCall("execute_workflow_plan", { action: "READ", plan: {
+      version: 1, objective: request, userConstraints: [], constraints: { maxSteps: 8, validateAllBeforeExecution: true },
+      steps: [{ id: "read", capabilityId: "assistant.settings.read", input: {}, dependsOn: [] }],
+    } })] }, request);
+  };
+  const result = await actualRunAssistantTurn("account", request, scene, [], undefined, undefined, undefined, [], undefined, undefined, "sarvam");
+  assert.equal(planReviews, 1);
+  assert.equal(reads, 1);
+  assert.equal(plannerCalls, 2);
+  assert.equal(replyReviews, 1);
+  if (reject) {
+    assert.equal(result.issue, "semantic-reply-review-rejected");
+    assert.notEqual(result.reply, answer);
+  } else assert.equal(result.reply, answer);
+});
+
+for (const freshScene of [{ ...scene, taskStateChecked: undefined }, { ...scene, pendingSyncCount: 1 }]) test("V2 task-state plan fails closed without clean verified snapshot", async () => {
+  process.env.KARMA_ASSISTANT_V2 = "true";
+  process.env.SARVAM_MODEL = "sarvam-105b";
+  process.env.SARVAM_API_KEY = "synthetic-sarvam";
+  const request = "Show my tasks";
+  let reads = 0, calls = 0;
+  db.task.findMany = async () => { reads++; return []; };
+  globalThis.fetch = async (url) => {
+    calls++;
+    assert.equal(url, "https://api.sarvam.ai/v2/chat/completions");
+    return strictCompletion({ tool_calls: [toolCall("execute_workflow_plan", { action: "READ", plan: {
+      version: 1, objective: request, userConstraints: [], constraints: { maxSteps: 8, validateAllBeforeExecution: true },
+      steps: [{ id: "read", capabilityId: "tasks.search", input: { list: "all" }, dependsOn: [] }],
+    } })] }, request);
+  };
+  const result = await actualRunAssistantTurn("account", request, freshScene, [], undefined, undefined, undefined, [], undefined, undefined, "sarvam");
+  assert.equal(result.issue, "task-state-unverified");
+  assert.equal(result.plannerStage, "admission");
+  assert.equal(calls, 1);
+  assert.equal(reads, 0);
+  assert.deepEqual(result.toolResults, []);
+});
+
+test("V2 expired claimed clarification fails closed rather than treating a partial reply as a fresh request", async () => {
+  process.env.KARMA_ASSISTANT_V2 = "true";
+  process.env.SARVAM_MODEL = "sarvam-105b";
+  process.env.SARVAM_API_KEY = "synthetic-sarvam";
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw new Error("Unexpected provider call"); };
+  const result = await actualRunAssistantTurn("account", "Wednesday", scene, [], undefined, undefined, undefined, [], undefined, undefined, "sarvam", {
+    boundClarification: { priorRequest: "Create a gym task either Wednesday or Thursday.", question: "Which day?",
+      priorTurnId: "prior-turn", sessionId: "session", expiresAt: "2000-01-01T00:00:00.000Z" },
+  });
+  assert.equal(result.issue, "pending-context-unavailable");
+  assert.equal(calls, 0);
+  assert.deepEqual(result.toolResults, []);
 });

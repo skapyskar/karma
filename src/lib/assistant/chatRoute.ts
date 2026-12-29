@@ -18,6 +18,8 @@ import { beginAssistantWorkflow, classifyAssistantWorkflowOutcome, transitionAss
 import { assistantAdmissionIssue, AssistantAdmissionExpired, ASSISTANT_SERVER_BUDGET_MS } from "@/lib/assistant/requestDeadline";
 import { validateWeeklyAvailabilityProfile } from "@/lib/assistant/weeklyAvailability";
 import { assistantV2Enabled } from "./sarvamConfig";
+import { clarificationTokenHash, makePendingV2Clarification, type BoundV2Clarification } from "./v2Clarification";
+import { admitV2ConversationTurn, persistV2ConversationClarification } from "./v2ClarificationStore";
 
 /** Dedicated route wrappers select the mode; body and headers cannot enable tools. */
 export async function handleAssistantChat(req: NextRequest, mode: "interactive" | "background-text") {
@@ -49,6 +51,9 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
   const rawBody = await req.text().catch(() => "");
   const parsed = validateAssistantRequest(rawBody);
   if (!parsed.valid) return NextResponse.json({ error: parsed.error }, { status: parsed.status });
+  if (textOnly && (parsed.value.requireV2 || parsed.value.conversationId || parsed.value.clarificationId)) {
+    return NextResponse.json({ error: "V2 planner requirements and clarification continuation are available only in interactive chat." }, { status: 400 });
+  }
   const completionPlan = parsed.value.backgroundPurpose === "completion-plan-v1";
   const actionPlan = parsed.value.backgroundPurpose === ACTION_PLAN_PROTOCOL;
   const backgroundMode = actionPlan ? ACTION_PLAN_PROTOCOL : completionPlan ? "completion-plan-v1" : "background-text-v1";
@@ -93,9 +98,15 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
     return NextResponse.json({ error: "Could not verify your online AI setting. No request was sent.", issue: "settings-unavailable" }, { status: 503 });
   }
 
+  const v2PlannerEnabled = !textOnly && assistantV2Enabled(selectedChatProvider, auth.user.id);
+  if (parsed.value.requireV2 && !v2PlannerEnabled) {
+    return NextResponse.json({ error: "The online planner changed before this request could be sent. Refresh Assistant settings and try again.", issue: "planner-mode-changed" }, { status: 409 });
+  }
+  if (parsed.value.clarificationId && (!v2PlannerEnabled || parsed.value.attachment)) {
+    return NextResponse.json({ error: "This clarification cannot be continued in the current chat mode. Please restate the complete request.", issue: "clarification-unavailable" }, { status: 409 });
+  }
   let savedPreferences: Array<{ id: string; content: string; scope: string }> = [];
   try {
-    const v2PlannerEnabled = assistantV2Enabled(selectedChatProvider);
     // V2 lets the planner interpret relevance from the consented preference
     // subset; legacy domain regexes must not route memory into its context.
     const domains = onlineMemoryContextDomains(parsed.value.history, parsed.value.message, v2PlannerEnabled);
@@ -136,36 +147,21 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
     selectedTaskId: typeof inputScene?.selectedTaskId === "string" ? inputScene.selectedTaskId.slice(0, 100) : null,
     activeDate: typeof inputScene?.activeDate === "string" ? inputScene.activeDate.slice(0, 40) : null,
     pendingSyncCount: Number.isSafeInteger(inputScene?.pendingSyncCount) ? inputScene?.pendingSyncCount : undefined,
+    ...(inputScene?.taskStateChecked === true ? { taskStateChecked: true } : {}),
     timeZone,
     availability: availabilityWindows[0] ?? (start < end && end - start <= 86_400_000
       ? { start: new Date(start).toISOString(), end: new Date(end).toISOString() } : undefined),
     availabilityWindows: availabilityWindows.length ? availabilityWindows : undefined,
     availabilityProfile: savedAvailabilityProfile ?? undefined,
   };
-  let pendingIntents: Array<{ accountId: string; turnId: string; planDigest: string; expiresAt: string; question: string }> = [];
   let pendingProposals: Array<{ workflowId: string; requestId: string; status: string; updatedAt: string; planDigest: string; capabilityIds: string[] }> = [];
-  if (!textOnly && assistantV2Enabled(selectedChatProvider)) {
+  if (v2PlannerEnabled) {
     try {
-      const [rows, workflows] = await Promise.all([
-        prisma.assistantWorkflowEvent.findMany({
-          where: { workflow: { userId: auth.user.id }, code: "assistant_v2_pending_intent",
-            createdAt: { gte: new Date(Date.now() - 15 * 60_000) } },
-          select: { detailsJson: true }, orderBy: { createdAt: "desc" }, take: 10,
-        }),
-        prisma.assistantWorkflow.findMany({ where: { userId: auth.user.id,
-          status: { in: ["AWAITING_APPROVAL", "WAITING_DEVICE", "AUTHORIZED", "OUTCOME_UNKNOWN"] },
-          updatedAt: { gte: new Date(Date.now() - 24 * 60 * 60_000) } },
-          select: { id: true, requestId: true, status: true, updatedAt: true, steps: { select: { capabilityId: true } } },
-          orderBy: { updatedAt: "desc" }, take: 5 }),
-      ]);
-      pendingIntents = rows.flatMap(row => {
-        const value = row.detailsJson;
-        if (!value || typeof value !== "object" || Array.isArray(value)) return [];
-        const item = value as Record<string, unknown>;
-        return item.accountId === auth.user.id && typeof item.turnId === "string" && /^[a-f0-9]{64}$/.test(String(item.planDigest)) &&
-          typeof item.expiresAt === "string" && Date.parse(item.expiresAt) > Date.now() && typeof item.question === "string"
-          ? [item as unknown as typeof pendingIntents[number]] : [];
-      }).slice(0, 3);
+      const workflows = await prisma.assistantWorkflow.findMany({ where: { userId: auth.user.id,
+        status: { in: ["AWAITING_APPROVAL", "WAITING_DEVICE", "AUTHORIZED", "OUTCOME_UNKNOWN"] },
+        updatedAt: { gte: new Date(Date.now() - 24 * 60 * 60_000) } },
+        select: { id: true, requestId: true, status: true, updatedAt: true, steps: { select: { capabilityId: true } } },
+        orderBy: { updatedAt: "desc" }, take: 5 });
       if (workflows.length) {
         const planEvents = await prisma.assistantWorkflowEvent.findMany({ where: { workflowId: { in: workflows.map(item => item.id) },
           code: "workflow_plan_validated" }, select: { workflowId: true, detailsJson: true }, orderBy: { createdAt: "desc" } });
@@ -202,7 +198,9 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
   try {
     const begun = await beginAssistantWorkflow({ userId: auth.user.id, requestId: parsed.value.requestId,
       message: parsed.value.attachment ? `${parsed.value.message}\n${parsed.value.attachment.text}` : parsed.value.message,
-      history: parsed.value.history, scene, startBefore: Math.min(parsed.value.startBefore ?? serverDeadline, serverDeadline) });
+      history: parsed.value.history, scene: parsed.value.conversationId ? { ...scene, conversationId: parsed.value.conversationId,
+        ...(parsed.value.clarificationId ? { clarificationHash: clarificationTokenHash(parsed.value.clarificationId) } : {}) } : scene,
+      startBefore: Math.min(parsed.value.startBefore ?? serverDeadline, serverDeadline) });
     if (!begun.created) {
       if (!begun.conflict && begun.workflow.status === "CANCELLED") return NextResponse.json({ error: "This request was cancelled before it could execute.", issue: "request-cancelled", workflowId: begun.workflow.id, status: "CANCELLED" }, { status: 409 });
       return NextResponse.json({ error: begun.conflict ? "This request ID was already used for different assistant input." :
@@ -220,6 +218,34 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
       await transitionAssistantWorkflow(auth.user.id, workflowId, "FAILED", "admission_expired", { issue: "request-expired" });
       return deadlineResponse();
     }
+    let boundClarification: BoundV2Clarification | undefined;
+    if (v2PlannerEnabled && parsed.value.conversationId) {
+      const admitted=await admitV2ConversationTurn({
+        accountId:auth.user.id,sessionId:parsed.value.conversationId,workflowId,
+        currentRequestId:parsed.value.requestId,clarificationId:parsed.value.clarificationId,now:new Date(),
+      });
+      if (!admitted.admitted || parsed.value.clarificationId && (!admitted.boundClarification ||
+          Date.parse(admitted.boundClarification.expiresAt)<=Date.now())) {
+        await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","clarification_unavailable",{issue:"clarification-unavailable"});
+        return NextResponse.json({error:"This clarification expired, was already used, or belongs to another chat. Please restate the complete request.",issue:"clarification-unavailable",workflowId}, {status:409});
+      }
+      const claimed=admitted.boundClarification;
+      if (claimed) {
+        // Security policy must also inspect the server-authored bound context,
+        // without treating it as history-based authorization.
+        const sensitiveContinuation=unsupportedSensitiveRequestReply({message:parsed.value.message,
+          history:[claimed.priorRequest,claimed.question]});
+        if (sensitiveContinuation) {
+          await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","clarification_sensitive_action_blocked",{issue:"sensitive-action-blocked"});
+          return NextResponse.json({error:sensitiveContinuation,issue:"sensitive-action-blocked",workflowId},{status:400});
+        }
+        boundClarification=claimed;
+      }
+      if (assistantAdmissionIssue(parsed.value.startBefore) || req.signal.aborted || Date.now() >= serverDeadline) {
+        await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","admission_expired",{issue:"request-expired"});
+        return deadlineResponse();
+      }
+    }
     mark("providerStartedMs");
     const serverTimeout = AbortSignal.timeout(Math.max(1, serverDeadline - Date.now()));
     const response = textOnly ? await runBackgroundTextTurn(parsed.value.message, personal, AbortSignal.any([req.signal, serverTimeout]), parsed.value.history, actionPlan ? ACTION_PLAN_PROTOCOL : completionPlan, selectedChatProvider) : await runAssistantTurn(
@@ -227,7 +253,8 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
       parsed.value.requestId, savedPreferences, workflowId,
       parsed.value.attachment,
       selectedChatProvider,
-      { semanticDiscovery: true, pendingIntents, pendingProposals,
+      { semanticDiscovery: true, pendingIntents: [], pendingProposals,
+        ...(boundClarification && { boundClarification }),
         ...(parsed.value.sourceLanguageCode && { sourceLanguageCode: parsed.value.sourceLanguageCode }) },
     );
     mark("providerFinishedMs");
@@ -237,13 +264,32 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
     }
     const outcome = classifyAssistantWorkflowOutcome(response);
     const { pendingIntent, ...publicResponse } = response;
-    if (pendingIntent && workflowId) {
+    let clarification: { clarificationId:string; clarificationExpiresAt:string } | undefined;
+    if (pendingIntent && v2PlannerEnabled && workflowId && parsed.value.conversationId &&
+        !parsed.value.attachment && !boundClarification && outcome.state === "COMPLETED" &&
+        !response.toolResults.length && response.reply===pendingIntent.question && !req.signal.aborted && !serverTimeout.aborted) {
       try {
-        await prisma.assistantWorkflowEvent.create({ data: { workflowId, state: "EXECUTING", code: "assistant_v2_pending_intent", detailsJson: pendingIntent } });
+        const prepared=makePendingV2Clarification({accountId:auth.user.id,sessionId:parsed.value.conversationId,
+          priorTurnId:parsed.value.requestId,priorRequest:parsed.value.message,pending:pendingIntent,now:new Date()});
+        if (!prepared) throw new Error("invalid clarification");
+        const saved=await persistV2ConversationClarification({accountId:auth.user.id,sessionId:parsed.value.conversationId,
+          workflowId,details:{...prepared.details}});
+        if (!saved) {
+          await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","clarification_superseded",{issue:"clarification-unavailable"});
+          return NextResponse.json({error:"A newer turn replaced this clarification. Please restate the complete request if needed.",issue:"clarification-unavailable",workflowId},{status:409});
+        }
+        clarification={clarificationId:prepared.clarificationId,clarificationExpiresAt:prepared.clarificationExpiresAt};
       } catch {
-        await transitionAssistantWorkflow(auth.user.id, workflowId, "FAILED", "pending_intent_persistence_failed", { issue: "pending-context-unavailable" });
-        return NextResponse.json({ error: "Karma could not save this clarification safely. Please ask again.", issue: "pending-context-unavailable" }, { status: 503 });
+        await transitionAssistantWorkflow(auth.user.id,workflowId,"FAILED","pending_intent_persistence_failed",{issue:"pending-context-unavailable"});
+        return NextResponse.json({error:"Karma could not save this clarification safely. Please ask again.",issue:"pending-context-unavailable"},{status:503});
       }
+    } else if (pendingIntent && v2PlannerEnabled) {
+      // Old clients, an attached document or a second unresolved
+      // continuation lack a verified complete original snapshot. Ask for
+      // a new full request instead of silently replaying partial answers.
+      publicResponse.reply += parsed.value.sourceLanguageCode === "hi-IN" || /[\u0900-\u097f]/u.test(parsed.value.message)
+        ? " कृपया अगला संदेश पूरा अनुरोध दोबारा लिखकर भेजें।"
+        : " Please include your complete corrected request in the next message.";
     }
     const recovery = recoverAnswer && outcome.state === "COMPLETED" ? makeBackgroundAnswer(parsed.value.requestId, response, Date.now()) : null;
     const recorded = await transitionAssistantWorkflow(auth.user.id, workflowId, outcome.state, "provider_turn_finished",
@@ -255,10 +301,11 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
     // Fixed route metadata records the selected provider and actual planner
     // branch, not the provider's raw model response or request data.
     const assistantDiagnostics = { provider: selectedChatProvider,
-      planner: textOnly ? "background" : assistantV2Enabled(selectedChatProvider) ? "v2" : "legacy" };
+      planner: textOnly ? "background" : v2PlannerEnabled ? "v2" : "legacy" };
     console.info(JSON.stringify({ event: "assistant.turn.timing", requestId: parsed.value.requestId,
       historyMessages: parsed.value.history.length, ...assistantDiagnostics, ...timing, status: workflow?.status ?? outcome.state, issue: outcome.summary.issue }));
-    return NextResponse.json({ success: true, ...(textOnly && { mode: backgroundMode, requestId: parsed.value.requestId }), ...publicResponse, assistantDiagnostics, workflowId, workflowStatus: workflow?.status ?? outcome.state, toolResults }, textOnly ? { headers: { "Cache-Control": "private, no-store" } } : undefined);
+    return NextResponse.json({ success: true, ...(textOnly && { mode: backgroundMode, requestId: parsed.value.requestId }), ...publicResponse, ...(clarification && { ...clarification }), assistantDiagnostics, workflowId, workflowStatus: workflow?.status ?? outcome.state, toolResults },
+      textOnly || clarification ? { headers: { "Cache-Control": "private, no-store" } } : undefined);
   } catch (error) {
     if (error instanceof AssistantAdmissionExpired) return deadlineResponse();
     const lost = activeDeviceLostResponse(error);

@@ -38,6 +38,8 @@ import React, { useCallback, useEffect, useEffectEvent, useMemo, useRef, useStat
 import { Star, Trash2, Copy, ClipboardPaste, Share2, Mic, MicOff, Send, Sparkles, Volume2, X, Play, Paperclip } from "lucide-react";
 import { taskSyncBlocksOnlinePlanning } from "@/lib/assistant/effectiveState";
 import { sendOnlineAssistantRequest } from "@/lib/assistant/onlineRuntime";
+import { shouldUseV2SemanticRouting } from "@/lib/assistant/clientPlannerRouting";
+import { consumeClientClarification, readClientClarification, type ClientClarification } from "@/lib/assistant/clarificationClient";
 import { decodeOnlineAssistantReply } from "@/lib/assistant/onlineReply";
 import { matchesReminderCancelPreview, normalizedReminderTitle, type ReminderCancelPreview } from "@/lib/assistant/reminderCancelPreview";
 import { isContextualTaskTitleQuery, parseRoutineDraftFollowUp } from "@/lib/assistant/contextPolicy";
@@ -1255,6 +1257,18 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   const liveTranscriptRef = useRef("");
   const [speechPaused, setSpeechPaused] = useState(false);
   const [onlineAI, setOnlineAI] = useState(false);
+  const plannerMode = useRef<{accountId: string; v2: boolean} | null>(null);
+  const pendingClarification = useRef<ClientClarification | null>(null);
+  useEffect(() => {
+    plannerMode.current = null;
+    pendingClarification.current = null;
+    return () => { plannerMode.current = null; pendingClarification.current = null; };
+  }, [userId]);
+  const receiveConnectionState = useCallback((enabled: boolean, v2PlannerEnabled?: boolean) => {
+    setOnlineAI(enabled);
+    if (!enabled) pendingClarification.current = null;
+    plannerMode.current = typeof v2PlannerEnabled === "boolean" ? {accountId: userId, v2: v2PlannerEnabled} : null;
+  }, [userId]);
   const [onlineAIError, setOnlineAIError] = useState("");
   const [diagnosticsEnabled, setDiagnosticsEnabled] = useState(false);
   const [diagnosticsAccountId, setDiagnosticsAccountId] = useState(userId);
@@ -1427,6 +1441,10 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     };
     const update = (event: Event) => {
       const detail = (event as CustomEvent<AssistantProviderPreferences>).detail;
+      // Provider selection can change the server rollout mode. Do not reuse a
+      // cached false flag or clarification from the previous provider.
+      plannerMode.current = null;
+      pendingClarification.current = null;
       if (detail) setProviderPreferences(detail);
       else void load();
     };
@@ -1539,6 +1557,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   const activeSessionRef = useRef(sessionId);
   const reminderCancelBusy = useRef(false);
   const setSessionId = useCallback((id: string) => {
+    if (activeSessionRef.current !== id) pendingClarification.current = null;
     activeSessionRef.current = id;
     setSessionIdState(id);
     try { localStorage.setItem(`${storageKey}:active`, id); } catch { /* Selection is still available in memory. */ }
@@ -1546,6 +1565,14 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   const setSessions = useCallback((update: ChatSession[] | ((previous: ChatSession[]) => ChatSession[])) => {
     const next = typeof update === "function" ? update(sessionsRef.current) : update;
     if (next === sessionsRef.current || JSON.stringify(next) === JSON.stringify(sessionsRef.current)) return;
+    const pending = pendingClarification.current;
+    if (pending) {
+      const latest = next.find(session => session.id === pending.conversationId)?.messages.at(-1);
+      if (pending.conversationId !== activeSessionRef.current || latest?.role !== "assistant" ||
+          latest.requestId !== pending.requestId || latest.issue || getOfflineAccountEpoch() !== pending.epoch) {
+        pendingClarification.current = null;
+      }
+    }
     sessionsRef.current = next;
     // Write outside React state updaters, before scheduling a render. A wake turn
     // and a typed turn now use exactly the same durable local write path.
@@ -1931,6 +1958,8 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   async function setOnlineAIEnabled(enabled: boolean) {
     setOnlineAIError("");
     if (!enabled) {
+      pendingClarification.current = null;
+      plannerMode.current = null;
       setOnlineAI(false);
       onlineRequest.current?.abort();
     }
@@ -1945,6 +1974,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         throw new Error(typeof data?.error === "string" ? data.error : "Could not save the online AI setting.");
       }
       setOnlineAI(enabled);
+      plannerMode.current = null; // PATCH may not advertise the actual GET rollout flag.
     } catch (error) {
       if (enabled) setOnlineAI(false);
       setOnlineAIError(error instanceof Error ? error.message : "Could not save the online AI setting.");
@@ -2684,6 +2714,15 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     const trimmed = text.trim();
     if (!trimmed || busy.current) return;
     const completionEpoch = getOfflineAccountEpoch(), completionNonce = getWakeSessionNonce();
+    const priorClarification = pendingClarification.current;
+    pendingClarification.current = null; // Consume once, even on local action, cancellation or failed transport.
+    const latestTurn = sessionsRef.current.find(session => session.id === sessionId)?.messages.at(-1);
+    const clarificationId = !importedDocument && !buttonChoice && latestTurn?.role === "assistant" && !latestTurn.issue &&
+      typeof latestTurn.requestId === "string" && activeSessionRef.current === sessionId
+      ? consumeClientClarification(priorClarification, {
+        accountId: userId, conversationId: sessionId, epoch: completionEpoch, requestId: latestTurn.requestId,
+      }) : undefined;
+
     if (reservedOfflineTaskCommand(trimmed)) {
       const reply="Offline task preparation is available only in Nova's unlocked native background voice session. Use the ordinary task command here. No task was queued.";
       completionPreview.current=null;
@@ -2815,23 +2854,51 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     completionPreview.current = null; // one next-turn attempt only; never revived by chat text
     const confirmingCompletion = isCompletionConfirmation(trimmed);
     const completionControlRequest = completionControl(trimmed);
-    const clarifiedCreation = !importedDocument && !buttonChoice
+    const explicitReviewProtocol = !importedDocument && !buttonChoice ? reviewActionRequest(trimmed) : null;
+    let effectivePlannerMode = plannerMode.current?.accountId === userId ? plannerMode.current.v2 : undefined;
+    const explicitSpeechControl = isRepeatResponseRequest(trimmed) || isStopSpeakingRequest(trimmed) || isWaitRequest(trimmed) ||
+      isContinueSpeakingRequest(trimmed) || (spoken && (/^(?:stop listening|end conversation)[.!?]*$/i.test(trimmed.replace(/\s+/g, " ")) ||
+        embedded && androidWake.supported() && isRecitationCommand(trimmed)));
+    if (onlineAI && effectivePlannerMode === undefined && !buttonChoice && !confirmingCompletion &&
+        !completionControlRequest && explicitReviewProtocol === null && !explicitSpeechControl) {
+      // Unknown mode can follow a provider change or rollout update. Refresh
+      // once before interpreting ordinary speech, without sending the message.
+      const accountAtLookup = getActiveOfflineUserId();
+      busy.current = true;
+      try {
+        const response = await fetch("/api/assistant/connection", { cache: "no-store", signal: AbortSignal.timeout(5_000),
+          headers: { "X-Karma-Account": userId } });
+        const status = jsonObject(await response.json().catch(() => null));
+        if (response.ok && status?.enabled === true && typeof status.v2PlannerEnabled === "boolean" &&
+            activeSessionRef.current === sessionId && getActiveOfflineUserId() === accountAtLookup &&
+            getOfflineAccountEpoch() === completionEpoch) {
+          effectivePlannerMode = status.v2PlannerEnabled;
+          plannerMode.current = {accountId: userId, v2: effectivePlannerMode};
+        }
+      } catch { /* Unknown rollout retains legacy routing; transport still checks sync conservatively. */ }
+      finally { busy.current = false; }
+      if (activeSessionRef.current !== sessionId || getActiveOfflineUserId() !== accountAtLookup ||
+          getOfflineAccountEpoch() !== completionEpoch) return;
+    }
+    const v2SemanticRouting = shouldUseV2SemanticRouting({onlineEnabled: onlineAI, v2PlannerEnabled: effectivePlannerMode,
+      explicitLocalChoice: Boolean(buttonChoice), explicitReviewedProtocol: explicitReviewProtocol !== null});
+    const clarifiedCreation = !v2SemanticRouting && !clarificationId && !importedDocument && !buttonChoice
       ? resolveCreationClarification(messages.map(message => ({ role: message.role, content: message.text })), trimmed)
       : null;
-    const compositionCreation = clarifiedCreation ?? (!importedDocument && !buttonChoice ? explicitCreationIntent(trimmed) : null);
+    const compositionCreation = clarifiedCreation ?? (!v2SemanticRouting && !importedDocument && !buttonChoice ? explicitCreationIntent(trimmed) : null);
     const clarifiedCreationRequest = creationIntentRequest(clarifiedCreation);
-    const unsupportedCondition = !importedDocument && !buttonChoice && unresolvedMutationConstraint(trimmed);
-    const useCompositionRoute = Boolean(compositionCreation) || unsupportedCondition;
-    const aiQuestion = explicitAIQuestion(trimmed);
+    const unsupportedCondition = !v2SemanticRouting && !importedDocument && !buttonChoice && unresolvedMutationConstraint(trimmed);
+    const useCompositionRoute = Boolean(compositionCreation) || unsupportedCondition || Boolean(clarificationId);
+    const aiQuestion = v2SemanticRouting ? null : explicitAIQuestion(trimmed);
     const reviewRequest = importedDocument || buttonChoice || useCompositionRoute ? null : reviewActionRequest(trimmed);
     const batchInput = reviewRequest ?? aiQuestion ?? trimmed;
-    const workflow = !useCompositionRoute && !importedDocument && !buttonChoice && !isWorkflowEnvelope(batchInput) ? parseLocalWorkflow(batchInput) : null;
-    const batchRequest = !useCompositionRoute && !importedDocument && !buttonChoice && (!!workflow || localWorkflowCandidate(batchInput) || reviewedBatchCandidate(batchInput) || compoundActionCandidate(batchInput));
+    const workflow = !v2SemanticRouting && !useCompositionRoute && !importedDocument && !buttonChoice && !isWorkflowEnvelope(batchInput) ? parseLocalWorkflow(batchInput) : null;
+    const batchRequest = !v2SemanticRouting && !useCompositionRoute && !importedDocument && !buttonChoice && (!!workflow || localWorkflowCandidate(batchInput) || reviewedBatchCandidate(batchInput) || compoundActionCandidate(batchInput));
     const batch = batchRequest ? parseReviewedBatch(batchInput) : null;
-    const actionQuestion = !useCompositionRoute && !workflow && !isWorkflowEnvelope(batchInput) && !batch && !importedDocument && !buttonChoice ? actionPlannerQuestion(trimmed) : null;
+    const actionQuestion = !v2SemanticRouting && !useCompositionRoute && !workflow && !isWorkflowEnvelope(batchInput) && !batch && !importedDocument && !buttonChoice ? actionPlannerQuestion(trimmed) : null;
     const needsActionPlan = actionQuestion !== null;
-    const namedRequest = batch ? parseNamedAction(batchCommand(batch)) : importedDocument || buttonChoice || useCompositionRoute || needsActionPlan || batchRequest ? null : reviewRequest !== null ? parseNamedAction(reviewRequest) : (parseNamedCompletion(aiQuestion ?? trimmed) ?? (aiQuestion ? parseNamedEdit(aiQuestion) : null));
-    const needsCompletionPlan = !useCompositionRoute && !importedDocument && !buttonChoice && reviewRequest === null && !namedRequest && !batchRequest && !needsActionPlan && isBackgroundCompletionRequest(aiQuestion ?? trimmed);
+    const namedRequest = v2SemanticRouting ? null : batch ? parseNamedAction(batchCommand(batch)) : importedDocument || buttonChoice || useCompositionRoute || needsActionPlan || batchRequest ? null : reviewRequest !== null ? parseNamedAction(reviewRequest) : (parseNamedCompletion(aiQuestion ?? trimmed) ?? (aiQuestion ? parseNamedEdit(aiQuestion) : null));
+    const needsCompletionPlan = !v2SemanticRouting && !useCompositionRoute && !importedDocument && !buttonChoice && reviewRequest === null && !namedRequest && !batchRequest && !needsActionPlan && isBackgroundCompletionRequest(aiQuestion ?? trimmed);
     if (spoken && /^(?:stop listening|end conversation)[.!?]*$/i.test(trimmed.replace(/\s+/g, " "))) {
       stopVoiceTurn(); return;
     }
@@ -2922,7 +2989,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     // before the next request so an older plan cannot still be approved afterward.
     setMessages(prev => [...supersedeAssistantPreviews(prev), promptMessage]);
     // Only submitted user text; exclude documents, approval choices and low-confidence speech.
-    if (!useCompositionRoute && !confirmingCompletion && !completionControlRequest && !namedRequest && !needsCompletionPlan && !needsActionPlan && !batchRequest && reviewRequest === null && !importedDocument && !buttonChoice && (!spoken || speechConfidence === undefined || speechConfidence >= 0.7)) {
+    if (!v2SemanticRouting && !useCompositionRoute && !confirmingCompletion && !completionControlRequest && !namedRequest && !needsCompletionPlan && !needsActionPlan && !batchRequest && reviewRequest === null && !importedDocument && !buttonChoice && (!spoken || speechConfidence === undefined || speechConfidence >= 0.7)) {
       void learnAutomaticPreference(trimmed, userId, getActiveOfflineUserId);
     }
     setInput("");
@@ -3126,9 +3193,9 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       const phrase = normalizeUtterance(trimmed);
       const lower = phrase.toLowerCase();
       if (conversation.current.accountId !== userId) conversation.current = { accountId: userId };
-      const localInterpretation = interpretLocalRequest(trimmed);
-      const referencesTaskResult = localInterpretation.actions.some(action => "target" in action && taskReference(action.target) !== null);
-      if (!isContextualTaskTitleQuery(phrase) && !referencesTaskResult) {
+      const localInterpretation = v2SemanticRouting ? null : interpretLocalRequest(trimmed);
+      const referencesTaskResult = localInterpretation?.actions.some(action => "target" in action && taskReference(action.target) !== null);
+      if (v2SemanticRouting || !isContextualTaskTitleQuery(phrase) && !referencesTaskResult) {
         // A task list only anchors the next immediate referential follow-up.
         // New topics must not keep old task IDs alive as implicit context.
         conversation.current = { ...conversation.current, taskIds: undefined, references: undefined };
@@ -3317,7 +3384,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         speakReply(reply, spoken);
         return;
       }
-      const habitWorkflowDraft = parseHabitReminderWorkflow(trimmed, new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+      const habitWorkflowDraft = v2SemanticRouting ? null : parseHabitReminderWorkflow(trimmed, new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
       if (habitWorkflowDraft) {
         const notificationIds = new Set<number>();
         while (notificationIds.size < 8) notificationIds.add((crypto.getRandomValues(new Uint32Array(1))[0] % 2_000_000_000) + 1);
@@ -3335,21 +3402,21 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         speakReply(reply, spoken, false);
         return;
       }
-      if (isReminderListRequest(phrase)) {
+      if (!v2SemanticRouting && isReminderListRequest(phrase)) {
         await listRemindersFromChat(spoken);
         return;
       }
-      const cancelReminder = parseReminderCancellation(phrase);
+      const cancelReminder = v2SemanticRouting ? null : parseReminderCancellation(phrase);
       if (cancelReminder) {
         await cancelReminderFromRequest(cancelReminder.title, spoken);
         return;
       }
-      if (isReminderRequest(phrase)) {
+      if (!v2SemanticRouting && isReminderRequest(phrase)) {
         await scheduleReminderFromChat(trimmed, spoken);
         return;
       }
       const context = conversation.current;
-      if (context.taskIds?.length && isContextualTaskTitleQuery(phrase)) {
+      if (!v2SemanticRouting && context.taskIds?.length && isContextualTaskTitleQuery(phrase)) {
         const reply = await runLocalTaskTitleFollowUp(userId, context.taskIds);
         conversation.current = { accountId: userId, taskIds: reply.taskIds, references: reply.references };
         setMessages(previous => [...previous, { role: "assistant", ...reply }]);
@@ -3360,9 +3427,9 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       }
       const reference = taskReference(phrase);
       const affirmative = /^(?:yes|sure|that one|go ahead)$/.test(lower);
-      const selectedTier = context.request?.kind === "prioritize" ? parseCurrentTierChoice(phrase) : null;
+      const selectedTier = !v2SemanticRouting && context.request?.kind === "prioritize" ? parseCurrentTierChoice(phrase) : null;
       const tierChoices = selectedTier ? context.choices?.filter(item => item.label.endsWith(`· Tier ${selectedTier}`)) : undefined;
-      const candidate = buttonChoice ? context.choices?.find(item => item === buttonChoice) :
+      const candidate = v2SemanticRouting ? undefined : buttonChoice ? context.choices?.find(item => item === buttonChoice) :
         typeof reference === "number" ? context.choices?.[reference] :
         affirmative && context.choices?.length === 1 ? context.choices[0] :
         tierChoices?.length === 1 ? tierChoices[0] : undefined;
@@ -3372,7 +3439,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         speakReply(reply, spoken, true);
         return;
       }
-      const interpretedCommand: LocalCommand | null = localInterpretation.intent === "unresolved" ? null :
+      const interpretedCommand: LocalCommand | null = !localInterpretation || localInterpretation.intent === "unresolved" ? null :
         localInterpretation.actions.length === 1 ? localInterpretation.actions[0] :
         localInterpretation.actions.length > 1 ? { kind: "compound", actions: localInterpretation.actions as Extract<LocalCommand, { kind: "compound" }>["actions"] } : null;
       const timetablePattern = /\b(?:time\s?table|class schedule|VTOP|VL\d{8,})\b/i;
@@ -3381,24 +3448,26 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       const localScheduleRead = interpretedCommand?.kind === "list";
       const importsPriorTimetable = /\b(?:add|save|import|put)\b.*\b(?:all|those|them|these|it)\b/i.test(trimmed) &&
         history.some(turn => turn.role === "user" && timetablePattern.test(turn.content));
-      const timetableRequest = Boolean(importedDocument) || (!localScheduleRead &&
+      const timetableRequest = Boolean(importedDocument) || (!v2SemanticRouting && !localScheduleRead &&
         (timetablePattern.test(trimmed) || hasDayAndPeriod || importsPriorTimetable));
       const themeSelection = parseThemeCommand(phrase, THEME_CATALOG);
       const appearanceCommand = parseAppearanceCommand(phrase);
-      const ruleCommand = parseAssistantRuleCommand(trimmed);
-      const parsedDeviceControl = parseDeviceControl(phrase);
+      const ruleCommand = v2SemanticRouting ? null : parseAssistantRuleCommand(trimmed);
+      // Focus and audio are registered V2 device capabilities; do not route
+      // ordinary natural commands around their online review/receipt chain.
+      const parsedDeviceControl = v2SemanticRouting ? null : parseDeviceControl(phrase);
       const parsedFocusAudioControl = parsedDeviceControl?.kind === "focus-audio" ? parsedDeviceControl : null;
       const parsedFocusControl = parsedDeviceControl?.kind === "focus" ? parsedDeviceControl.focus : null;
       const parsedAudioControl = parsedDeviceControl?.kind === "audio" ? parsedDeviceControl.audio : null;
       let command: LocalCommand | null = useCompositionRoute || timetableRequest || themeSelection || ruleCommand || parsedFocusAudioControl || parsedFocusControl || parsedAudioControl ? null :
         candidate && context.request ? context.request : interpretedCommand;
-      if (!command && affirmative && !context.choices && context.offer) command = context.offer.command;
+      if (!v2SemanticRouting && !command && affirmative && !context.choices && context.offer) command = context.offer.command;
       const day = lower.match(/^(?:(?:and|what about|how about|for) )?(today|tomorrow)$/)?.[1] as "today" | "tomorrow" | undefined;
-      if (!command && day) {
+      if (!v2SemanticRouting && !command && day) {
         if (context.moveTarget) command = { kind: "move", target: context.moveTarget, day };
         else if (context.recentList) command = { kind: "list", list: day };
       }
-      const requestedMoveTarget = !command && (phrase.match(/^put (.+) off$/i)?.[1] ??
+      const requestedMoveTarget = !v2SemanticRouting && !command && (phrase.match(/^put (.+) off$/i)?.[1] ??
         phrase.match(/^push (.+) back$/i)?.[1] ?? phrase.match(/^(?:move|reschedule|push|put off|bump) (.+)$/i)?.[1]);
       // Keep pronoun moves local only when the immediately preceding local
       // result still identifies one account-scoped task. A date follow-up
@@ -3412,12 +3481,13 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       const focusControl = !command ? parsedFocusControl : null;
       const simpleLocalControl = !useCompositionRoute && !/\b(?:and|also|then|but|except|unless|while)\b/i.test(phrase) &&
         Boolean(themeSelection || appearanceCommand || destination || ruleCommand || audioControl || focusControl || focusAudioControl);
-      const route = useCompositionRoute ? { route: "online" as const, reason: "explicit-composition" } : localCommandRoute(trimmed, command, { onlineEnabled: onlineAI, history: history.map(turn => turn.content),
+      const route = v2SemanticRouting ? { route: simpleLocalControl && !timetableRequest ? "local" as const : "online" as const,
+        reason: "server-selected-v2" } : useCompositionRoute ? { route: "online" as const, reason: "explicit-composition" } : localCommandRoute(trimmed, command, { onlineEnabled: onlineAI, history: history.map(turn => turn.content),
         hasPendingChoices: Boolean(context.choices?.length && !candidate), confirmedChoice: Boolean(candidate),
         hasIncompleteMoveTarget: Boolean(moveTarget) });
       const runTaskCommandLocally = mayExecuteLocalAction(route.route, Boolean(command));
       const askForMoveDayLocally = mayExecuteLocalAction(route.route, Boolean(moveTarget));
-      const keepChoicesForClarification = mayExecuteLocalAction(route.route, Boolean(context.choices?.length && !candidate));
+      const keepChoicesForClarification = !v2SemanticRouting && mayExecuteLocalAction(route.route, Boolean(context.choices?.length && !candidate));
       const runParsedLocalControl = simpleLocalControl &&
         (route.route === "local" || route.reason === "no-complete-local-command" ||
           Boolean(focusControl && !command && route.reason === "new-request-during-clarification"));
@@ -3430,7 +3500,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         ? { showWallpaper: appearanceCommand.enabled } : { animateCharacters: appearanceCommand.enabled });
       const deviceReply = runParsedLocalControl && !command && (themeReply || appearanceReply || (destination ? onNavigate?.(destination) : null)) ||
         (runParsedLocalControl && !command && await runLocal?.(lower));
-      const explanation = localFollowUp === "why-recommendation" ? context.reason : undefined;
+      const explanation = !v2SemanticRouting && localFollowUp === "why-recommendation" ? context.reason : undefined;
       if (timetableRequest && !onlineAI) {
         setMessages(prev => [...prev, { role: "assistant", text: "Turn on online AI to interpret a timetable." }]);
         setInput(trimmed);
@@ -3487,11 +3557,25 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       onlineRequest.current = controller;
       activeRequestId.current = requestId;
       const outcome = await sendOnlineAssistantRequest({
-        userId, requestId, message: clarifiedCreationRequest ?? trimmed, sourceLanguageCode, history, attachment: importedDocument ?? undefined,
+        userId, requestId, message: v2SemanticRouting || clarificationId ? trimmed : clarifiedCreationRequest ?? trimmed, sourceLanguageCode, history, attachment: importedDocument ?? undefined,
+        conversationId: /^[a-zA-Z0-9_-]{8,100}$/.test(sessionId) ? sessionId : undefined, clarificationId,
+        // Unknown or invalidated mode is conservative; server alone selects
+        // the planner and cannot be influenced by this client-side hint.
+        v2PlannerEnabled: plannerMode.current?.accountId === userId ? plannerMode.current.v2 : undefined,
         screen: activeScreen, selectedTaskId: selectedTask?.id, availableFrom, availableUntil,
         signal: controller.signal,
       }, {
         activeAccount: getActiveOfflineUserId,
+        activeEpoch: getOfflineAccountEpoch,
+        readPlannerMode: async () => {
+          const response = await fetch("/api/assistant/connection", { cache: "no-store", signal: controller.signal,
+            headers: { "X-Karma-Account": userId } });
+          const status = jsonObject(await response.json().catch(() => null));
+          if (!response.ok || status?.enabled !== true || typeof status.v2PlannerEnabled !== "boolean" ||
+              !stillCurrentAccount() || getOfflineAccountEpoch() !== completionEpoch || activeSessionRef.current !== sessionId) return undefined;
+          plannerMode.current = {accountId: userId, v2: status.v2PlannerEnabled};
+          return status.v2PlannerEnabled;
+        },
         readSync: getSyncStatus,
         synchronize: synchronizeNow,
         onDispatch: () => { requestSent = true; },
@@ -3507,6 +3591,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         famGoalContribution, famChallenge, famChallengeResponse, famChallengeContribution, mutations, receipts,
         workflowId, pendingDeviceAction, ...replyStatus } = decodeOnlineAssistantReply(res.ok, res.status, data);
       let { issue, workflowStatus } = replyStatus;
+      if (issue === "task-state-unverified" || issue === "planner-mode-changed") plannerMode.current = null; // Server rollout may have changed since GET.
       logDiagnostic({ kind: "chat", outcome: res.ok && !issue ? "succeeded" : "failed", requestId,
         correlationId: wakeCorrelationId, assistantIssue: assistantDiagnosticIssue(issue), ...assistantDiagnosticContext(jsonObject(data)?.assistantDiagnostics), ...(!res.ok || issue ? { code: issue === "provider-timeout" ? "timeout" as const : res.status >= 500 || res.ok ? "provider" as const : "other" as const } : {}) });
       const taskSearchReferences = referencesFromTaskSearchResults(userId, results);
@@ -3542,6 +3627,15 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       setMessages((prev) => [...prev, { role: "assistant", text: [reply, ...new Set(receipts), deviceReceiptText].filter(Boolean).join("\n"), approvals, reminderCancel, bulkMoveSummary, routineDraft, routineRun, routineUpdate, proactiveRuleCreate: proactiveRuleCreate ? { ...proactiveRuleCreate, status: "preview" } : undefined, proactiveRuleUpdate: proactiveRuleUpdate ? { ...proactiveRuleUpdate, status: "preview" } : undefined, availabilityProfileUpdate: availabilityProfileUpdate ? { ...availabilityProfileUpdate, status: "preview" } : undefined, famInvitationResponse, famMemberRemoval, famDelete, famCreate, availabilityDays, famLeave, routineDelete: routineDelete ? { ...routineDelete, status: "preview" } : undefined, proactiveRuleDelete: proactiveRuleDelete ? { ...proactiveRuleDelete, status: "preview" } : undefined, famInvite, famGoal, famGoalVote, famGoalContribution, famChallenge, famChallengeResponse, famChallengeContribution, issue,
         requestId, workflowId, workflowStatus,
         outcomeUnknown: workflowStatus === "OUTCOME_UNKNOWN" || issue === "workflow-exists" }]);
+      // Only a fresh successful no-effect clarification in this exact
+      // conversation may yield a one-use continuation token. Never store
+      // handles in synced/exported transcripts or restore them on recovery.
+      if (res.ok && !issue && !results.length && !pendingDeviceAction && !approvals.length &&
+          stillCurrentAccount() && activeSessionRef.current === sessionId && getOfflineAccountEpoch() === completionEpoch) {
+        pendingClarification.current = readClientClarification(data, {
+          accountId: userId, conversationId: sessionId, epoch: completionEpoch, requestId,
+        });
+      }
       const providerMutation = mutations.find(mutation => mutation.tool === "set_ai_chat_provider");
       const savedProvider = providerMutation?.result?.aiChatProvider;
       if (providerMutation?.ok === true && (savedProvider === "openrouter" || savedProvider === "sarvam")) {
@@ -3625,6 +3719,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   };
 
   async function cancelOnlineRequest() {
+    pendingClarification.current = null;
     const controller = onlineRequest.current;
     const requestId = activeRequestId.current;
     if (!controller || !requestId || controller.signal.aborted) return;
@@ -4697,7 +4792,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       </label>
       {onlineAIError && <p role="alert" className="px-3 text-xs text-rosy">{onlineAIError}</p>}
       {notificationControl}
-      <OpenRouterSettings key={userId} userId={userId} onChange={setOnlineAI} active={visible} />
+      <OpenRouterSettings key={userId} userId={userId} onChange={receiveConnectionState} active={visible} />
       {!embedded && onlineAI && <details className="px-3 py-2 text-xs"><summary>Available hours today</summary>
         <label>From <input type="time" value={availableFrom} onChange={e => setAvailableFrom(e.target.value)} /></label>
         <label> until <input type="time" value={availableUntil} onChange={e => setAvailableUntil(e.target.value)} /></label>
@@ -4724,7 +4819,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         <label className="flex items-center gap-2 px-3 py-2 text-xs"><input type="checkbox" checked={onlineAI} onChange={event => void setOnlineAIEnabled(event.target.checked)} /> Use online AI for other requests</label>
         {onlineAIError && <p role="alert" className="px-3 text-xs text-rosy">{onlineAIError}</p>}
         {notificationControl}
-      <OpenRouterSettings key={userId} userId={userId} onChange={setOnlineAI} />
+      <OpenRouterSettings key={userId} userId={userId} onChange={receiveConnectionState} />
         {!embedded && diagnosticsPanel}
       </div>)}
       {!compact && !viewingBackground && <SarvamLanguageTools key={`${userId}:${sessionId}`} userId={userId} active={visible && (embedded || open)} enabled={onlineAI} voiceIdle={voiceState === "idle"} draft={input} latestReply={cleanSpokenText([...messages].reverse().find(message => message.role === "assistant")?.text ?? "", Infinity)} onDraft={value => setInput(value.slice(0, ASSISTANT_MESSAGE_MAX_LENGTH))} cancelRef={cancelCloudLanguageRef} />}

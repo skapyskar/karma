@@ -48,6 +48,7 @@ export interface SceneContext {
   selectedFamId?: string | null;
   activeDate?: string | null;
   pendingSyncCount?: number;
+  taskStateChecked?: boolean;
   availability?: TimeWindow;
   availabilityWindows?: TimeWindow[];
   availabilityProfile?: WeeklyAvailabilityProfile;
