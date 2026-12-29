@@ -38,7 +38,7 @@ const stubs={
       {name:'set_routine_enabled',description:'Toggle routine',parameters:{type:'object',required:['name','enabled'],properties:{name:{type:'string'},enabled:{type:'boolean'}}}},
       {name:'preview_reminder_cancel',description:'Review cancellation',parameters:{type:'object',required:['title'],properties:{title:{type:'string'}}}},
       {name:'get_fam_info',description:'Fam',parameters:{type:'object',properties:{}}},
-      {name:'create_task',description:'Create task',parameters:{type:'object',properties:{title:{type:'string'},tier:{type:'string',enum:['S','A','B','C']},type:{type:'string',enum:['DAILY','BACKLOG','WEEKLY']},repeatDays:{type:'string'},onlyIfAbsent:{type:'boolean'},scheduledDate:{type:'string'},plannedStartTime:{type:'string'},plannedEndTime:{type:'string'}},required:['title']}},
+      {name:'create_task',description:'Create task',parameters:{type:'object',properties:{title:{type:'string'},tier:{type:'string',enum:['S','A','B','C']},type:{type:'string',enum:['DAILY','BACKLOG','WEEKLY']},repeatDays:{type:'string'},onlyIfAbsent:{type:'boolean'},scheduledDate:{type:'string'},plannedDate:{type:'string'},plannedStartTime:{type:'string'},plannedEndTime:{type:'string'}},required:['title']}},
       {name:'propose_fam_invite',description:'Invite',parameters:{type:'object',properties:{}}},
       {name:'preview_vellore_timetable',description:'Preview classes',parameters:{type:'object',properties:{}}},
     ]);
@@ -1436,6 +1436,7 @@ test('Sarvam 105B creation-only repair uses a single strict decision, the same m
         assert.deepEqual(body.response_format.json_schema.schema.properties.action.enum,['PLAN','CLARIFY']);
         assert.equal(fixture.savedPlans.length,0,'no invalid plan persisted');
         assert.equal(body.response_format.json_schema.schema.properties.tasks.items.properties.onlyIfAbsent,undefined);
+        assert.deepEqual(body.response_format.json_schema.schema.properties.tasks.items.properties.title.enum,[title],'generic singleton repair preserves the classifier-selected literal title');
         assert.equal(body.response_format.json_schema.schema.properties.tasks.items.properties.repeatDays.pattern,undefined,'incompatible regex absent only on strict wire');
         assert.equal(body.response_format.json_schema.schema.properties.tasks.minItems,1);
         if(mode==='text-clarify'||mode==='ordinary-clarify')return response({content:JSON.stringify({action:'CLARIFY',message:'कृपया समय स्पष्ट करें?',tasks:null})});
@@ -1490,4 +1491,114 @@ test('truncated Sarvam 105B discovery never silently proceeds as a tool-free tas
   const result=await runAssistantTurn('account-a','कल शाम 7 बजे पठन नाम का टास्क बनाओ।',hindiScene,[],personal,undefined,'discovery-truncation-test',[],'workflow-discovery',undefined,'sarvam',{semanticDiscovery:true});
   assert.equal(calls,1);assert.equal(result.issue,'capability-discovery-unavailable');
   assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0);assert.equal(fixture.savedPlans.length,0);
+});
+
+// The provider may translate or expand a named activity in the first native
+// proposal. Reject that proposal before any effect; the one corrective
+// decision must preserve the independently bound name and calendar evidence.
+test('Sarvam weekly classifier title mismatch gets one strict exact-name and spoken-weekday corrective decision',async()=>{
+  const day=regressionTomorrow();
+  const weekday=new Date(day+'T00:00:00Z').getUTCDay();
+  const spoken=['संडे','मंडे','ट्यूसडे','वेडनेसडे','थर्सडे','फ्राइडे','सैटरडे'][weekday];
+  const title='चित्रकला अभ्यास';
+  const message=`कल से हर ${spoken} शाम 5 से 6 बजे तक चित्रकला अभ्यास का टास्क बनाओ, टियर ए।`;
+  const good={title,type:'WEEKLY',tier:'A',repeatDays:String(weekday),plannedDate:day,
+    plannedStartTime:new Date(day+'T17:00:00+05:30').toISOString(),
+    plannedEndTime:new Date(day+'T18:00:00+05:30').toISOString()};
+  for(const mode of ['translated','expanded','wrong-title','wrong-time','wrong-day','wrong-recurrence','extra-action','extra-field']){
+    reset();process.env.SARVAM_MODEL='sarvam-105b';fixture.allowCreate=true;fixture.allowDurable=true;
+    const rounds=[];
+    globalThis.fetch=async(url,init)=>{
+      assert.equal(String(url),'https://api.sarvam.ai/v2/chat/completions');
+      const body=JSON.parse(init.body);assert.equal(body.model,'sarvam-105b');
+      assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0,'no proposal may dispatch before corrected evidence');
+      assert.equal(fixture.savedPlans.length,0,'no rejected plan may persist');
+      if(body.response_format?.json_schema?.name==='karma_capability_discovery'){
+        rounds.push('discover');return response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:[title]}]})});
+      }
+      if(body.response_format?.json_schema?.name==='karma_creation_repair'){
+        rounds.push('repair');
+        assert.equal(body.tools,undefined);assert.equal(body.tool_choice,undefined);assert.equal(body.reasoning_effort,null);
+        const schema=body.response_format.json_schema.schema.properties.tasks;
+        assert.equal(body.response_format.json_schema.strict,true);
+        assert.equal(schema.minItems,1);assert.equal(schema.maxItems,1);
+        assert.deepEqual(Object.keys(schema.items.properties).sort(),Object.keys(good).sort());
+        assert.deepEqual([...schema.items.required].sort(),Object.keys(good).sort());
+        assert.equal(schema.items.additionalProperties,false);
+        for(const [key,value] of Object.entries(good))assert.deepEqual(schema.items.properties[key].enum,[value],key);
+        const repaired={...good};
+        if(mode==='wrong-title')repaired.title='Painting practice';
+        if(mode==='wrong-time')repaired.plannedStartTime=new Date(day+'T05:00:00+05:30').toISOString();
+        if(mode==='wrong-day')repaired.plannedDate=new Date(Date.parse(day)+86400000).toISOString().slice(0,10);
+        if(mode==='wrong-recurrence')repaired.repeatDays=String((weekday+1)%7);
+        if(mode==='extra-field')repaired.category='HEALTH';
+        const tasks=[repaired];if(mode==='extra-action')tasks.push({...good,title:'Other'});
+        return response({content:JSON.stringify({action:'PLAN',message:'',tasks})});
+      }
+      rounds.push('native');
+      assert.ok(body.tools.some(tool=>tool.function.name==='create_task'));
+      const rejectedTitle=mode==='expanded'?`${title} सत्र`:'Painting practice';
+      return response({tool_calls:[toolCall('create_task',{...good,title:rejectedTitle})]});
+    };
+    const result=await runAssistantTurn('account-a',message,hindiScene,[],personal,undefined,'weekly-literal-title-repair',[],'workflow-weekly-literal-title',undefined,'sarvam',{semanticDiscovery:true});
+    assert.deepEqual(rounds,['discover','native','repair'],JSON.stringify({mode,result}));
+    const writes=fixture.reads.filter(row=>row.tool==='create_task');
+    if(['translated','expanded'].includes(mode)){
+      assert.equal(result.issue,undefined,JSON.stringify(result));
+      assert.equal(writes.length,1,mode);assert.deepEqual(writes[0].args,good);
+      assert.equal(result.toolResults.find(row=>row.tool==='create_task'&&row.ok)?.logId,`receipt-${title}`);
+    }else{
+      assert.equal(writes.length,0,mode);assert.equal(fixture.savedPlans.length,0,mode);
+      assert.equal(result.toolResults.some(row=>row.tool==='create_task'&&row.ok),false,mode);
+      assert.ok(result.issue,JSON.stringify({mode,result}));
+    }
+  }
+});
+
+test('spoken clause-style weekly request binds exact current local weekday; extra effects or venue abstain from compact proof',async()=>{
+  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const weekday=new Date(day+'T00:00:00Z').getUTCDay();
+  const spoken=['संडे','मंडे','ट्यूसडे','वेडनेसडे','थर्सडे','फ्राइडे','सैटरडे'][weekday];
+  const title='तैराकी अभ्यास';
+  const original=`मेरा आज शाम 7 से 8 बजे तक का ${title} का टाइम है, उसको मेरे टास्क में ऐड कर दो एंड ये भी मेक श्योर करना कि हर ${spoken} ये टास्क रिपीट हो।`;
+  const good={title,type:'WEEKLY',repeatDays:String(weekday),plannedDate:day,
+    plannedStartTime:new Date(day+'T19:00:00+05:30').toISOString(),
+    plannedEndTime:new Date(day+'T20:00:00+05:30').toISOString()};
+  for(const mode of ['exact','mixed','venue']){
+    reset();process.env.SARVAM_MODEL='sarvam-105b';fixture.allowCreate=true;fixture.allowDurable=true;
+    const message=original+(mode==='mixed'?' और म्यूजिक रोक दो।':mode==='venue'?' स्टेडियम में करना है।':'');
+    const rounds=[];let compact=0;
+    globalThis.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      assert.equal(fixture.reads.filter(row=>row.tool==='create_task').length,0);
+      if(body.response_format?.json_schema?.name==='karma_capability_discovery'){
+        rounds.push('discover');return response({content:JSON.stringify({domains:['tasks'],actions:[{id:'tasks.create',targets:[title]}]})});
+      }
+      if(body.response_format?.json_schema?.name==='karma_creation_repair'){
+        rounds.push('repair');
+        const bound=body.messages[0].content.includes('Evidence-bound corrective weekly creation decision');
+        if(bound)compact++;
+        if(mode!=='exact')return response({content:JSON.stringify({action:'CLARIFY',message:'कृपया पूरी जानकारी स्पष्ट करें?',tasks:null})});
+        assert.ok(bound,'exact colloquial clause should yield compact bound evidence');
+        const schema=body.response_format.json_schema.schema.properties.tasks.items;
+        assert.deepEqual(Object.keys(schema.properties).sort(),Object.keys(good).sort());
+        assert.deepEqual([...schema.required].sort(),Object.keys(good).sort());
+        for(const [key,value] of Object.entries(good))assert.deepEqual(schema.properties[key].enum,[value],key);
+        assert.equal(body.tools,undefined);assert.equal(body.tool_choice,undefined);
+        return response({content:JSON.stringify({action:'PLAN',message:'',tasks:[good]})});
+      }
+      rounds.push('native');
+      return response({tool_calls:[toolCall('create_task',{...good,title:'Swimming practice session'})]});
+    };
+    const result=await runAssistantTurn('account-a',message,hindiScene,[],personal,undefined,'weekly-spoken-clause-repair',[],'workflow-weekly-spoken-clause',undefined,'sarvam',{semanticDiscovery:true});
+    const writes=fixture.reads.filter(row=>row.tool==='create_task');
+    if(mode==='exact'){
+      assert.deepEqual(rounds,['discover','native','repair'],JSON.stringify(result));assert.equal(compact,1);
+      assert.equal(result.issue,undefined,JSON.stringify(result));assert.equal(writes.length,1);assert.deepEqual(writes[0].args,good);
+      assert.equal(result.toolResults.find(row=>row.tool==='create_task'&&row.ok)?.logId,`receipt-${title}`);
+    }else{
+      assert.equal(compact,0,mode);assert.equal(writes.length,0,mode);assert.equal(fixture.savedPlans.length,0,mode);
+      assert.equal(result.toolResults.some(row=>row.tool==='create_task'&&row.ok),false,mode);
+    }
+  }
 });

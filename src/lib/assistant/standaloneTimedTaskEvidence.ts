@@ -20,7 +20,7 @@ const tierMap: Record<string, NonNullable<StandaloneTimedTaskEvidence["tier"]>> 
 
 /** Resolve a literal civil minute in the requested IANA timezone. Check
  * candidate offsets sampled around the day; reject DST gaps and overlaps. */
-function uniqueLocalInstant(date: string, minutes: number, timeZone: string): string | null {
+export function uniqueLocalInstant(date: string, minutes: number, timeZone: string): string | null {
   try {
     const [year, month, day] = date.split("-").map(Number);
     const hour = Math.floor(minutes / 60), minute = minutes % 60;

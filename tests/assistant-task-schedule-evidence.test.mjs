@@ -78,3 +78,74 @@ test("explicit relative-date assertions detect local midnight rollover; spoken w
   assert.match(valid({...correct,repeatDays:"4"},message),/repeat days/);
   assert.match(valid(correct,message.replace("1 जनवरी","2 जनवरी")),/dates conflict/);
 });
+
+test("positive singleton weekly evidence binds relative date, clock and literal repeat weekdays", async()=>{
+  const {extractExplicitWeeklyTaskSchedule: extract}=await import("../src/lib/assistant/taskScheduleEvidence.ts");
+  // In Asia/Kolkata this instant is Wednesday, 2031-01-01.
+  const wednesday=new Date("2030-12-31T20:30:00Z");
+  const expected={plannedDate:"2031-01-01",startMinutes:1080,endMinutes:1140,repeatDays:"3"};
+  assert.deepEqual(extract("मेरा आज शाम 6 से 7 बजे तक का जिम का टाइम है, उसको मेरे टास्क में ऐड कर दो एंड ये भी मेक श्योर करना कि हर वेडनेसडे ये टास्क रिपीट हो।","जिम",wednesday,zone),expected);
+  assert.deepEqual(extract("Today create my Painting task from 6 PM to 7 PM, repeat every Wednesday.","Painting",wednesday,zone),expected);
+  assert.deepEqual(extract("कल शाम ६ से ७ बजे तक तैराकी का टास्क रख दो हर बुधवार","तैराकी",now,zone),expected);
+  assert.deepEqual(extract("Create a Sketch task tomorrow, 18:00–19:00, weekly on Wednesday and Friday","Sketch",now,zone),{...expected,repeatDays:"3,5"});
+  assert.deepEqual(extract('Tomorrow create a task titled "Morning Review" from 6 PM to 7 PM and repeat every Wednesday.' ,"Morning Review",now,zone),expected);
+});
+test("weekly evidence abstains on unresolved, conflicting or extra recurrence/date/clock constraints",async()=>{
+  const {extractExplicitWeeklyTaskSchedule: extract}=await import("../src/lib/assistant/taskScheduleEvidence.ts");
+  const wednesday=new Date("2030-12-31T20:30:00Z");
+  for(const phrase of [
+    "Create a Sketch task today from 6 PM to 7 PM, repeat on Wednesday", // no frequency anchor
+    "Create a Sketch task from 6 PM to 7 PM every Wednesday", // no explicit first date
+    "Create a Sketch task tomorrow from 6 PM to 7 PM every Wednesday", // date mismatch
+    "Create a Sketch task today from 6 PM to 7 PM every Thursday",
+    "Create a Sketch task today from 6 PM to 7 PM every Wednesday daily",
+    "Create a Sketch task today from 6 PM to 7 PM every other Wednesday",
+    "Create a Sketch task today from 6 PM to 7 PM every Wednesday except holidays",
+    "Create a Sketch task today from 6 PM to 7 PM every Wednesday or Friday",
+    "Create a Sketch task today from 6 PM to 7 PM every Wednesday and obscureday",
+    "Create a Sketch task today from 6 PM to 7 PM every Wednesday every week",
+    "Create a Sketch task today from 6 PM to 7 PM every Wednesday for 3 weeks",
+    "Create a Sketch task today from 6 PM to 7 PM and 8 PM to 9 PM every Wednesday",
+    "Create a Sketch task today from 6 to 7 baje every Wednesday",
+    "Create a Sketch task today morning from 6 PM to 7 PM every Wednesday",
+    "Create a Sketch task today tomorrow from 6 PM to 7 PM every Wednesday",
+    "Create a Sketch task today from 6 PM to 7 PM every Wednesday, Sketch",
+  ]) assert.equal(extract(phrase,"Sketch",wednesday,zone),null,phrase);
+});
+
+test("weekly exact evidence rejects a tomorrow start that service projection cannot represent today",async()=>{
+  const {extractExplicitWeeklyTaskSchedule:extract}=await import("../src/lib/assistant/taskScheduleEvidence.ts");
+  // now is local Tuesday Dec 31; tomorrow is Wednesday Jan 1.
+  const text="Create a Sketch task tomorrow, 6 PM to 7 PM, repeat every Tuesday and Wednesday.";
+  assert.equal(extract(text,"Sketch",now,zone),null);
+  assert.equal(extract('Create task "Sketch Notes" tomorrow, 6 PM to 7 PM every Wednesday',"Sketch",now,zone),null);
+  assert.equal(extract('Create task “Sketch tomorrow, 6 PM to 7 PM every Wednesday',"Sketch",now,zone),null);
+  assert.equal(extract("Tomorrow create task Morning Review from 6 PM to 7 PM every Wednesday","Morning Review",now,zone),null);
+  assert.equal(extract('Tomorrow create task "Morning Review" from 6 PM to 7 PM every Wednesday',"Morning Review",now,zone)?.repeatDays,"3");
+  const ask="कल शाम 6 से 7 बजे तक Sketch का टास्क हर बुधवार";
+  const good=task("Sketch","18:00","19:00",{type:"WEEKLY",repeatDays:"3",plannedDate:tomorrow});
+  assert.equal(valid(good,ask),null);
+  assert.match(valid({...good,scheduledDate:"2030-12-31"},ask),/date fields conflict/);
+});
+
+test("compact weekly proof consumes the complete standalone create and rejects unknown options", async()=>{
+  const {hasFullyBoundWeeklyTaskCreation: whole}=await import("../src/lib/assistant/taskScheduleEvidence.ts");
+  const wednesday=new Date("2030-12-31T20:30:00Z");
+  const physical="मेरा आज शाम 6 से 7 बजे तक का जिम का टाइम है, उसको मेरे टास्क में ऐड कर दो एंड ये भी मेक श्योर करना कि हर वेडनेसडे ये टास्क रिपीट हो।";
+  assert.equal(whole(physical,"जिम",wednesday,zone),true);
+  assert.equal(whole("कल से हर बुधवार शाम 5 से 6 बजे तक चित्रकला अभ्यास का टास्क बनाओ, टियर ए।","चित्रकला अभ्यास",now,zone,"A"),true);
+  assert.equal(whole("Today create my Painting task from 6 PM to 7 PM, repeat every Wednesday.","Painting",wednesday,zone),true);
+  assert.equal(whole("Create a Sketch task tomorrow, 18:00–19:00, weekly on Wednesday and Friday","Sketch",now,zone),true);
+  assert.equal(whole("कल शाम 6 से 7 बजे तक तैराकी का टास्क रख दो हर बुधवार टियर बी","तैराकी",now,zone,"B"),true);
+  for(const [text,title,tier] of [
+    [physical+" और म्यूजिक बजाओ","जिम",undefined],
+    [physical.replace("ऐड कर दो","ऐड मत कर दो"),"जिम",undefined],
+    ["Tell me whether a Sketch task today from 6 PM to 7 PM every Wednesday makes sense","Sketch",undefined],
+    ["Create a Sketch task today from 6 PM to 7 PM every Wednesday in category LIFE","Sketch",undefined],
+    ["Create a Sketch task today from 6 PM to 7 PM every Wednesday at the library","Sketch",undefined],
+    ["Create a Sketch task today from 6 PM to 7 PM every Wednesday with notes read chapter","Sketch",undefined],
+    ["Create a Sketch task today from 6 PM to 7 PM every Wednesday tier A","Sketch","B"],
+    ["Create a Sketch task today from 6 PM to 7 PM every Wednesday tier A","Sketch",undefined],
+    ["Create a Sketch task today from 6 PM to 7 PM every Wednesday and complete task Study","Sketch",undefined],
+  ]) assert.equal(whole(text,title,wednesday,zone,tier),false,text);
+});

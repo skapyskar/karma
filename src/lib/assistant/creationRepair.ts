@@ -3,9 +3,11 @@ import { jsonObject } from "./providerReply";
 
 /** This wire format permits only literal registered create_task arguments.
  * The app, not the model, supplies the workflow graph and metadata. */
-export function creationRepairFormat(capability: AssistantCapability | undefined, targetCount: number, explicitValues?: Readonly<Record<string, string>>) {
+export function creationRepairFormat(capability: AssistantCapability | undefined, targetCount: number, explicitValues?: Readonly<Record<string, string>>, allowedTitles?: readonly string[]) {
   if (!capability || capability.id !== "tasks.create" || capability.tool.name !== "create_task" ||
       !Number.isSafeInteger(targetCount) || targetCount < 1 || targetCount > 4) return undefined;
+  if (allowedTitles && (allowedTitles.length !== targetCount || new Set(allowedTitles).size !== targetCount ||
+      allowedTitles.some(title => typeof title !== "string" || !title.trim() || title.length > 120))) return undefined;
   const registered = capability.tool.parameters as { properties: Record<string, unknown>; required?: string[] };
   const fields = explicitValues && Object.keys(explicitValues);
   // For a fully bound current request, the registered field schema is further
@@ -19,7 +21,7 @@ export function creationRepairFormat(capability: AssistantCapability | undefined
       // against its full original schema before creating a workflow proposal.
       const wireSchema = Object.fromEntries(Object.entries(schema as Record<string, unknown>)
         .filter(([keyword]) => key !== "repeatDays" || keyword !== "pattern"));
-      return [key, explicitValues ? { ...wireSchema, enum: [explicitValues[key]] } : wireSchema];
+      return [key, explicitValues ? { ...wireSchema, enum: [explicitValues[key]] } : key === "title" && allowedTitles ? { ...wireSchema, enum: [...allowedTitles] } : wireSchema];
     }));
   if (fields && (fields.some(field => !Object.hasOwn(properties, field)) ||
       (registered.required ?? ["title"]).some(field => !fields.includes(field)))) return undefined;
@@ -39,10 +41,10 @@ export function creationRepairFormat(capability: AssistantCapability | undefined
 }
 
 export function parseCreationRepair(value: unknown, capability: AssistantCapability | undefined, targetCount: number,
-  explicitValues?: Readonly<Record<string, string>>):
+  explicitValues?: Readonly<Record<string, string>>, allowedTitles?: readonly string[]):
   { valid: false } | { valid: true; action: "CLARIFY"; message: string } |
   { valid: true; action: "PLAN"; plan: Record<string, unknown> } {
-  const format = creationRepairFormat(capability, targetCount, explicitValues);
+  const format = creationRepairFormat(capability, targetCount, explicitValues, allowedTitles);
   const decision = jsonObject(value);
   if (!format || !decision || Object.keys(decision).sort().join(",") !== "action,message,tasks" ||
       typeof decision.message !== "string") return { valid: false };
@@ -53,12 +55,17 @@ export function parseCreationRepair(value: unknown, capability: AssistantCapabil
       decision.tasks.length !== targetCount) return { valid: false };
   const literalFields = format.json_schema.schema.properties.tasks.items.properties;
   const steps = [];
+  const seenTitles = new Set<string>();
   for (const [index, task] of decision.tasks.entries()) {
     const input = jsonObject(task);
     if (!input || Object.keys(input).some(key => !Object.hasOwn(literalFields, key)) ||
         (explicitValues && Object.keys(explicitValues).some(field => !Object.hasOwn(input, field))) ||
         Object.values(input).some(value => value === null || typeof value === "object") ||
         !validateCapabilityInput(capability, input).valid) return { valid: false };
+    // The provider's schema constraint is not the local authority. Check the
+    // title set independently and retain every registered validation below.
+    if (allowedTitles && (typeof input.title !== "string" || !allowedTitles.includes(input.title) || seenTitles.has(input.title))) return { valid: false };
+    if (typeof input.title === "string") seenTitles.add(input.title);
     steps.push({ id: `create-${index + 1}`, capabilityId: "tasks.create", input, dependsOn: [] });
   }
   // This is only a structural proposal. The existing legacy intent and full

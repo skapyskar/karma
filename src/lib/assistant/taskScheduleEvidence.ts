@@ -109,11 +109,13 @@ const parseClock = (clock: Clock, shared?: string) => {
   if (!p && clock.hour > 0 && clock.hour < 13) return null;
   return (p === "pm" ? clock.hour % 12 + 12 : p === "am" ? clock.hour % 12 : clock.hour) * 60 + clock.minute;
 };
-function clockEvidence(text: string): { start: number; end: number } | "ambiguous" | null {
+function clockRangePattern() {
   const clock = "(\\d{1,2})(?::(\\d{2}))?\\s*(a\\.?m\\.?|p\\.?m\\.?)?";
-  const range = new RegExp(`(?<![\\p{L}\\p{N}:])(?:from\\s+|between\\s+)?${clock}\\s*(?:बजे|baje)?\\s*(?:से|se|to|until|and|[-–—])\\s*${clock}\\s*(बजे|baje|hours?)?(?![\\p{L}\\p{N}:])`, "giu");
+  return new RegExp(`(?<![\\p{L}\\p{N}:])(?:from\\s+|between\\s+)?${clock}\\s*(?:बजे|baje)?\\s*(?:से|se|to|until|and|[-–—])\\s*${clock}\\s*(बजे|baje|hours?)?(?![\\p{L}\\p{N}:])`, "giu");
+}
+function clockEvidence(text: string): { start: number; end: number } | "ambiguous" | null {
   const withoutDates = text.replace(/(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/g, " ");
-  const found = [...withoutDates.matchAll(range)].filter(m => !!(m[2] || m[3] || m[5] || m[6] || m[7]) ||
+  const found = [...withoutDates.matchAll(clockRangePattern())].filter(m => !!(m[2] || m[3] || m[5] || m[6] || m[7]) ||
     matches(text, dayParts).length > 0);
   if (!found.length) return null;
   if (found.length !== 1) return "ambiguous";
@@ -172,9 +174,15 @@ export function validateLiteralTaskSchedule(input: Record<string, unknown>, mess
     try { calendarDaysBetween(date, date); } catch { return "The requested date is invalid; clarify the calendar date."; }
     const supplied = input.type === "BACKLOG" || input.type === "WEEKLY"
       ? input.plannedDate ?? input.scheduledDate ?? input.plannedStartTime : input.scheduledDate;
-    const suppliedDate = typeof supplied === "string" && supplied.length > 10 && Number.isFinite(Date.parse(supplied)) ?
-      calendarDateKeyInTimeZone(new Date(supplied), timeZone) : supplied;
-    if (suppliedDate !== date) return "The task date does not match the explicit local calendar date.";
+    const suppliedDateKey = (value: unknown) => typeof value === "string" && value.length > 10 && Number.isFinite(Date.parse(value))
+      ? calendarDateKeyInTimeZone(new Date(value), timeZone) : value;
+    if (suppliedDateKey(supplied) !== date) return "The task date does not match the explicit local calendar date.";
+    // A first-date alias must not hide a conflicting second date on a weekly
+    // creation. Existing one-off/backlog interpretation remains unchanged.
+    if (input.type === "WEEKLY" && [input.plannedDate, input.scheduledDate]
+      .some(value => value !== undefined && suppliedDateKey(value) !== date)) {
+      return "The task date fields conflict with the explicit local calendar date.";
+    }
   }
   const { recurrence, days, daily, conflict } = recurrenceEvidence(text);
   if (input.type === "WEEKLY" && (matches(text, "one-off|one time|once|एक बार|sirf ek baar").length || date && !recurrence)) {
@@ -237,4 +245,141 @@ export function extractLiteralStandaloneDateAndClock(text: string, now: Date, ti
     if (calendarDaysBetween(anchors.today.date, scheduledDate) < 0) return null;
     return { scheduledDate, startMinutes: range.start, endMinutes: range.end };
   } catch { return null; }
+}
+
+function explicitWeekdayRepeatPattern() {
+  const labels = [...new Set(weekdayLabels.flat())].sort((a,b) => b.length-a.length)
+    .map(label => escapeRegex(label) + (/[a-z]$/i.test(label) ? "s?" : "")).join("|");
+  const day = `(?:${labels})`;
+  const weekdayList = `${day}(?:\\s*(?:,|and|aur|और|एंड|&)\\s*${day})*`;
+  return token(`(?:every|each|har|हर|weekly\\s+on|each\\s+week\\s+on|साप्ताहिक)\\s+(${weekdayList})`);
+}
+
+export type ExplicitWeeklyTaskSchedule = {
+  plannedDate: string;
+  startMinutes: number;
+  endMinutes: number;
+  repeatDays: string;
+};
+
+/** Positive weekly schedule evidence only, not intent or permission to write.
+ * Caller must independently establish the current operation and literal title.
+ * Accept one explicit relative first date, a single local clock interval and
+ * an explicitly repeated list of weekdays. Bare weekday mentions, an
+ * unrecognizable repeat frequency or a conflicting date do not constitute
+ * positive evidence. */
+export function extractExplicitWeeklyTaskSchedule(message: string, selectedTitle: string, now: Date,
+  timeZone: string): ExplicitWeeklyTaskSchedule | null {
+  if (message.length > 800 || typeof selectedTitle !== "string" || !selectedTitle.trim() ||
+      selectedTitle.length > 120 || /[\r\n\u0000-\u001f\u007f<>;]/u.test(message)) return null;
+  const title = normalize(selectedTitle).trim().replace(/\s+/g, " ");
+  const source = normalize(message).replace(/\s+/g, " ");
+  const titleToken = token(escapeRegex(title));
+  if ([...source.matchAll(titleToken)].length !== 1) return null;
+  if (/["“”]/u.test(source)) {
+    const quoted = [...source.matchAll(/"([^"“”]+)"|“([^"“”]+)”/gu)];
+    if (quoted.length !== 1 || (quoted[0][1] ?? quoted[0][2]).trim() !== title ||
+        /["“”]/u.test(source.slice(0,quoted[0].index) + source.slice(quoted[0].index!+quoted[0][0].length))) return null;
+  } else {
+    // Do not allow a selected unquoted title to erase a date, clock or
+    // recurrence expression. Calendar words in a literal name need quotes.
+    if (!/^[\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+){0,5}$/u.test(title) ||
+        explicitWeekdays(title).length || matches(title, dayParts + "|today|tomorrow|aaj|kal|आज|कल|every|each|har|हर|weekly|daily|repeat|recurring|रिपीट|साप्ताहिक|रोज़|रोज|बजे|baje").length) return null;
+  }
+  const text = source.replace(titleToken, " ");
+  try { if (hasConflictingRelativeDateAssertion(message, now, timeZone, [selectedTitle])) return null; }
+  catch { return null; }
+  const relative = matches(text, "today|tomorrow|aaj|kal|आज|कल");
+  if (relative.length !== 1 || /(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/u.test(text)) return null;
+  // Conservative rejection of recurrence qualifiers whose semantics this
+  // weekly-set proof cannot represent. These are calendar terms, not
+  // operation detection or an attempt to interpret the whole utterance.
+  const unsupported = "daily|every day|every other|alternate|alternating|biweekly|fortnightly|monthly|yearly|annually|weekdays|weekends|twice|thrice|except|excluding|unless|until|through|during|irregular|holidays?|roz|roj|हर दिन|रोज़|रोज|प्रतिदिन|हर दूसरे|वैकल्पिक|पाक्षिक|मासिक|सालाना|महीने|छोड़कर|छोड़कर|सिवाय|जब तक|नहीं|मत";
+  if (matches(text, unsupported).length) return null;
+  const anchoredRepeat = explicitWeekdayRepeatPattern();
+  const repeated = [...text.matchAll(anchoredRepeat)];
+  if (repeated.length !== 1) return null;
+  // Unknown residue immediately conjoined to a weekday list is not an
+  // independently resolved list. The caller separately checks operation.
+  const trailing = text.slice(repeated[0].index! + repeated[0][0].length);
+  if (/^\s*(?:,?\s*(?:and|or|aur|ya|और|या|एंड|&)(?![\p{L}\p{M}\p{N}]))/iu.test(trailing)) return null;
+  const days = explicitWeekdays(repeated[0][1]).sort((a,b) => a-b);
+  const all = recurrenceEvidence(text);
+  if (!days.length || all.conflict || all.daily || all.negativeDaily ||
+      all.days.join(",") !== days.join(",")) return null;
+  // Do not accept an additional repeat anchor with a missing/unknown day.
+  const repeatResidue = text.replace(anchoredRepeat, " ");
+  if (matches(repeatResidue, "every|each|har|हर|साप्ताहिक|weekly").length) return null;
+  const ranges = [...text.matchAll(clockRangePattern())];
+  if (ranges.length !== 1) return null;
+  // Any other numeric constraint could be an interval, count or date; it is
+  // outside this proof. Relative date and weekday list are already bound.
+  if (/\d/u.test(text.replace(clockRangePattern(), " "))) return null;
+  const parts = matches(text, dayParts);
+  if (parts.length > 1) return null;
+  const clock = extractLiteralStandaloneDateAndClock(
+    `${relative[0][0]} ${parts[0]?.[0] ?? ""} ${ranges[0][0]}`, now, timeZone);
+  if (!clock) return null;
+  if (!days.includes(new Date(clock.scheduledDate + "T00:00:00Z").getUTCDay())) return null;
+  const today = calendarAnchorsInTimeZone(now, timeZone).today.date;
+  // The weekly projection uses repeatDays without a plannedDate lower
+  // bound. A tomorrow start cannot exclude an occurrence due today if
+  // the chosen repeat set includes today's weekday.
+  if (clock.scheduledDate !== today && days.includes(new Date(today + "T00:00:00Z").getUTCDay())) return null;
+  return { plannedDate:clock.scheduledDate, startMinutes:clock.startMinutes, endMinutes:clock.endMinutes,
+    repeatDays:days.join(",") };
+}
+
+/** Whole-current-request proof for the optional compact exact weekly proposal.
+ * The generic schedule extractor is NOT sufficient for this purpose. Here
+ * every recognized title, scheduling field and explicit tier is consumed;
+ * remaining text must be a closed affirmative single-create grammar. No
+ * operation is executed or inferred from the classifier title alone. */
+export function hasFullyBoundWeeklyTaskCreation(message: string, selectedTitle: string, now: Date, timeZone: string,
+  explicitTier?: "S" | "A" | "B" | "C"): boolean {
+  if (!extractExplicitWeeklyTaskSchedule(message, selectedTitle, now, timeZone) ||
+      /[?？]|__title__/iu.test(message)) return false;
+  const title = normalize(selectedTitle).trim().replace(/\s+/g, " ");
+  let text = normalize(message).replace(/\s+/g, " ");
+  const titleToken = token(escapeRegex(title));
+  // Unique full quote and title span already checked by schedule evidence.
+  if (/["“”]/u.test(text)) text = text.replace(/"[^"“”]+"|“[^"“”]+”/gu, " __title__ ");
+  else text = text.replace(titleToken, " __title__ ");
+  // Consume date/clock markers and only directly adjacent calendar glue.
+  text = text.replace(token("(?:(?:starting(?:\\s+on)?|from|on)\\s+)?(?:today|tomorrow|aaj|kal|आज|कल)(?:\\s+(?:से|को|se))?"), " ");
+  text = text.replace(explicitWeekdayRepeatPattern(), " ");
+  text = text.replace(token(dayParts + "(?:\\s+को)?"), " ");
+  const range = [...text.matchAll(clockRangePattern())];
+  if (range.length !== 1 || range[0].index === undefined) return false;
+  const end = range[0].index + range[0][0].length;
+  const after = text.slice(end).replace(/^\s+(?:तक(?:\s+का)?|tak(?:\s+ka)?|का|ke liye)(?![\p{L}\p{M}\p{N}])/iu, "");
+  text = text.slice(0,range[0].index) + " " + after;
+  const letters = "s|a|b|c|एस|ए|बी|सी";
+  const tierMap: Record<string,string> = {s:"S",a:"A",b:"B",c:"C","एस":"S","ए":"A","बी":"B","सी":"C"};
+  const label = "tier|priority|टियर|टिअर|प्रायोरिटी|प्राथमिकता";
+  const tierPattern = token(`(?:${label})\\s*[:=]?\\s*(${letters})|(${letters})\\s*[- ]?\\s*(?:tier|टियर)`);
+  const tiers = [...text.matchAll(tierPattern)];
+  if (tiers.length !== (explicitTier ? 1 : 0) || explicitTier && tierMap[tiers[0][1] ?? tiers[0][2]] !== explicitTier) return false;
+  text = text.replace(tierPattern," ");
+  // Commas are grammatical separators; no other sentence/control punctuation
+  // may survive. Politeness is limited to optional leading/trailing markers.
+  text = text.trim().replace(/[.!।]+$/u,"").replace(/,/g," ").replace(/\s+/g," ").trim()
+    .replace(/^(?:please|कृपया|प्लीज़|प्लीज)\s+/iu,"").replace(/\s+(?:please|कृपया|प्लीज़|प्लीज)$/iu,"").trim();
+  const noun = "(?:tasks?|quests?|habits?|टास्क|काम|हैबिट|आदत)";
+  const determiner = "(?:(?:a|one|new|my|एक|नया|नई|मेरे|ek|naya)\\s+)*";
+  const localVerb = "(?:बना\\s+दो|बना\\s+दीजिए|बनाओ|बनाइए|रख\\s+दो|रख\\s+दीजिए|जोड़\\s+दो|जोड़\\s+दो|ऐड\\s+कर\\s+दो|add\\s+kar\\s+do|add\\s+karo|create\\s+karo|bana\\s+do|banao|rakh\\s+do|jod\\s+do)";
+  const englishCreate = `(?:create|add|make)\\s+${determiner}(?:${noun}\\s+(?:(?:named|called|titled)\\s+)?__title__|__title__\\s+${noun})`;
+  const localCreate = `__title__\\s+(?:(?:नाम\\s+का|नाम\\s+की|naam\\s+ka|naam\\s+ki|का|की|ka|ki)\\s+)?${determiner}${noun}\\s+${localVerb}`;
+  // Recurrence follow-up may be expressed as a small adjunct to the same
+  // task, not another operation. The actual repeat days were bound above.
+  const repeatEn = "(?:(?:and\\s+)?(?:make\\s+sure\\s+(?:that\\s+)?)?(?:(?:it|this\\s+task|the\\s+task)\\s+)?(?:repeat|repeats))";
+  const repeatHi = "(?:(?:और|एंड|aur|and)\\s+)?(?:(?:ये\\s+भी\\s+)?(?:मेक\\s+श्योर\\s+करना\\s+कि|सुनिश्चित\\s+करो\\s+कि)\\s+)?(?:(?:ये|यह|इस|वो)\\s+टास्क\\s+)?(?:रिपीट\\s+हो|दोहराया\\s+जाए)";
+  const plainCreate = new RegExp(`^(?:${englishCreate}|${localCreate})(?:\\s+(?:${repeatEn}|${repeatHi}))?$`, "iu");
+  if (plainCreate.test(text)) return true;
+  // A standalone activity-time statement followed by an explicit request to
+  // add that same activity to the user's tasks; all schedule markers and
+  // title have already been consumed and no other clause is accepted.
+  const localActivity = "(?:मेरा|मेरी|मेरे|mera|meri)\\s+__title__\\s+(?:का|की|ka|ki)\\s+(?:टाइम|समय|time)\\s+(?:है|hai)";
+  const localAdd = `(?:उसको|इसको|इसे|उसके\\s+लिए|usko|isko)\\s+(?:मेरे|मेरी|mere)\\s+${noun}\\s+(?:में|mein|me)\\s+${localVerb}`;
+  return new RegExp(`^${localActivity}\\s+${localAdd}\\s+${repeatHi}$`, "iu").test(text);
 }
