@@ -18,7 +18,7 @@ const { resolveCreationClarification, creationIntentRequest, explicitCreationInt
 const { SARVAM_CHAT_LANGUAGES } = await jiti.import("../src/lib/assistant/sarvamLanguage.ts");
 const { LOCAL_ASSISTANT_CAPABILITIES, capabilitiesForV2Planning } = await jiti.import("../src/lib/assistant/capabilityRegistry.ts");
 const realFetch = globalThis.fetch;
-const oldEnv = Object.fromEntries(["AI_PROVIDER", "AI_API_KEY", "AI_MODEL", "SARVAM_API_KEY", "SARVAM_MODEL", "KARMA_ASSISTANT_V2", "KARMA_V2_PLANNER_MODEL", "KARMA_V2_GLM_CONTINUATION_REASONING_EFFORT"].map(key => [key, process.env[key]]));
+const oldEnv = Object.fromEntries(["AI_PROVIDER", "AI_API_KEY", "AI_MODEL", "SARVAM_API_KEY", "SARVAM_MODEL", "KARMA_ASSISTANT_V2", "KARMA_ASSISTANT_V2_ROLLOUT", "KARMA_ASSISTANT_V2_ACCOUNT_IDS", "KARMA_V2_PLANNER_MODEL", "KARMA_V2_GLM_CONTINUATION_REASONING_EFFORT"].map(key => [key, process.env[key]]));
 const personal = { apiKey: "synthetic-only", model: "openrouter/free" };
 // Synthetic account-local snapshot fixture, explicitly attested as synced.
 const scene = { screen: "assistant", timeZone: "UTC", taskStateChecked: true, pendingSyncCount: 0 };
@@ -166,6 +166,33 @@ test("Sarvam foreground uses fixed v2 endpoint, bounded completion and the serve
   const reply = await runAssistantTurn("account", "Explain loops", scene);
   assert.equal(reply.issue, undefined);
   assert.match(reply.reply, /loop/);
+});
+
+test("authenticated client compatibility restricts V2 provider transport but cannot enable it", async () => {
+  process.env.AI_PROVIDER = "sarvam";
+  process.env.SARVAM_MODEL = "sarvam-105b";
+  process.env.SARVAM_API_KEY = "synthetic-sarvam";
+  process.env.KARMA_ASSISTANT_V2_ROLLOUT = "all";
+  delete process.env.KARMA_ASSISTANT_V2_ACCOUNT_IDS;
+  let calls = 0;
+  globalThis.fetch = async (url, init) => {
+    calls++;
+    assert.equal(url, "https://api.sarvam.ai/v2/chat/completions");
+    const body = JSON.parse(init.body);
+    assert.equal(body.response_format, undefined);
+    return completion({ content: "A loop repeats code." });
+  };
+  process.env.KARMA_ASSISTANT_V2 = "true";
+  const old = await actualRunAssistantTurn("account", "Explain loops", {screen:"assistant",timeZone:"UTC",pendingSyncCount:0},
+    [], undefined, undefined, undefined, [], undefined, undefined, "sarvam", {v2ClientCompatible:false});
+  assert.equal(old.issue, undefined);
+  assert.match(old.reply, /loop/);
+  process.env.KARMA_ASSISTANT_V2 = "false";
+  const disabled = await actualRunAssistantTurn("account", "Explain loops", scene,
+    [], undefined, undefined, undefined, [], undefined, undefined, "sarvam", {v2ClientCompatible:true});
+  assert.equal(disabled.issue, undefined);
+  assert.match(disabled.reply, /loop/);
+  assert.equal(calls, 2, "Neither turn may reach strict V2 planner or Prism");
 });
 
 test("unrelated chat omits tools and prior assistant text cannot expose a device action", async () => {

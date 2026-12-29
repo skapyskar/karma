@@ -60,7 +60,7 @@ test("existing request IDs do not invoke provider again",async()=>{
   reset();state.duplicate=true;const r=await background(request());assert.equal(r.status,409);assert.equal((await r.json()).issue,"workflow-exists");assert.deepEqual(state.textCalls,[]);
 });
 test("original interactive route still selects its action provider, not text mode from body",async()=>{
-  reset();state.settings={onlineEnabled:true,memoryEnabled:false};const r=await interactive(request({mode:"background-text-v1"}));assert.equal(r.status,200);assert.equal((await r.json()).mode,undefined);assert.equal(state.actionCalls,1);assert.deepEqual(state.actionOptions,{semanticDiscovery:true,pendingIntents:[],pendingProposals:[]});assert.deepEqual(state.textCalls,[]);
+  reset();state.settings={onlineEnabled:true,memoryEnabled:false};const r=await interactive(request({mode:"background-text-v1"}));assert.equal(r.status,200);assert.equal((await r.json()).mode,undefined);assert.equal(state.actionCalls,1);assert.deepEqual(state.actionOptions,{semanticDiscovery:true,v2ClientCompatible:false,pendingIntents:[],pendingProposals:[]});assert.deepEqual(state.textCalls,[]);
 });
 
 test("only one explicit previous text exchange is admitted, and is fingerprinted",async()=>{

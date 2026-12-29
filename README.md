@@ -106,6 +106,10 @@ src/app/api/tasks/*       ← create / complete / uncomplete / update / delete
 src/app/dashboard/*       ← the HUD
 ```
 
+## Version 1.1.0
+
+The Sarvam assistant uses the reviewed semantic planner for compatible clients, including natural-language task workflows, bounded clarification, and explicit approval for consequential edits. Older Android clients keep the legacy assistant until updated. The Android app remains `com.karma.app` (version code 36).
+
 ## Version 1.0.0
 
 Mascots now train by default. Choose **Normal** instead of **Gym** to keep their original look. The Android app remains `com.karma.app` (version code 35).

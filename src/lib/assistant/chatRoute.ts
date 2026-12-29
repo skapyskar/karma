@@ -104,7 +104,14 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
     return NextResponse.json({ error: "Could not verify your online AI setting. No request was sent.", issue: "settings-unavailable" }, { status: 503 });
   }
 
-  const v2PlannerEnabled = !textOnly && assistantV2Enabled(selectedChatProvider, auth.user.id);
+  const inputScene = parsed.value.scene as SceneContext | undefined;
+  // A rollout flag authorizes V2 server-side, but pre-V2 clients cannot
+  // attest task freshness or carry an interactive continuation. Preserve
+  // their established path. Current clients with unknown cached mode
+  // still signal compatibility through the conversation or clean scene.
+  const v2ClientCompatible = !textOnly && Boolean(parsed.value.requireV2 ||
+    parsed.value.conversationId || inputScene?.taskStateChecked === true);
+  const v2PlannerEnabled = v2ClientCompatible && assistantV2Enabled(selectedChatProvider, auth.user.id);
   if (parsed.value.requireV2 && !v2PlannerEnabled) {
     return NextResponse.json({ error: "The online planner changed before this request could be sent. Refresh Assistant settings and try again.", issue: "planner-mode-changed" }, { status: 409 });
   }
@@ -128,7 +135,6 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
   }
 
   mark("settingsAndMemoryMs");
-  const inputScene = parsed.value.scene as SceneContext | undefined;
   const start = Date.parse(inputScene?.availability?.start ?? "");
   const end = Date.parse(inputScene?.availability?.end ?? "");
   let timeZone = savedAvailabilityProfile?.timeZone ?? (typeof inputScene?.timeZone === "string" ? inputScene.timeZone.slice(0, 100) : "UTC");
@@ -280,7 +286,7 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
       parsed.value.requestId, savedPreferences, workflowId,
       parsed.value.attachment,
       selectedChatProvider,
-      { semanticDiscovery: true, pendingIntents: [], pendingProposals,
+      { semanticDiscovery: true, v2ClientCompatible, pendingIntents: [], pendingProposals,
         ...(boundClarification && { boundClarification }),
         ...(parsed.value.sourceLanguageCode && { sourceLanguageCode: parsed.value.sourceLanguageCode }) },
     );

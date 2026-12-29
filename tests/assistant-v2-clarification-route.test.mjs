@@ -182,6 +182,29 @@ test("restrictive V2 mode assertion refuses rollback before provider or workflow
   assert.equal(f.calls.length,2);
 });
 
+test("global rollout preserves old-client legacy and admits compatible modern turns without overriding server configuration",async()=>{
+  reset();f.clarify=false;
+  const old=await post("Read my tasks",{scene:{pendingSyncCount:0}});
+  assert.equal(old.status,200);assert.equal(old.body.assistantDiagnostics.planner,"legacy");
+  assert.equal(f.calls[0].options.v2ClientCompatible,false);
+  // The compatibility signal is not permission and is not a freshness
+  // attestation by itself. The provider still checks task-state admission.
+  const modern=await post("Read my tasks",{conversationId,scene:{pendingSyncCount:1}});
+  assert.equal(modern.status,200);assert.equal(modern.body.assistantDiagnostics.planner,"v2");
+  assert.equal(f.calls[1].options.v2ClientCompatible,true);
+  assert.equal(f.calls[1].scene.taskStateChecked,undefined);
+  const modernClean=await post("Read my tasks",{scene:{taskStateChecked:true,pendingSyncCount:0}});
+  assert.equal(modernClean.status,200);assert.equal(modernClean.body.assistantDiagnostics.planner,"v2");
+  assert.equal(f.calls[2].options.v2ClientCompatible,true);
+  assert.equal(f.calls[2].scene.taskStateChecked,true);
+  f.v2=false;
+  const disabled=await post("Read my tasks",{conversationId,scene:{taskStateChecked:true,pendingSyncCount:0}});
+  assert.equal(disabled.status,200);assert.equal(disabled.body.assistantDiagnostics.planner,"legacy");
+  const rollback=await post("Read my tasks",{requireV2:true,conversationId});
+  assert.equal(rollback.status,409);assert.equal(rollback.body.issue,"planner-mode-changed");
+  assert.equal(f.calls.length,4);
+});
+
 test("typed categorical selection must be one exact listed option before any provider call",async()=>{
   const metadata=testCategoricalMetadata(createCategoricalClarification);assert.ok(metadata);
   for(const bad of ["A","S or B","S then delete Gym","Tier S","s","S."]){

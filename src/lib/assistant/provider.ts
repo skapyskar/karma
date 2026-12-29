@@ -1527,12 +1527,12 @@ export async function runAssistantTurn(
   workflowId?: string,
   importedDocument?: { name: string; text: string },
   selectedChatProvider?: "openrouter" | "sarvam",
-  options: { semanticDiscovery?: boolean; pendingIntents?: Array<{ accountId: string; turnId: string; planDigest: string; expiresAt: string; question: string }>;
+  options: { semanticDiscovery?: boolean; /** Authenticated route compatibility can restrict, never enable V2. */ v2ClientCompatible?: boolean; pendingIntents?: Array<{ accountId: string; turnId: string; planDigest: string; expiresAt: string; question: string }>;
     pendingProposals?: Array<{ workflowId: string; requestId: string; status: string; updatedAt: string; planDigest: string; capabilityIds: string[] }>;
     sourceLanguageCode?: string; boundClarification?: BoundV2Clarification } = {},
 ): Promise<AssistantResponse> {
   const provider = selectedChatProvider ?? (personal ? "openrouter" : process.env.AI_PROVIDER ?? "mock");
-  const v2PlannerEnabled = assistantV2Enabled(provider, userId);
+  const v2PlannerEnabled = options.v2ClientCompatible !== false && assistantV2Enabled(provider, userId);
   const requestTime = new Date();
   const requestTimeZone = scene.timeZone ?? "UTC";
   // The authenticated route supplies a CAS-claimed clarification. No client
