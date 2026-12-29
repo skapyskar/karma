@@ -13,10 +13,11 @@ import { openRouterCredentials } from "@/lib/assistant/openRouterConnection";
 import { ASSISTANT_REQUEST_MAX_BYTES, validateAssistantRequest } from "@/lib/assistant/requestValidation";
 import { memoryForOnlineContext } from "@/lib/assistant/memoryPolicy";
 import { unsupportedSensitiveRequestReply } from "@/lib/assistant/securityPolicy";
-import { conversationContextDomains } from "@/lib/assistant/contextPolicy";
+import { onlineMemoryContextDomains } from "@/lib/assistant/contextPolicy";
 import { beginAssistantWorkflow, classifyAssistantWorkflowOutcome, transitionAssistantWorkflow } from "@/lib/assistant/workflow";
 import { assistantAdmissionIssue, AssistantAdmissionExpired, ASSISTANT_SERVER_BUDGET_MS } from "@/lib/assistant/requestDeadline";
 import { validateWeeklyAvailabilityProfile } from "@/lib/assistant/weeklyAvailability";
+import { assistantV2Enabled } from "./sarvamConfig";
 
 /** Dedicated route wrappers select the mode; body and headers cannot enable tools. */
 export async function handleAssistantChat(req: NextRequest, mode: "interactive" | "background-text") {
@@ -94,7 +95,10 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
 
   let savedPreferences: Array<{ id: string; content: string; scope: string }> = [];
   try {
-    const domains = conversationContextDomains(parsed.value.history, parsed.value.message);
+    const v2PlannerEnabled = assistantV2Enabled(selectedChatProvider);
+    // V2 lets the planner interpret relevance from the consented preference
+    // subset; legacy domain regexes must not route memory into its context.
+    const domains = onlineMemoryContextDomains(parsed.value.history, parsed.value.message, v2PlannerEnabled);
     if (memoryEnabled) {
       const memories = await prisma.assistantMemory.findMany({
         where: { userId: auth.user.id, kind: "preference", OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
@@ -138,6 +142,50 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
     availabilityWindows: availabilityWindows.length ? availabilityWindows : undefined,
     availabilityProfile: savedAvailabilityProfile ?? undefined,
   };
+  let pendingIntents: Array<{ accountId: string; turnId: string; planDigest: string; expiresAt: string; question: string }> = [];
+  let pendingProposals: Array<{ workflowId: string; requestId: string; status: string; updatedAt: string; planDigest: string; capabilityIds: string[] }> = [];
+  if (!textOnly && assistantV2Enabled(selectedChatProvider)) {
+    try {
+      const [rows, workflows] = await Promise.all([
+        prisma.assistantWorkflowEvent.findMany({
+          where: { workflow: { userId: auth.user.id }, code: "assistant_v2_pending_intent",
+            createdAt: { gte: new Date(Date.now() - 15 * 60_000) } },
+          select: { detailsJson: true }, orderBy: { createdAt: "desc" }, take: 10,
+        }),
+        prisma.assistantWorkflow.findMany({ where: { userId: auth.user.id,
+          status: { in: ["AWAITING_APPROVAL", "WAITING_DEVICE", "AUTHORIZED", "OUTCOME_UNKNOWN"] },
+          updatedAt: { gte: new Date(Date.now() - 24 * 60 * 60_000) } },
+          select: { id: true, requestId: true, status: true, updatedAt: true, steps: { select: { capabilityId: true } } },
+          orderBy: { updatedAt: "desc" }, take: 5 }),
+      ]);
+      pendingIntents = rows.flatMap(row => {
+        const value = row.detailsJson;
+        if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+        const item = value as Record<string, unknown>;
+        return item.accountId === auth.user.id && typeof item.turnId === "string" && /^[a-f0-9]{64}$/.test(String(item.planDigest)) &&
+          typeof item.expiresAt === "string" && Date.parse(item.expiresAt) > Date.now() && typeof item.question === "string"
+          ? [item as unknown as typeof pendingIntents[number]] : [];
+      }).slice(0, 3);
+      if (workflows.length) {
+        const planEvents = await prisma.assistantWorkflowEvent.findMany({ where: { workflowId: { in: workflows.map(item => item.id) },
+          code: "workflow_plan_validated" }, select: { workflowId: true, detailsJson: true }, orderBy: { createdAt: "desc" } });
+        const latestPlan = new Map<string, string>();
+        for (const event of planEvents) {
+          const details = event.detailsJson;
+          const digest = details && typeof details === "object" && !Array.isArray(details)
+            ? (details as Record<string, unknown>).fingerprint : null;
+          if (!latestPlan.has(event.workflowId) && typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest)) latestPlan.set(event.workflowId, digest);
+        }
+        pendingProposals = workflows.flatMap(item => {
+          const planDigest = latestPlan.get(item.id);
+          return planDigest ? [{ workflowId: item.id, requestId: item.requestId, status: item.status,
+            updatedAt: item.updatedAt.toISOString(), planDigest, capabilityIds: item.steps.map(step => step.capabilityId) }] : [];
+        });
+      }
+    } catch {
+      return NextResponse.json({ error: "Could not verify pending assistant clarification context. No request was sent.", issue: "pending-context-unavailable" }, { status: 503 });
+    }
+  }
   let personal: ReturnType<typeof openRouterCredentials> | undefined;
   try {
     const connection = await prisma.assistantConnection.findUnique({ where: { userId: auth.user.id } });
@@ -179,6 +227,8 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
       parsed.value.requestId, savedPreferences, workflowId,
       parsed.value.attachment,
       selectedChatProvider,
+      { semanticDiscovery: true, pendingIntents, pendingProposals,
+        ...(parsed.value.sourceLanguageCode && { sourceLanguageCode: parsed.value.sourceLanguageCode }) },
     );
     mark("providerFinishedMs");
     if (serverTimeout.aborted && !req.signal.aborted && response.issue === "cancelled") {
@@ -186,16 +236,25 @@ export async function handleAssistantChat(req: NextRequest, mode: "interactive" 
       response.reply = "The online assistant reached its execution deadline. Check saved action status before retrying.";
     }
     const outcome = classifyAssistantWorkflowOutcome(response);
+    const { pendingIntent, ...publicResponse } = response;
+    if (pendingIntent && workflowId) {
+      try {
+        await prisma.assistantWorkflowEvent.create({ data: { workflowId, state: "EXECUTING", code: "assistant_v2_pending_intent", detailsJson: pendingIntent } });
+      } catch {
+        await transitionAssistantWorkflow(auth.user.id, workflowId, "FAILED", "pending_intent_persistence_failed", { issue: "pending-context-unavailable" });
+        return NextResponse.json({ error: "Karma could not save this clarification safely. Please ask again.", issue: "pending-context-unavailable" }, { status: 503 });
+      }
+    }
     const recovery = recoverAnswer && outcome.state === "COMPLETED" ? makeBackgroundAnswer(parsed.value.requestId, response, Date.now()) : null;
     const recorded = await transitionAssistantWorkflow(auth.user.id, workflowId, outcome.state, "provider_turn_finished",
       recovery ? { ...outcome.summary, [BACKGROUND_ANSWER_KEY]: recovery } : outcome.summary);
     const workflow = await prisma.assistantWorkflow.findFirst({ where: { id: workflowId, userId: auth.user.id }, select: { status: true } });
     if (!recorded && workflow?.status !== outcome.state) return NextResponse.json({ error: "The saved workflow changed while the provider was responding. Check action status.", issue: "workflow-exists", workflowId, status: workflow?.status }, { status: 409 });
-    const toolResults = response.toolResults.filter(result => result.tool !== "get_scene");
+    const toolResults = publicResponse.toolResults.filter(result => result.tool !== "get_scene");
     mark("completedMs");
     console.info(JSON.stringify({ event: "assistant.turn.timing", requestId: parsed.value.requestId,
       historyMessages: parsed.value.history.length, ...timing, status: workflow?.status ?? outcome.state, issue: outcome.summary.issue }));
-    return NextResponse.json({ success: true, ...(textOnly && { mode: backgroundMode, requestId: parsed.value.requestId }), ...response, workflowId, workflowStatus: workflow?.status ?? outcome.state, toolResults }, textOnly ? { headers: { "Cache-Control": "private, no-store" } } : undefined);
+    return NextResponse.json({ success: true, ...(textOnly && { mode: backgroundMode, requestId: parsed.value.requestId }), ...publicResponse, workflowId, workflowStatus: workflow?.status ?? outcome.state, toolResults }, textOnly ? { headers: { "Cache-Control": "private, no-store" } } : undefined);
   } catch (error) {
     if (error instanceof AssistantAdmissionExpired) return deadlineResponse();
     const lost = activeDeviceLostResponse(error);

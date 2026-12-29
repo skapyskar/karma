@@ -74,6 +74,63 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
   { key: "FIRST_GOAL_COMPLETED", label: "Goal Getter", check: ({ completedGoalCount }) => completedGoalCount >= 1 },
 ];
 
+/** Read the Fam achievement cabinet shared by the manual page and assistant. */
+export async function readFamAchievements(
+  famId: string,
+  client: Pick<Prisma.TransactionClient, "famAchievement"> = prisma,
+) {
+  const unlocked = await client.famAchievement.findMany({
+    where: { famId },
+    select: { key: true, unlockedAt: true },
+  });
+  const unlockedByKey = new Map(unlocked.map(row => [row.key, row.unlockedAt]));
+  return ACHIEVEMENT_DEFS.map(({ key, label }) => ({
+    key,
+    label,
+    unlocked: unlockedByKey.has(key),
+    unlockedAt: unlockedByKey.get(key) ?? null,
+  }));
+}
+
+export interface FamActivityCursor { createdAt: string; id: string }
+export interface FamActivityRecord {
+  id: string;
+  type: FamActivityType;
+  message: string;
+  createdAt: Date;
+  actor: { username: string | null; name: string | null } | null;
+}
+export interface FamActivityPage {
+  activities: FamActivityRecord[];
+  hasMore: boolean;
+  nextCursor: FamActivityCursor | null;
+}
+
+/** Read a stable, bounded Fam feed page shared by the manual page and assistant. */
+export async function readFamActivity(
+  famId: string,
+  client: Pick<Prisma.TransactionClient, "famActivity"> = prisma,
+  cursor?: FamActivityCursor,
+): Promise<FamActivityPage> {
+  const before = cursor ? new Date(cursor.createdAt) : undefined;
+  if (cursor && (!Number.isFinite(before?.getTime()) || !cursor.id || cursor.id.length > 100)) {
+    throw new Error("Invalid Fam activity cursor.");
+  }
+  const rows = await client.famActivity.findMany({
+    where: { famId, ...(cursor && before ? { OR: [
+      { createdAt: { lt: before } },
+      { createdAt: before, id: { lt: cursor.id } },
+    ] } : {}) },
+    select: { id: true, type: true, message: true, createdAt: true, actor: { select: { username: true, name: true } } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 31,
+  });
+  const hasMore = rows.length > 30;
+  const activities = rows.slice(0, 30);
+  const last = activities[activities.length - 1];
+  return { activities, hasMore, nextCursor: hasMore && last ? { createdAt: last.createdAt.toISOString(), id: last.id } : null };
+}
+
 /**
  * Evaluate all achievement definitions against a Fam's current state and unlock
  * any newly-earned ones (persisting + logging an activity entry). Call this after
@@ -278,11 +335,35 @@ export async function getFamSeasonScore(famId: string, seasonId: string): Promis
   return agg._sum.totalXP ?? 0;
 }
 
+export type FamRankingScope = "global" | "monthly" | "all-time";
+export interface FamRankingRow {
+  famId: string;
+  name: string;
+  icon: string | null;
+  score: number;
+  avgMomentum: number;
+  consistencyPct: number;
+  participationPct: number;
+  stabilityPct: number;
+}
+
+/** Shared ranking projection for the manual leaderboard and assistant pages. */
+export async function readFamRankings(scope: FamRankingScope, limit = 100, offset = 0): Promise<{ rankings: FamRankingRow[]; total: number }> {
+  if (!(["global", "monthly", "all-time"] as const).includes(scope) || !Number.isSafeInteger(limit) || limit < 1 ||
+      !Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid Fam ranking page.");
+  const fams = await prisma.fam.findMany({ select: { id: true, name: true, icon: true } });
+  const rankings: FamRankingRow[] = scope === "all-time"
+    ? await Promise.all(fams.map(async fam => ({ famId: fam.id, name: fam.name, icon: fam.icon,
+      score: await famLifetimeXP(fam.id), avgMomentum: 0, consistencyPct: 0, participationPct: 0, stabilityPct: 0 })))
+    : await Promise.all(fams.map(async fam => ({ famId: fam.id, name: fam.name, icon: fam.icon,
+      ...await computeFamRankingScore(fam.id, scope === "monthly" ? 30 : 7) })));
+  rankings.sort((left, right) => right.score - left.score);
+  return { rankings: rankings.slice(offset, offset + limit), total: rankings.length };
+}
+
 /** This Fam's position (1-based) in the same weighted 7-day ranking used by /api/fam/rankings?scope=global. */
 export async function getFamGlobalRank(famId: string): Promise<{ rank: number; totalFams: number; score: number }> {
-  const fams = await prisma.fam.findMany({ select: { id: true } });
-  const scores = await Promise.all(fams.map(async (f) => ({ id: f.id, score: (await computeFamRankingScore(f.id, 7)).score })));
-  scores.sort((a, b) => b.score - a.score);
-  const index = scores.findIndex((s) => s.id === famId);
-  return { rank: index + 1, totalFams: scores.length, score: scores[index]?.score ?? 0 };
+  const { rankings, total } = await readFamRankings("global", Number.MAX_SAFE_INTEGER);
+  const index = rankings.findIndex(fam => fam.famId === famId);
+  return { rank: index + 1, totalFams: total, score: rankings[index]?.score ?? 0 };
 }

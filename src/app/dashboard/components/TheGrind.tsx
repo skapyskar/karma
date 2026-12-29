@@ -14,6 +14,7 @@ import { compareHabitSchedule, dayKey, dayStart, habitWeekdayLabel, taskPeriodLa
 import { CopyTaskButton, PasteTaskControl } from "./TaskClipboardControls";
 
 interface TheGrindProps {
+  userId: string;
   weeklyTemplates: Task[];
   backlogTasks: Task[];
   dailyTasks: Task[];
@@ -32,7 +33,7 @@ function last7Days(): Date[] {
   });
 }
 
-export default function TheGrind({ weeklyTemplates, backlogTasks, dailyTasks, grindRef, dumpRef }: TheGrindProps) {
+export default function TheGrind({ userId, weeklyTemplates, backlogTasks, dailyTasks, grindRef, dumpRef }: TheGrindProps) {
   const router = useRouter();
   const { celebrate } = useRewards();
 
@@ -319,7 +320,7 @@ export default function TheGrind({ weeklyTemplates, backlogTasks, dailyTasks, gr
       <section ref={grindRef} className="desktop-snap-page desktop-list-page" aria-labelledby="habits-title">
         <h1 id="habits-title">Habits</h1>
         <div className="desktop-habits-grid">
-          <div className="desktop-quest-pane"><DailyBoard dailyTasks={dailyTasks} weeklyTemplates={weeklyTemplates} /></div>
+          <div className="desktop-quest-pane"><DailyBoard userId={userId} dailyTasks={dailyTasks} weeklyTemplates={weeklyTemplates} /></div>
           <div className="glass desktop-list-card">
           <div className="flex items-center gap-2.5 mb-4">
             <span className="chip r-md w-[34px] h-[34px] grid place-items-center text-acc">

@@ -74,6 +74,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ routine
   const deviceReceipt = body.deviceReceipt === undefined ? null : body.deviceReceipt;
   if (deviceReceipt !== null && !validRoutineDeviceReceipt(deviceReceipt)) return json({ error: "The device action receipt is invalid." }, 400);
   try {
+    if (body.checkOnly === true) {
+      const saved = await prisma.assistantRoutineRun.findUnique({ where: { userId_requestId: { userId, requestId } } });
+      if (!saved) return json({ error: "No saved run was found for this request. Review the routine before starting a new run." }, 404);
+      if (saved.routineId !== routineId || saved.routineVersion !== expectedVersion) return json({ error: "This run ID belongs to a different routine version." }, 409);
+      return json({ runId: saved.id, status: saved.status, results: saved.resultsJson,
+        message: "Returning the saved run status. No action was started or resumed." });
+    }
     const routine = await prisma.assistantRoutine.findFirst({ where: { id: routineId, userId, deletedAt: null } });
     if (!routine) return json({ error: "That routine no longer exists." }, 404);
     if (!routine.enabled) return json({ error: "That routine is disabled. Enable it before running it." }, 409);

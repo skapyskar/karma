@@ -9,6 +9,9 @@ import { formatWorkflowStatus, type WorkflowStatus } from "../offline/workflowRe
 import { formatPendingSyncSummary } from "./syncStatus";
 import { findOfflineTaskTitleCandidates, formatOfflineTaskDetails, formatTaskScheduleDetails, recommendNextOfflineTask, searchOfflineTasks } from "./localTaskSearch";
 import { describeLocalMutation } from "./mutationOutcome";
+import { taskCopyForDestination } from "./taskDuplication";
+import type { TaskCopySource } from "../taskClipboard";
+import { pasteScheduleConflict } from "../taskClipboard";
 import type { LocalMutationOutcome } from "./mutationOutcome";
 
 // Storage and mutation contracts are intentionally independent of IndexedDB and React.
@@ -54,9 +57,75 @@ type Reply = { text: string; deleteProposal?: DeleteProposal; taskId?: string; t
   needsOnlineResolution?: boolean;
   offer?: FollowUpOffer; reason?: string };
 type TaskRecord = Record<string, unknown> & { id: string; title: string; version: number; venue?: unknown; plannedStartTime?: unknown; plannedEndTime?: unknown };
+type LocalEditUpdates = Extract<LocalCommand, { kind: "editFields" }>["updates"];
 
 function isTask(row: Record<string, unknown>): row is TaskRecord {
   return typeof row.id === "string" && typeof row.title === "string" && typeof row.version === "number";
+}
+
+function prepareLocalFieldUpdate(task: TaskRecord, updates: LocalEditUpdates):
+  { ok: true; fields: Record<string, unknown>; changed: boolean } | { ok: false; error: string } {
+  const allowed = ["venue", "allocatedDuration", "frequency", "scheduledDate", "deadlineTime"];
+  if (!Object.keys(updates).length || Object.keys(updates).some(key => !allowed.includes(key))) {
+    return { ok: false, error: "Choose at least one supported task field." };
+  }
+  const hasVenue = Object.hasOwn(updates, "venue");
+  const hasDuration = Object.hasOwn(updates, "allocatedDuration");
+  const hasFrequency = Object.hasOwn(updates, "frequency");
+  const hasScheduledDate = Object.hasOwn(updates, "scheduledDate");
+  const hasDeadlineTime = Object.hasOwn(updates, "deadlineTime");
+  const venue = updates.venue === null || (typeof updates.venue === "string" && !updates.venue.trim())
+    ? null : typeof updates.venue === "string" ? updates.venue.trim() : undefined;
+  const validDate = (value: unknown) => value === null || typeof value === "string" && Number.isFinite(Date.parse(value));
+  if ((hasVenue && (venue === undefined || venue !== null && venue.length > 200)) ||
+      (hasDuration && updates.allocatedDuration !== null && (!Number.isSafeInteger(updates.allocatedDuration) ||
+        Number(updates.allocatedDuration) < 1 || Number(updates.allocatedDuration) > 1440)) ||
+      (hasFrequency && (!Number.isSafeInteger(updates.frequency) || Number(updates.frequency) < 1 || Number(updates.frequency) > 50)) ||
+      (hasScheduledDate && !validDate(updates.scheduledDate)) || (hasDeadlineTime && !validDate(updates.deadlineTime))) {
+    return { ok: false, error: "Choose a valid venue, duration, repetition count, scheduled day, or deadline." };
+  }
+  if (hasScheduledDate && task.type !== "DAILY") return { ok: false, error: "Only daily tasks have an editable scheduled day." };
+  const fields = {
+    ...(hasVenue && { venue }),
+    ...(hasDuration && { allocatedDuration: updates.allocatedDuration }),
+    ...(hasFrequency && { frequency: updates.frequency }),
+    ...(hasScheduledDate && { scheduledDate: updates.scheduledDate }),
+    ...(hasDeadlineTime && { deadlineTime: updates.deadlineTime }),
+  };
+  const changed = (hasVenue && venue !== (typeof task.venue === "string" ? task.venue : null)) ||
+    (hasDuration && updates.allocatedDuration !== (typeof task.allocatedDuration === "number" ? task.allocatedDuration : null)) ||
+    (hasFrequency && updates.frequency !== (typeof task.frequency === "number" ? task.frequency : 1)) ||
+    (hasScheduledDate && dateKey(updates.scheduledDate) !== dateKey(task.scheduledDate)) ||
+    (hasDeadlineTime && (updates.deadlineTime === null ? task.deadlineTime != null :
+      Date.parse(String(updates.deadlineTime)) !== Date.parse(String(task.deadlineTime))));
+  return { ok: true, fields, changed: Boolean(changed) };
+}
+
+const taskCopyDateFields = ["plannedDate", "scheduledDate", "deadline", "deadlineTime", "plannedStartTime", "plannedEndTime"] as const;
+
+function localCopySource(task: TaskRecord): (TaskCopySource & { version: number }) | null {
+  const asDate = (value: unknown) => {
+    if (value == null) return null;
+    const date = value instanceof Date ? new Date(value) : typeof value === "string" || typeof value === "number" ? new Date(value) : null;
+    return date && Number.isFinite(date.getTime()) ? date : undefined;
+  };
+  const dates = Object.fromEntries(taskCopyDateFields.map(field => [field, asDate(task[field])])) as Record<typeof taskCopyDateFields[number], Date | null | undefined>;
+  if (taskCopyDateFields.some(field => dates[field] === undefined) || !dates.plannedDate) return null;
+  if (typeof task.type !== "string" || typeof task.tier !== "string" || typeof task.category !== "string" ||
+      typeof task.frequency !== "number" || !Number.isSafeInteger(task.frequency) || task.frequency < 1) return null;
+  return {
+    version: task.version, title: task.title,
+    description: typeof task.description === "string" ? task.description : null,
+    venue: typeof task.venue === "string" ? task.venue : null,
+    type: task.type as TaskCopySource["type"], tier: task.tier as TaskCopySource["tier"],
+    category: task.category as TaskCopySource["category"],
+    repeatDays: typeof task.repeatDays === "string" ? task.repeatDays : null,
+    allocatedDuration: typeof task.allocatedDuration === "number" ? task.allocatedDuration : null,
+    frequency: task.frequency,
+    plannedDate: dates.plannedDate, scheduledDate: dates.scheduledDate ?? null,
+    deadline: dates.deadline ?? null, deadlineTime: dates.deadlineTime ?? null,
+    plannedStartTime: dates.plannedStartTime ?? null, plannedEndTime: dates.plannedEndTime ?? null,
+  };
 }
 
 function normalized(value: string) {
@@ -307,21 +376,51 @@ export function createLocalTaskRuntime(ports: LocalTaskPorts) {
       const result = await fenced(userId, epoch, () => ports.createTask(userId, { title: command.title, ...fields }));
       return { text: describeLocalMutation(result, `Saved “${command.title}” ${destination}.`, reviewSync), taskId: result?.task.id };
     }
-    if (command.kind === "compound") {
-      if (command.actions.every(action => action.kind === "create")) {
-        const payloads = command.actions.map(action => {
-        const fields = action.list === "backlog" ? { type: "BACKLOG" } :
-          action.list === "daily habit" || action.list === "weekly habit" ?
-            { type: "WEEKLY", repeatDays: action.repeatDays ?? "0,1,2,3,4,5,6" } :
-            { type: "DAILY", scheduledDate: (action.list === "tomorrow" ? tomorrow : dayStart(now)).toISOString() };
-        return { title: action.title, ...fields };
-        });
-        const result = await fenced(userId, epoch, () => ports.createTasks(userId, payloads));
-        if (!result) return { text: "I couldn’t queue the complete set of tasks on this account, so no task was added." };
-        const lines = command.actions.map(action => action.kind === "create" ?
-          `• “${action.title}” (${action.list === "backlog" ? "Backlog" : action.list === "daily habit" || action.list === "weekly habit" ? "habit" : action.list})` : "");
-        return { text: `Queued ${command.actions.length} items on this device. They’ll sync individually when the connection is available; check sync status for server confirmation.\n${lines.join("\n")}` };
+    const offlineCreationActions = command.kind === "duplicate" ? [command] :
+      command.kind === "compound" && command.actions.length > 0 && command.actions.every(action => action.kind === "create" || action.kind === "duplicate")
+        ? command.actions : null;
+    if (offlineCreationActions) {
+      const payloads: Record<string, unknown>[] = [];
+      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      for (const action of offlineCreationActions) {
+        if (action.kind === "create") {
+          const fields = action.list === "backlog" ? { type: "BACKLOG" } :
+            action.list === "daily habit" || action.list === "weekly habit" ?
+              { type: "WEEKLY", repeatDays: action.repeatDays ?? "0,1,2,3,4,5,6" } :
+              { type: "DAILY", scheduledDate: (action.list === "tomorrow" ? tomorrow : dayStart(now)).toISOString() };
+          payloads.push({ title: action.title, ...fields });
+          continue;
+        }
+        const matches = tasks.filter(task => normalized(task.title) === normalized(action.title));
+        if (matches.length !== 1) {
+          return { text: matches.length
+            ? `I found more than one task called “${action.title}”. No copies were queued; use a more specific title or resolve the duplicate tasks first.`
+            : `I couldn’t find “${action.title}” in this account’s offline task list. No copies were queued; sync or open the task list first.` };
+        }
+        const source = matches[0];
+        const copySource = localCopySource(source);
+        if (!copySource) return { text: `“${source.title}” has task details that can’t be copied safely from this offline cache. No copies were queued.` };
+        const copied = taskCopyForDestination(copySource, source.version, action.destination, timezone, now);
+        if (!copied.ok) return { text: `${copied.error} No copies were queued.` };
+        const candidate = { ...copied.input, ...(copied.pasteTimeZone && { pasteTimeZone: copied.pasteTimeZone }) };
+        if (candidate.plannedStartTime || candidate.plannedEndTime) {
+          const conflict = pasteScheduleConflict(candidate, [...tasks, ...payloads]);
+          if (conflict) return { text: `${conflict} No copies were queued.` };
+        }
+        payloads.push({ ...copied.input });
       }
+      const result = await fenced(userId, epoch, () => ports.createTasks(userId, payloads));
+      if (!result) return { text: "I couldn’t queue the complete set of requested tasks on this account, so no task was added." };
+      const copyCount = offlineCreationActions.filter(action => action.kind === "duplicate").length;
+      const createCount = offlineCreationActions.length - copyCount;
+      const summary = [createCount ? `${createCount} new item${createCount === 1 ? "" : "s"}` : "",
+        copyCount ? `${copyCount} cop${copyCount === 1 ? "y" : "ies"}` : ""].filter(Boolean).join(" and ");
+      const lines = offlineCreationActions.map(action => action.kind === "duplicate"
+        ? `• Copy of “${action.title}” → ${action.destination === "BACKLOG" ? "Dump" : action.destination === "DAILY" ? "Today" : "Habits"}`
+        : `• “${action.title}” (${action.list === "backlog" ? "Dump" : action.list === "daily habit" || action.list === "weekly habit" ? "habit" : action.list})`);
+      return { text: `Queued ${summary} on this device. It will sync when the connection is available; check sync status for server confirmation.\n${lines.join("\n")}` };
+    }
+    if (command.kind === "compound") {
       if (command.actions.every(action => action.kind === "rename" || action.kind === "prioritize")) {
         const resolution = resolveLocalTaskMetadataUpdates(command.actions, tasks);
         if ("error" in resolution) {
@@ -469,6 +568,13 @@ export function createLocalTaskRuntime(ports: LocalTaskPorts) {
       const text = command.kind === "rename" ? `Renamed “${task.title}” to “${command.title}”.` :
         `Set “${task.title}” to tier ${command.tier}.`;
       return { text: describeLocalMutation(result, text, reviewSync), taskId: task.id };
+    }
+    if (command.kind === "editFields") {
+      const edit = prepareLocalFieldUpdate(task, command.updates);
+      if (!edit.ok) return { text: `${edit.error} No changes were queued.` };
+      if (!edit.changed) return { text: "This task already has those details. No changes were queued." };
+      const result = await fenced(userId, epoch, () => ports.updateTask(userId, { taskId: task.id, expectedVersion: task.version, ...edit.fields }));
+      return { text: describeLocalMutation(result, `Updated “${task.title}” details.`, reviewSync), taskId: task.id };
     }
     if (command.kind === "undo") {
       if (Number(task.completedFrequency ?? 0) < 1) return { text: "This task has no logged progress to undo." };

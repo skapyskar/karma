@@ -371,10 +371,14 @@ function AccountSyncStatus({ userId, inline, bootstrapSync }: BadgeProps) {
             <div className="flex max-h-72 flex-col gap-3 overflow-y-auto text-xs">
               {status.conflicts.map((c) => (
                 <div key={c.clientMutationId} className="r-md border border-line p-3">
-                  <p className="font-medium text-gold">{c.rejected ? "Change rejected" : "Changed on another device"}</p>
+                  <p className="font-medium text-gold">{c.entityType === "REMINDER" ? "Reminder cancellation needs review" : c.rejected ? "Change rejected" : "Changed on another device"}</p>
                   <p>{c.lastError}</p>
-                  <p className="mt-1 text-ink2">Local title: {String(c.payload.title ?? "(unchanged)")}</p>
-                  <p className="text-ink2">Server title: {String(c.conflictServerTask?.title ?? "(unknown)")}</p>
+                  {c.entityType === "REMINDER" ? <p className="mt-1 text-ink2">{c.reminderLocalState === "confirmed"
+                    ? "This device’s notification was cancelled. Refresh reminders to review the saved schedule."
+                    : "The local notification cancellation is still unconfirmed. Discard this stale queued change and refresh reminders before trying again."}</p> : <>
+                    <p className="mt-1 text-ink2">Local title: {String(c.payload.title ?? "(unchanged)")}</p>
+                    <p className="text-ink2">Server title: {String(c.conflictServerTask?.title ?? "(unknown)")}</p>
+                  </>}
                   <div className="mt-2.5 flex gap-2">
                     <button
                       type="button"

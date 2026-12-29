@@ -76,7 +76,8 @@ test("claimed routine audio controls map seek, shuffle and repeat to verified pl
   const original = { fetch: globalThis.fetch, window: globalThis.window, localStorage: globalThis.localStorage,
     navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator") };
   const values = new Map();
-  const state = { playing: true, asset: "/audio/music/track.m4a", currentTime: 0, duration: 300, volume: 65, shuffle: false, repeatMode: "off" };
+  const state = { playing: true, asset: "/audio/music/track.m4a", currentTime: 0, duration: 300, volume: 65, shuffle: false, repeatMode: "off",
+    rain: false, fire: false, wind: false, ocean: false, ambientVolumes: { rain: 50, fire: 50, wind: 50, ocean: 50 }, masterVolume: 70 };
   let receipt;
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_key, callback) => callback() } } });
   globalThis.localStorage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
@@ -88,6 +89,10 @@ test("claimed routine audio controls map seek, shuffle and repeat to verified pl
       if (command.action === "seek") state.currentTime = command.value;
       if (command.action === "shuffle") state.shuffle = command.enabled;
       if (command.action === "repeat") state.repeatMode = command.mode;
+      if (command.kind === "ambience" && command.action === "volume") {
+        if (command.key === "master") state.masterVolume = command.value;
+        else state.ambientVolumes[command.key] = command.value;
+      }
       return "Updated playback state.";
     };
     return true;
@@ -101,13 +106,15 @@ test("claimed routine audio controls map seek, shuffle and repeat to verified pl
   try {
     const { runRoutineWithDeviceActions } = await createJiti(import.meta.url).import("../src/lib/assistant/routineDeviceClient.ts");
     const inputs = [
-      { action: "seek", value: 90 },
-      { action: "shuffle", enabled: true },
-      { action: "repeat", mode: "one" },
+      { channel: "music", action: "seek", value: 90 },
+      { channel: "music", action: "shuffle", enabled: true },
+      { channel: "music", action: "repeat", mode: "one" },
+      { channel: "ambience", action: "volume", key: "rain", value: 37 },
+      { channel: "ambience", action: "volume", key: "master", value: 73 },
     ];
     for (const [index, input] of inputs.entries()) {
       const action = { actionId: `d${index}acb00d-babd-4f14-b529-4eed4f750601`, operationId: `routine_abcdefghi_${index + 1}`,
-        ordinal: 1, capabilityId: "audio.music.control", input: { channel: "music", ...input } };
+        ordinal: 1, capabilityId: "audio.music.control", input };
       globalThis.fetch = async (_url, options) => {
         const body = JSON.parse(options.body);
         if (body.claimAction) return Response.json({ status: "CLAIMED" });
@@ -119,9 +126,20 @@ test("claimed routine audio controls map seek, shuffle and repeat to verified pl
       assert.equal(receipt.state.currentTime, state.currentTime);
       assert.equal(receipt.state.shuffle, state.shuffle);
       assert.equal(receipt.state.repeatMode, state.repeatMode);
+      if (input.channel === "ambience") {
+        assert.equal(receipt.state.ambientVolumes.rain, state.ambientVolumes.rain);
+        assert.equal(receipt.state.masterVolume, state.masterVolume);
+      }
     }
   } finally {
     globalThis.fetch = original.fetch; globalThis.window = original.window; globalThis.localStorage = original.localStorage;
     if (original.navigator) Object.defineProperty(globalThis, "navigator", original.navigator); else delete globalThis.navigator;
   }
+});
+
+test('status-only checks never claim or execute a waiting device action',async()=>{
+ const previous=globalThis.fetch;let calls=0;
+ globalThis.fetch=async(_url,init)=>{calls++;assert.equal(JSON.parse(init.body).checkOnly,true);return Response.json({status:'WAITING_DEVICE',pendingAction:{actionId:'untrusted'}});};
+ try { const result=await runRoutineWithDeviceActions('user-1','routine-1',{confirmed:true,expectedVersion:1,requestId:'request-123',checkOnly:true});assert.equal(result.status,'WAITING_DEVICE');assert.equal(calls,1); }
+ finally {globalThis.fetch=previous;}
 });

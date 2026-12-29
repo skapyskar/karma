@@ -511,8 +511,14 @@ test("offline theme commands resolve every shipped theme by full name or ID", ()
     { id: "orchid-01", name: "Orchid" });
   assert.deepEqual(parseThemeCommand("switch to theme Pastel Aurora", themes),
     { id: themes.find(theme => theme.name === "Pastel Aurora").id, name: "Pastel Aurora" });
+  for (const theme of themes) {
+    assert.deepEqual(parseThemeCommand(`theme ko ${theme.id} pe set karo`, themes), { id: theme.id, name: theme.name }, `Hinglish ${theme.id}`);
+    assert.deepEqual(parseThemeCommand(`थीम को ${theme.id} पर लगाओ`, themes), { id: theme.id, name: theme.name }, `Hindi ${theme.id}`);
+  }
   assert.equal(parseThemeCommand("use an imaginary theme", themes), null);
   assert.equal(parseThemeCommand("don't use Orchid", themes), null);
+  assert.equal(parseThemeCommand("Orchid ko mat lagao", themes), null);
+  assert.equal(parseThemeCommand("थीम को orchid-01 पर लगाओ और वॉलपेपर छुपाओ", themes), null);
   assert.equal(parseThemeCommand("tell me about the Orchid theme", themes), null);
 });
 
@@ -522,7 +528,14 @@ test("offline appearance commands change only explicit wallpaper and mascot anim
   assert.deepEqual(parseAppearanceCommand("animate the characters"), { kind: "characterAnimations", enabled: true });
   assert.deepEqual(parseAppearanceCommand("reduce animations for a low-end device"), { kind: "characterAnimations", enabled: false });
   assert.deepEqual(parseAppearanceCommand("turn off character animations"), { kind: "characterAnimations", enabled: false });
+  assert.deepEqual(parseAppearanceCommand("wallpaper dikhao"), { kind: "wallpaper", enabled: true });
+  assert.deepEqual(parseAppearanceCommand("वॉलपेपर दिखाओ"), { kind: "wallpaper", enabled: true });
+  assert.deepEqual(parseAppearanceCommand("theme wallpaper chhupa do"), { kind: "wallpaper", enabled: false });
+  assert.deepEqual(parseAppearanceCommand("character animations chalu karo"), { kind: "characterAnimations", enabled: true });
+  assert.deepEqual(parseAppearanceCommand("character animation band karo"), { kind: "characterAnimations", enabled: false });
   assert.equal(parseAppearanceCommand("don't hide the wallpaper"), null);
+  assert.equal(parseAppearanceCommand("wallpaper mat dikhao"), null);
+  assert.equal(parseAppearanceCommand("वॉलपेपर दिखाओ और एनिमेशन चालू करो"), null);
   assert.equal(parseAppearanceCommand("hide wallpaper and then turn on animations"), null);
   assert.equal(parseAppearanceCommand("change my notification settings"), null);
 });

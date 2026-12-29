@@ -53,6 +53,10 @@ test("online task requests flush outstanding sync and recheck before one authent
   assert.deepEqual(body.attachment, {name: "note.pdf", text: "notes"});
   assert.deepEqual(body.history, input.history);
   assert.equal(body.scene.pendingSyncCount, 0);
+  const localized = setup("অসমীয়া মূল অনুৰোধ");
+  localized.input.sourceLanguageCode = "as-IN";
+  await sendOnlineAssistantRequest(localized.input, localized.adapters);
+  assert.equal(JSON.parse(localized.calls.at(-1)[2].body).sourceLanguageCode, "as-IN");
 });
 
 test("a newly appearing sync conflict blocks online planning even after initial clean state", async () => {

@@ -14,7 +14,7 @@ registerHooks({
   },
 });
 
-const { calendarDateInput, calendarDateKeyInTimeZone, calendarDaysBetween, dayLogKey } = await import("../src/lib/dates.ts");
+const { calendarDateInput, calendarDateKeyInTimeZone, calendarAnchorsInTimeZone, calendarDaysBetween, dayLogKey } = await import("../src/lib/dates.ts");
 const { localCalendarDateStart } = await import("../src/lib/assistant/taskSearch.ts");
 
 test("client calendar dates stay on the intended local day when queued for sync", () => {
@@ -60,4 +60,26 @@ test("DayLog calendar keys preserve PostgreSQL DATE and local-midnight represent
     if (originalTimeZone === undefined) delete process.env.TZ;
     else process.env.TZ = originalTimeZone;
   }
+});
+
+test("relative calendar anchors use the request timezone across midnight and year boundaries", () => {
+  const instant = new Date("2026-12-31T19:00:00.000Z");
+  const kolkata = calendarAnchorsInTimeZone(instant, "Asia/Kolkata");
+  assert.deepEqual(kolkata.yesterday, { date: "2026-12-31", weekday: "Thursday" });
+  assert.deepEqual(kolkata.today, { date: "2027-01-01", weekday: "Friday" });
+  assert.deepEqual(kolkata.tomorrow, { date: "2027-01-02", weekday: "Saturday" });
+  assert.deepEqual(kolkata.nextSevenDays.at(-1), { date: "2027-01-08", weekday: "Friday" });
+  assert.deepEqual(calendarAnchorsInTimeZone(instant, "UTC").today, { date: "2026-12-31", weekday: "Thursday" });
+  assert.throws(() => calendarAnchorsInTimeZone(instant, "Not/A_Time_Zone"), /time zone/i);
+});
+
+test("relative anchors advance calendar days over a DST spring transition independently of server time zone", () => {
+  const instant = new Date("2026-03-08T04:30:00.000Z");
+  const anchors = calendarAnchorsInTimeZone(instant, "America/New_York");
+  assert.deepEqual(anchors.today, { date: "2026-03-07", weekday: "Saturday" });
+  assert.deepEqual(anchors.tomorrow, { date: "2026-03-08", weekday: "Sunday" });
+  assert.deepEqual(anchors.nextSevenDays.map(entry => entry.date), [
+    "2026-03-08", "2026-03-09", "2026-03-10", "2026-03-11", "2026-03-12", "2026-03-13", "2026-03-14",
+  ]);
+  assert.deepEqual(anchors.nextSevenDays[1], { date: "2026-03-09", weekday: "Monday" });
 });

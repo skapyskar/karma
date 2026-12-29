@@ -1,14 +1,20 @@
 import { untrustedProviderJson } from "./providerContext";
 
-export type AssistantContextDomain = "tasks" | "schedule" | "reminders" | "productivity" | "fam" | "routines";
+export type AssistantContextDomain = "application" | "tasks" | "schedule" | "reminders" | "productivity" | "fam" | "routines" | "settings" | "workflows" | "focus" | "audio" | "sync" | "language";
 
-const DOMAIN_PATTERNS: Record<AssistantContextDomain, RegExp> = {
+const DOMAIN_PATTERNS: Record<Exclude<AssistantContextDomain, "application">, RegExp> = {
   tasks: /\b(?:overdue|unfinished|remaining|next|first|tasks?|quests?|habits?|backlog|dump|missions?|assignments?|todo|to-do|deadlines?|complete|finish|move|reschedule|rename|delete|remove|priority|priorities|tiers?)\b/i,
-  schedule: /\b(?:schedule|timetable|time\s?table|calendar|class(?:es)?|lecture|exam|free time|available|availability|slot|when should|plan (?:my|the) (?:day|week|revision|study)|study session|at \d{1,2}(?::\d{2})?)\b/i,
+  schedule: /(?:\b(?:schedule|timetable|time\s?table|calendar|class(?:es)?|lecture|exam|free time|available|availability|slot|when should|plan (?:my|the) (?:day|week|revision|study)|study session|at \d{1,2}(?::\d{2})?|khali samay|padhai ka samay)\b|उपलब्ध(?:ता| समय)|खाली समय|पढ़ाई का समय)/iu,
   reminders: /\b(?:reminders?|remind me|notification reminders?)\b/i,
   productivity: /\b(?:xp|experience points|level|rank|streak|coins?|progress|productivity|performance|activity|how am i doing|how much have i)\b/i,
   fam: /\b(?:fams?|teams?|family group|invite|invitation|rankings|leaderboard|members|add (?:my )?(?:friend|someone|a person)|join (?:my )?group|group member|group goals?|shared goals?|challenges?|challenge|vote on (?:a )?(?:fam|group) goal|approve (?:a )?(?:fam|group) goal|oppose (?:a )?(?:fam|group) goal|(?:contribut\w*|add)\b.{0,35}\b(?:fam|group) (?:goal|challenge)|(?:contribute|add progress) to (?:a |my )?(?:fam |group )?(?:goal|challenge)|(?:goal|challenge) contribution|(?:goal|challenge) progress)\b/i,
-  routines: /\b(?:routine|routines|usual routine|study prep|morning routine)\b/i,
+  routines: /(?:\b(?:routine|routines|usual routine|study prep|morning routine)\b|रूटीन|दिनचर्या)/iu,
+  settings: /\b(?:assistant settings|assistant preferences|online ai|chat provider|auto[- ]?play|automatic playback (?:of|for) assistant replies|(?:play|playing) (?:my |the )?assistant replies automatically|proactive rules?|notification rules?|assistant rules?|(?:enable|disable|turn (?:on|off))\s+(?:(?:my|the)\s+)?(?:(?:proactive|notification|assistant)\s+)?rules?\b|stop reminding me about|memory mode|memory enabled|chat sync|saved preferences|saved memories|(?:switch|change|set|use|choose|select)\s+(?:(?:the|my)\s+)?(?:ai\s+)?(?:chat\s+)?provider|(?:use|switch to|change to|set)\s+(?:sarvam|openrouter)|(?:sarvam|openrouter)\s+(?:use\s+)?(?:chalao|karo|kar do)|(?:create|make|set up|schedule)\s+(?:a\s+)?(?:(?:morning|daily)\s+(?:briefing|summary)|(?:evening|end-of-day)\s+(?:review|summary|briefing)|(?:weekly\s+)?(?:progress\s+)?review|focus[- ]?(?:end|start)\s+(?:reminder|rule|notification)))\b|(?:सरवम|ओपनराउटर).{0,30}(?:बदल|चुन|लगाओ|इस्तेमाल|करो|स्विच)|(?:\sko\s(?:chalu|chaalu|band)\s+kar\s+do|\sको\s(?:चालू|बंद)\sकर\sदो)|focus(?: session)?\s+(?:start|shuru|end|finish|complete|khatam)\s+(?:hone\s+par|hote\s+hi)\s+(?:reminder|notification|rule)\s+(?:bana\s+do|set\s+kar\s+do|create\s+karo)|फोकस(?:\s+सेशन)?\s+(?:शुरू|आरंभ|खत्म|पूरा|समाप्त)\s+होने\s+पर\s+(?:रिमाइंडर|सूचना|नोटिफिकेशन)\s+(?:बना\s+दो|सेट\s+कर\s+दो)|ऑटोप्ले/iu,
+  workflows: /\b(?:assistant )?(?:workflow|workflows|action plan|pending action|previous assistant action|last assistant request)(?: status| state| result| history)?\b|(?:वर्कफ़्लो|कार्य स्थिति)/iu,
+  focus: /\b(?:focus(?: timer| session| mode)?|pomodoro|deep work|concentrat(?:e|ion)|फोकस|ध्यान लगाकर)\b/iu,
+  audio: /\b(?:music|playlist|track|song|soundscape|ambience|ambient audio|speaker|rain|fire(?:place)?|wind|ocean|waves|गाना|संगीत)\b|(?:बारिश|वर्षा|आग|अग्नि|हवा|पवन|समुद्र|सागर|लहरें|आवाज़|आवाज|ध्वनि)/iu,
+  sync: /\b(?:sync(?:hronization)?|outbox|conflict(?:s)?|pending changes|rejected change|server version|local change)\b/iu,
+  language: /\b(?:translate|translation|language identification|identify the language|detect the language)\b|अनुवाद|भाषा पहचान|भाषा बताओ/iu,
 };
 
 /**
@@ -18,7 +24,7 @@ const DOMAIN_PATTERNS: Record<AssistantContextDomain, RegExp> = {
  */
 export function assistantContextDomains(messages: string[]): AssistantContextDomain[] {
   const text = messages.filter(Boolean).join("\n");
-  const domains = (Object.keys(DOMAIN_PATTERNS) as AssistantContextDomain[])
+  const domains = (Object.keys(DOMAIN_PATTERNS) as Array<Exclude<AssistantContextDomain, "application">>)
     .filter(domain => DOMAIN_PATTERNS[domain].test(text));
 
   // "Goal/challenge progress" is Fam state, not personal XP history. Keep
@@ -30,8 +36,8 @@ export function assistantContextDomains(messages: string[]): AssistantContextDom
   }
 
   if (domains.includes("schedule")) domains.push("tasks");
-  const selected = new Set(domains);
-  return (["tasks", "schedule", "reminders", "productivity", "fam", "routines"] as AssistantContextDomain[]).filter(domain => selected.has(domain));
+  const selected = new Set<AssistantContextDomain>(domains);
+  return (["tasks", "schedule", "reminders", "productivity", "fam", "routines", "settings", "workflows", "focus", "audio", "sync", "language"] as AssistantContextDomain[]).filter(domain => selected.has(domain));
 }
 
 const CONTEXT_REFERENCE = /\b(?:it|that|those|these|them|their|his|her|its|same|instead|actually|the first|the second|the third|the one|what about|and for|no,|not that)\b/i;
@@ -56,6 +62,11 @@ export function conversationContextDomains(history: Array<{ content: string }>, 
   if (!CONTEXT_REFERENCE.test(referenceText)) return current;
   const previous = [...history].reverse().map(turn => assistantContextDomains([turn.content])).find(domains => domains.length) ?? [];
   return current.length ? [...new Set([...previous, ...current])] as AssistantContextDomain[] : previous;
+}
+
+/** V2 lets the planner interpret relevance; regex domain routing stays legacy-only. */
+export function onlineMemoryContextDomains(history: Array<{ content: string }>, currentMessage: string, v2Enabled: boolean): AssistantContextDomain[] {
+  return v2Enabled ? [] : conversationContextDomains(history, currentMessage);
 }
 
 export function hasAssistantContext(domains: AssistantContextDomain[] | undefined): boolean {

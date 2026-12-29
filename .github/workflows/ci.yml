@@ -61,6 +61,7 @@ jobs:
             echo 'KARMA_CA_EOF'
           } >> "$GITHUB_ENV"
       - run: npx playwright-core install --with-deps chromium
+      - run: node tests/mascot-training.browser.mjs
       - name: Browser and PostgreSQL synchronization
         env:
           NEXTAUTH_SECRET: ci-placeholder-secret
@@ -93,6 +94,9 @@ jobs:
           distribution: temurin
           java-version: 21
       - run: npm ci
+      - run: npx prisma generate
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/karma_build
       - run: npm run mobile:build
       - run: android/gradlew -p android assembleDebug
       - name: Verify the APK uses the configured Karma origin

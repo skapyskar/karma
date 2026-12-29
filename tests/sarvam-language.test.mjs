@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseSarvamInput, requestSarvamLanguage } from "../src/lib/assistant/sarvamLanguage.ts";
+import { BULBUL_LANGUAGES, SAARAS_LANGUAGES, SARVAM_CHAT_LANGUAGES, SARVAM_TRANSLATE_LANGUAGES, parseSarvamInput, requestSarvamLanguage, translateSarvamTranscript } from "../src/lib/assistant/sarvamLanguage.ts";
 const signal = new AbortController().signal;
 test("Sarvam LID and Mayura translation use fixed endpoints, not a supplied URL", async () => {
   let calls = 0;
@@ -41,6 +41,55 @@ test("Saaras multipart and Bulbul compressed speech output", async () => {
     assert.equal(body.model, "bulbul:v4-flash"); assert.equal(body.output_audio_codec, "mp3");
     return Response.json({ audios: ["AAAA"] });
   }), { audio: "AAAA", language: "en-IN" });
+});
+test("Saaras preserves each documented language code while Bulbul exposes its own 11-language set", async () => {
+  assert.equal(SAARAS_LANGUAGES.length, 23);
+  assert.deepEqual(SARVAM_TRANSLATE_LANGUAGES, SAARAS_LANGUAGES);
+  assert.equal(SARVAM_CHAT_LANGUAGES.length, 11);
+  assert.equal(BULBUL_LANGUAGES.length, 11);
+  for (const language of BULBUL_LANGUAGES) {
+    const result = await requestSarvamLanguage({ op: "tts", text: `native reply ${language}`, language }, "synthetic", signal,
+      async (_url, init) => {
+        const body = JSON.parse(init.body);
+        assert.equal(body.language_code, language);
+        assert.equal(body.model, "bulbul:v4-flash");
+        return Response.json({ audios: ["AAAA"] });
+      });
+    assert.deepEqual(result, { audio: "AAAA", language });
+  }
+  const audio = Buffer.concat([Buffer.from("1a45dfa3", "hex"), Buffer.alloc(40)]).toString("base64");
+  const input = parseSarvamInput({ op: "stt", audio, mime: "audio/webm", english: false });
+  assert.ok(input);
+  for (const language of SAARAS_LANGUAGES) {
+    const result = await requestSarvamLanguage(input, "synthetic", signal, async () => Response.json({
+      transcript: `native transcript ${language}`, language_code: language,
+    }));
+    assert.equal(result.language, language);
+    assert.match(result.text, new RegExp(language));
+    const translated = await requestSarvamLanguage({ op: "translate", text: "native transcript", source: language, target: "en-IN" },
+      "synthetic", signal, async (url, init) => {
+        assert.equal(url, "https://api.sarvam.ai/translate");
+        const body = JSON.parse(init.body);
+        assert.equal(body.model, "sarvam-translate:v1");
+        assert.equal(body.source_language_code, language);
+        assert.equal(body.target_language_code, "en-IN");
+        return Response.json({ translated_text: "interpretation aid" });
+      });
+    assert.deepEqual(translated, { text: "interpretation aid" });
+  }
+  assert.equal(parseSarvamInput({ op: "tts", text: "hello", language: "as-IN" }), null,
+    "Assamese STT support does not advertise Bulbul TTS support");
+  assert.equal(parseSarvamInput({ op: "translate", text: "hello", target: "as-IN" }), null,
+    "Sarvam Translate requires an explicit source language outside the Mayura set");
+  assert.deepEqual(parseSarvamInput({ op: "translate", text: "hello", source: "as-IN", target: "en-IN" }),
+    { op: "translate", text: "hello", source: "as-IN", target: "en-IN" });
+  const translated = await requestSarvamLanguage({ op: "translate", text: "original", source: "as-IN", target: "en-IN" }, "synthetic", signal,
+    async (url, init) => {
+      assert.equal(url, "https://api.sarvam.ai/translate");
+      assert.deepEqual(JSON.parse(init.body), { input: "original", source_language_code: "as-IN", target_language_code: "en-IN", model: "sarvam-translate:v1" });
+      return Response.json({ translated_text: "interpretation aid" });
+    });
+  assert.deepEqual(translated, { text: "interpretation aid" });
 });
 test("automatic Bulbul language selection keeps Hindi and Hinglish in Hindi", async () => {
   const input = parseSarvamInput({ op: "tts", text: "Kal meeting hai, see you there", language: "auto" });
@@ -83,4 +132,20 @@ test("Bulbul retains detected Marathi despite the shared Devanagari script", asy
     return Response.json({ audios: ["AAAA"] });
   });
   assert.equal(result.language, "mr-IN");
+});
+
+test("Sarvam Translate chunks long speech transcripts without losing source characters", async () => {
+  const original = `${"অসমীয়া বাক্য। ".repeat(270)}`;
+  const inputs = [];
+  const translated = await translateSarvamTranscript(original, "as-IN", "synthetic", signal, async (_url, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, "sarvam-translate:v1");
+    assert.equal(body.source_language_code, "as-IN");
+    assert.ok(Array.from(body.input).length <= 1800);
+    inputs.push(body.input);
+    return Response.json({ translated_text: "piece" });
+  });
+  assert.ok(inputs.length > 1);
+  assert.equal(inputs.join(""), original);
+  assert.equal(translated.split("\n").length, inputs.length);
 });

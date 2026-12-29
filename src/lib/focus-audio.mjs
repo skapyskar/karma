@@ -111,7 +111,9 @@ export class FocusAudioEngine {
   }
 
   ambienceSnapshot() {
-    return Object.fromEntries(["rain", "fire", "wind", "ocean"].map(key => [key, Boolean(this.ambience.get(key)?.on && !this.ambience.get(key)?.audio.paused)]));
+    return { ...Object.fromEntries(["rain", "fire", "wind", "ocean"].map(key =>
+      [key, Boolean(this.ambience.get(key)?.on && !this.ambience.get(key)?.audio.paused)])),
+      ambientVolumes: { ...this.ambientVolumes }, masterVolume: this.ambientMaster };
   }
 
   selectTrack(index) {

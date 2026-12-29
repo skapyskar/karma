@@ -55,3 +55,10 @@ test('admission deadline is optional and accepts only a positive safe integer', 
   assert.equal(validateAssistantRequest(JSON.stringify({...base,startBefore:Date.now()+20_000})).valid,true);
   for(const startBefore of [0,-1,1.5,'123',null]) assert.equal(validateAssistantRequest(JSON.stringify({...base,startBefore})).valid,false);
 });
+
+test("voice language metadata accepts documented Saaras codes and rejects unknown codes", () => {
+  const valid = validateAssistantRequest(JSON.stringify({ requestId, message: "native transcript", sourceLanguageCode: "as-IN" }));
+  assert.equal(valid.valid, true);
+  assert.equal(valid.value.sourceLanguageCode, "as-IN");
+  assert.equal(validateAssistantRequest(JSON.stringify({ requestId, message: "native transcript", sourceLanguageCode: "xx-XX" })).valid, false);
+});

@@ -33,18 +33,22 @@ export async function executeWorkerSync(scope: string, storage: Pick<Storage, "g
     return proof?{status,automaticFocusProof:proof}:{status};
   };
   try {
-    const pending = (await outbox(account)).filter(row => !row.rejected && !row.conflictServerTask);
+    const allOutbox = await outbox(account);
+    const hasReminderCancellation = allOutbox.some(row => row.entityType === "REMINDER" && row.operation === "CANCEL_REMINDER" && !row.rejected);
+    const pending = allOutbox.filter(row => row.entityType === "TASK" && !row.rejected && !row.conflictServerTask);
     if (!current()) return { status: "binding_mismatch" };
     const needsPull = await pullRequired(account);
     if (!current()) return { status: "binding_mismatch" };
-    if (!pending.length && !needsPull) return await completed("sync_no_work");
+    if (!pending.length && !needsPull) return await completed(hasReminderCancellation ? "sync_pending" : "sync_no_work");
     if (!needsPull && !pending.some(row => !row.nextRetryAt || row.nextRetryAt <= Date.now())) return await completed("sync_pending");
     attempted = true;
     const result = await sync(account, false, { current, request: (path, init) => native.request(account, nonce, path, init) });
     if (!current()) return { status: "binding_mismatch" };
-    const remaining = (await outbox(account)).some(row => !row.rejected && !row.conflictServerTask);
+    const currentOutbox = await outbox(account);
+    const remaining = currentOutbox.some(row => row.entityType === "TASK" && !row.rejected && !row.conflictServerTask);
+    const reminderPending = currentOutbox.some(row => row.entityType === "REMINDER" && row.operation === "CANCEL_REMINDER" && !row.rejected);
     if (!current()) return { status: "binding_mismatch" };
-    return await completed(remaining || result.state === "offline" || result.state === "delayed_warning" ? "sync_pending" : result.state === "conflict" ? "sync_conflict" : "sync_complete");
+    return await completed(remaining || reminderPending || result.state === "offline" || result.state === "delayed_warning" ? "sync_pending" : result.state === "conflict" ? "sync_conflict" : "sync_complete");
   } catch (error) {
     if (!current()) return { status: "binding_mismatch" };
     if (/HTTP (?:401|403|409)\b/.test(String(error))) return { status: "sync_denied" };

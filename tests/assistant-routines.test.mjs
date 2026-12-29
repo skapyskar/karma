@@ -69,7 +69,8 @@ test("successful device receipts must match the requested Focus or audio state",
   const focus = { actionId: "a7acb00d-babd-4f14-b529-4eed4f750601", operationId: "routine_abcdefghi_1", ordinal: 1,
     capabilityId: "focus.start", input: { minutes: 25, taskSelection: "highest_priority", taskId: "task-1", taskTitle: "Study" } };
   const focusReceipt = { actionId: focus.actionId, ordinal: 1, success: true, message: "Started.",
-    state: { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: "task-1", taskTitle: "Study" } };
+    state: { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: "task-1", taskTitle: "Study",
+      sessionId: "1a6ec9ed-9d7b-4e14-ae8b-c38eb8966c57" } };
   assert.equal(validRoutineDeviceReceiptForAction(focus, focusReceipt), true);
   assert.equal(validRoutineDeviceReceiptForAction(focus, { ...focusReceipt, state: { ...focusReceipt.state, taskId: "other" } }), false);
   const pause = { ...focus, capabilityId: "audio.music.control", input: { channel: "music", action: "pause" } };
@@ -83,6 +84,17 @@ test("successful device receipts must match the requested Focus or audio state",
   assert.equal(validRoutineDeviceReceiptForAction(adjust, adjusted), true);
   assert.equal(validRoutineDeviceReceiptForAction(adjust, { ...adjusted, state: { ...adjusted.state, durationSeconds: 1500 } }), false);
   assert.equal(validRoutineDeviceReceiptForAction(adjust, { ...adjusted, appliedSeconds: -60 }), false);
+  const ambience = { ...focus, capabilityId: "audio.music.control",
+    input: { channel: "ambience", action: "volume", key: "rain", value: 37 } };
+  const parsedAmbience = parseRoutineDeviceAction(ambience);
+  assert.ok(parsedAmbience);
+  assert.equal(parseRoutineDeviceAction({ ...ambience, input: { ...ambience.input, value: 101 } }), null);
+  assert.equal(validRoutineDeviceReceiptForAction(parsedAmbience, { actionId: ambience.actionId, ordinal: 1, success: true,
+    message: "Rain volume set.", state: { rain: true, fire: false, wind: false, ocean: false,
+      ambientVolumes: { rain: 37, fire: 50, wind: 50, ocean: 50 }, masterVolume: 70 } }), true);
+  assert.equal(validRoutineDeviceReceiptForAction(parsedAmbience, { actionId: ambience.actionId, ordinal: 1, success: true,
+    message: "Rain volume set.", state: { rain: true, fire: false, wind: false, ocean: false,
+      ambientVolumes: { rain: 36, fire: 50, wind: 50, ocean: 50 }, masterVolume: 70 } }), false);
 });
 
 test("shared music workflow validates playlist search and exact track selection receipts", () => {

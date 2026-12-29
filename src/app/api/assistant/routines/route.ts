@@ -5,6 +5,8 @@ import { requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { ASSISTANT_CAPABILITIES } from "@/lib/assistant/tools";
+import { updateRoutineEnabledState } from "@/lib/assistant/capabilityControls";
+import { assistantOperationFingerprint } from "@/lib/assistant/operationReceipt";
 import { isRoutineCommandCollision, routineCapabilities, routinePreview, validateAssistantRoutine } from "@/lib/assistant/routinePolicy";
 
 export const runtime = "nodejs";
@@ -63,6 +65,14 @@ export async function GET(req: Request) {
   const userId = await authorize(req);
   if (typeof userId !== "string") return userId;
   try {
+    const requestedId = new URL(req.url).searchParams.get("id");
+    if (requestedId !== null) {
+      if (!requestedId || requestedId.length > 100) return json({ error: "Choose a saved routine." }, 400);
+      const routine = await prisma.assistantRoutine.findFirst({ where: { id: requestedId, userId, deletedAt: null },
+        select: { id: true, name: true, version: true, stepsJson: true } });
+      return json({ routine: routine ? { id: routine.id, name: routine.name, version: routine.version,
+        steps: Array.isArray(routine.stepsJson) ? routine.stepsJson : [] } : null });
+    }
     const routines = await prisma.assistantRoutine.findMany({
       where: { userId, deletedAt: null }, orderBy: { updatedAt: "desc" }, take: 50,
       select: { id: true, name: true, version: true, enabled: true, stepsJson: true, updatedAt: true,
@@ -101,8 +111,26 @@ export async function POST(req: Request) {
   if (isRoutineCommandCollision(validated.definition.name)) {
     return json({ error: "That name conflicts with a built-in Skar command. Choose a more specific routine name." }, 409);
   }
+  const operationId = parsed.body.operationId === undefined ? null : parsed.body.operationId;
+  const requestId = parsed.body.requestId === undefined ? operationId : parsed.body.requestId;
+  if (operationId !== null && (typeof operationId !== "string" || !/^[0-9a-f-]{36}$/i.test(operationId) ||
+      typeof requestId !== "string" || requestId.length < 8 || requestId.length > 120)) {
+    return json({ error: "This routine confirmation has an invalid request identity." }, 400);
+  }
+  const actionName = "confirm_routine_create";
+  const actionArgs = { definition: validated.definition };
+  const fingerprint = operationId ? assistantOperationFingerprint(actionName, actionArgs) : null;
   try {
-    const routine = await withActiveDeviceWrite(userId, async tx => {
+    const saved = await withActiveDeviceWrite(userId, async tx => {
+      if (operationId) {
+        const existing = await tx.assistantActionLog.findUnique({ where: { userId_operationId: { userId, operationId } } });
+        if (existing) {
+          if (existing.toolName !== actionName || existing.operationFingerprint !== fingerprint) throw new Error("ROUTINE_CREATE_OPERATION_REUSED");
+          return { response: existing.resultJson as object, replayed: true };
+        }
+      }
+      const nameMatch = await tx.assistantRoutine.findFirst({ where: { userId, normalizedName: validated.definition.normalizedName, deletedAt: null }, select: { id: true } });
+      if (nameMatch) throw new Error("ROUTINE_NAME_ALREADY_EXISTS");
       const created = await tx.assistantRoutine.create({ data: {
         userId, name: validated.definition.name, normalizedName: validated.definition.normalizedName,
         version: 1, enabled: true, stepsJson: validated.definition.steps as unknown as Prisma.InputJsonValue,
@@ -110,13 +138,31 @@ export async function POST(req: Request) {
       await tx.assistantRoutineVersion.create({ data: {
         routineId: created.id, version: 1, name: created.name, stepsJson: validated.definition.steps as unknown as Prisma.InputJsonValue,
       } });
-      return created;
+      const routine = { ...created, steps: validated.definition.steps,
+        preview: routinePreview(validated.definition.steps, routineCapabilities(ASSISTANT_CAPABILITIES)) };
+      if (operationId && fingerprint && typeof requestId === "string") {
+        await tx.assistantActionLog.create({ data: { userId, requestId, operationId, operationFingerprint: fingerprint,
+          toolName: actionName, argsJson: JSON.parse(JSON.stringify(actionArgs)),
+          resultJson: JSON.parse(JSON.stringify({ routine })) as Prisma.InputJsonValue, undoJson: Prisma.DbNull } });
+      }
+      return { response: { routine }, replayed: false };
     });
-    return json({ routine: { ...routine, steps: validated.definition.steps,
-      preview: routinePreview(validated.definition.steps, routineCapabilities(ASSISTANT_CAPABILITIES)) } }, 201);
+    return json(saved.response, saved.replayed ? 200 : 201);
   } catch (error) {
     const lost = activeDeviceLostResponse(error);
     if (lost) return lost;
+    if (error instanceof Error && error.message === "ROUTINE_NAME_ALREADY_EXISTS") {
+      return json({ error: "A routine with that name already exists. Rename it or duplicate it with a distinct name." }, 409);
+    }
+    if (error instanceof Error && error.message === "ROUTINE_CREATE_OPERATION_REUSED") {
+      return json({ error: "This save identity was already used for a different routine. Request a fresh draft." }, 409);
+    }
+    if (operationId && typeof fingerprint === "string" && error && typeof error === "object" && "code" in error && error.code === "P2002") {
+      try {
+        const existing = await prisma.assistantActionLog.findUnique({ where: { userId_operationId: { userId, operationId } } });
+        if (existing?.toolName === actionName && existing.operationFingerprint === fingerprint) return json(existing.resultJson as object, 200);
+      } catch { /* Unknown outcomes can be checked again with the same operation ID. */ }
+    }
     if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
       return json({ error: "A routine with that name already exists. Rename it or duplicate it with a distinct name." }, 409);
     }
@@ -155,7 +201,9 @@ export async function PATCH(req: Request) {
     }
     if (parsed.body.enabled !== undefined && typeof parsed.body.enabled !== "boolean") return json({ error: "Routine enabled state must be true or false." }, 400);
     const routine = await withActiveDeviceWrite(userId, async tx => {
-      const changed = await tx.assistantRoutine.updateMany({ where: { id, userId, version: current.version, deletedAt: null }, data: {
+      const changed = !updateDefinition && typeof parsed.body.enabled === "boolean"
+        ? await updateRoutineEnabledState(tx, userId, current, parsed.body.enabled)
+        : await tx.assistantRoutine.updateMany({ where: { id, userId, version: current.version, deletedAt: null }, data: {
         name, normalizedName, stepsJson: steps as Prisma.InputJsonValue, version: nextVersion,
         ...(typeof parsed.body.enabled === "boolean" ? { enabled: parsed.body.enabled } : {}),
       } });

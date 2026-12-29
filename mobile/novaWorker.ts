@@ -5,7 +5,7 @@ import { reservedReviewedRoutine, REVIEWED_ROUTINE_GUIDANCE } from "../src/lib/a
 import { reservedReminderHandoff, REMINDER_HANDOFF_GUIDANCE } from "../src/lib/assistant/reminderWorkflowHandoff";
 import { reservedInventoryHandoff, INVENTORY_HANDOFF_GUIDANCE } from "../src/lib/assistant/inventoryWorkflowHandoff";
 import { reservedAudioHandoff, AUDIO_HANDOFF_GUIDANCE } from "../src/lib/assistant/audioWorkflowHandoff";
-import { reservedWorkflowCancellation, WORKFLOW_CANCELLATION_GUIDANCE } from "../src/lib/assistant/workflowCancellation";
+import { reservedWorkflowCancellation, workflowCancellationGuidance } from "../src/lib/assistant/workflowCancellation";
 import { inspectBoundAutomaticFocus, executeWorkerAutomaticFocus } from "../src/lib/assistant/workerAutomaticFocus";
 import { createFocusAlarmPort, type FocusAlarmOperation } from "../src/lib/assistant/focusAlarmPort";
 import { reservedFocusHandoff } from "../src/lib/assistant/focusWorkflowHandoff";
@@ -101,7 +101,7 @@ host.__novaRun = (token, scope, mode, transcript, turnId, account, answer, conve
     return;
   }
   if (reservedWorkflowCancellation(transcript)) {
-    finish(mode === "dispatch_read" ? {status:"read_complete",text:WORKFLOW_CANCELLATION_GUIDANCE} : {status:"command_failed"});
+    finish(mode === "dispatch_read" ? {status:"read_complete",text:workflowCancellationGuidance(transcript)} : {status:"command_failed"});
     return;
   }
   const explicit = mode === "dispatch_read" ? explicitAIQuestion(transcript) : null;

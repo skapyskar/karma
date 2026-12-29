@@ -1,4 +1,4 @@
-export type SnapshotDomain = "tasks" | "profile" | "logs" | "fams";
+export type SnapshotDomain = "tasks" | "profile" | "logs" | "fams" | "reminders";
 
 export function affectsSnapshot(event: Event, account: string, domains: readonly SnapshotDomain[]) {
   const detail = (event as CustomEvent<{ userId?: string; domains?: SnapshotDomain[] }>).detail;

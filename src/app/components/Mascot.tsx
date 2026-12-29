@@ -1,5 +1,6 @@
 "use client";
 
+import TrainingMascot from "./TrainingMascot";
 import { useTheme } from "./theme";
 
 const artwork = {
@@ -18,8 +19,9 @@ export default function Mascot({ pose, className = "", alt = "" }: {
   className?: string;
   alt?: string;
 }) {
-  const { skin } = useTheme();
+  const { skin, mascotStyle } = useTheme();
   const { file, width, height } = artwork[pose];
+  if (mascotStyle === "gym") return <TrainingMascot pose={pose} className={`field-mascot field-mascot-${pose} ${className}`} alt={alt} />;
   // Each palette ships its own recolored version of the original Karma mascot.
   // eslint-disable-next-line @next/next/no-img-element
   return <img src={`/mascots/themes/${skin}/${file}`} className={`field-mascot field-mascot-${pose} ${className}`} width={width} height={height} alt={alt} decoding="async" />;

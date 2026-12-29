@@ -4,11 +4,16 @@ import React, { useEffect, useRef, useState } from "react";
 import { Play, Pause, RotateCcw, X } from "lucide-react";
 import { HudButton, ModalTitle } from "../../components/ui";
 import { boundedFocusAdjustment, dispatchFocusCompleted } from "@/lib/assistant/focusCommands";
+import { clearAssistantFocusSession, persistAssistantFocusSession, remainingFocusSeconds, type FocusSessionSnapshot } from "@/lib/assistant/focusSession";
 
 interface TaskTimerProps {
   taskId?: string | null;
   taskTitle: string;
   initialMinutes: number;
+  sessionId?: string;
+  accountId?: string;
+  initialSession?: FocusSessionSnapshot;
+  visible?: boolean;
   /** True when the task has a time limit — finishing the countdown completes it. */
   hasAllocatedDuration: boolean;
   onClose: () => void;
@@ -20,14 +25,21 @@ export default function TaskTimer({
   taskId = null,
   taskTitle,
   initialMinutes,
+  sessionId,
+  accountId,
+  initialSession,
+  visible = true,
   hasAllocatedDuration,
   onClose,
   onTimerComplete,
   autoStart = false,
 }: TaskTimerProps) {
-  const [totalSeconds, setTotalSeconds] = useState(initialMinutes * 60);
-  const [sessionDuration, setSessionDuration] = useState(initialMinutes * 60);
-  const [running, setRunning] = useState(autoStart);
+  const [timerSessionId] = useState(() => initialSession?.sessionId ?? sessionId ?? crypto.randomUUID());
+  const [totalSeconds, setTotalSeconds] = useState(() => initialSession ? remainingFocusSeconds(initialSession) : initialMinutes * 60);
+  const [sessionDuration, setSessionDuration] = useState(() => initialSession?.durationSeconds ?? initialMinutes * 60);
+  const [deadline, setDeadline] = useState<number | null>(() => initialSession ? initialSession.endsAt : autoStart ? Date.now() + initialMinutes * 60_000 : null);
+  const [paused, setPaused] = useState(() => initialSession?.paused ?? false);
+  const [running, setRunning] = useState(() => initialSession ? initialSession.endsAt !== null && initialSession.endsAt > Date.now() : autoStart);
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState("");
   const completedRef = useRef(false);
@@ -42,10 +54,15 @@ export default function TaskTimer({
     const control = (event: Event) => {
       const detail = (event as CustomEvent<{ action: "pause" | "resume" | "stop" | "adjust"; seconds?: number; handled: boolean; appliedSeconds?: number; previousDurationSeconds?: number; state?: unknown }>).detail;
       if (!detail) return;
-      const active = running || totalSeconds < initialSeconds || done;
-      if (detail.action === "pause" && running) setRunning(false);
-      else if (detail.action === "resume" && !running && active && !done) setRunning(true);
-      else if (detail.action === "stop" && active) { completedRef.current = false; setRunning(false); setTotalSeconds(initialSeconds); }
+      const active = running || paused || totalSeconds < initialSeconds || done;
+      if (detail.action === "pause" && running) { setRunning(false); setPaused(true); setDeadline(null); }
+      else if (detail.action === "resume" && !running && active && !done) {
+        setRunning(true); setPaused(false); setDeadline(Date.now() + totalSeconds * 1000);
+      }
+      else if (detail.action === "stop" && active) {
+        completedRef.current = false; setRunning(false); setPaused(false); setDeadline(null); setTotalSeconds(initialSeconds);
+        if (accountId && sessionId) clearAssistantFocusSession(localStorage, accountId);
+      }
       else if (detail.action === "adjust" && active && Number.isSafeInteger(detail.seconds) && detail.seconds !== 0) {
         const adjusted = boundedFocusAdjustment(totalSeconds, sessionDuration, Number(detail.seconds));
         if (!adjusted) return;
@@ -53,26 +70,28 @@ export default function TaskTimer({
         detail.appliedSeconds = adjusted.appliedSeconds;
         setTotalSeconds(adjusted.remainingSeconds);
         setSessionDuration(adjusted.durationSeconds);
+        if (running) setDeadline(Date.now() + adjusted.remainingSeconds * 1000);
       } else return;
       const nextRemaining = detail.action === "stop" ? initialSeconds : detail.action === "adjust"
         ? boundedFocusAdjustment(totalSeconds, sessionDuration, Number(detail.seconds))?.remainingSeconds ?? totalSeconds : totalSeconds;
       if (detail.action === "stop") setSessionDuration(initialSeconds);
-      detail.state = { state: detail.action === "stop" ? "idle" : detail.action === "pause" ? "paused" : "running",
+      detail.state = { state: detail.action === "stop" ? "idle" : detail.action === "pause" ? "paused" : running ? "running" : paused ? "paused" : "idle",
         remainingSeconds: nextRemaining, durationSeconds: detail.action === "stop" ? initialSeconds
           : detail.action === "adjust" ? boundedFocusAdjustment(totalSeconds, sessionDuration, Number(detail.seconds))?.durationSeconds ?? sessionDuration : sessionDuration,
-        taskId, taskTitle };
+        taskId, taskTitle, sessionId: detail.action === "stop" ? null : timerSessionId };
       detail.handled = true;
     };
     const status = (event: Event) => {
-      const detail = (event as CustomEvent<{ handled: boolean; state?: string; remainingSeconds?: number; durationSeconds?: number; taskId?: string | null; taskTitle?: string | null; snapshot?: unknown }>).detail;
+      const detail = (event as CustomEvent<{ handled: boolean; state?: string; remainingSeconds?: number; durationSeconds?: number; taskId?: string | null; taskTitle?: string | null; sessionId?: string | null; snapshot?: unknown }>).detail;
       const remainingSeconds = running ? totalSeconds : totalSeconds;
-      const state = done ? "complete" : running ? "running" : totalSeconds < initialSeconds ? "paused" : "idle";
+      const state = done ? "complete" : running ? "running" : paused ? "paused" : "idle";
       detail.state = state;
       detail.remainingSeconds = remainingSeconds;
       detail.durationSeconds = sessionDuration;
       detail.taskId = taskId;
       detail.taskTitle = taskTitle;
-      detail.snapshot = { state, remainingSeconds, durationSeconds: sessionDuration, taskId, taskTitle };
+      detail.sessionId = timerSessionId;
+      detail.snapshot = { state, remainingSeconds, durationSeconds: sessionDuration, taskId, taskTitle, sessionId: timerSessionId };
       detail.handled = true;
     };
     window.addEventListener("karma:focus-control", control);
@@ -81,26 +100,49 @@ export default function TaskTimer({
       window.removeEventListener("karma:focus-control", control);
       window.removeEventListener("karma:focus-status", status);
     };
-  }, [done, initialSeconds, running, sessionDuration, taskId, taskTitle, totalSeconds]);
+  }, [accountId, done, initialSeconds, paused, running, sessionDuration, sessionId, taskId, taskTitle, timerSessionId, totalSeconds]);
 
   useEffect(() => {
-    if (!running || totalSeconds <= 0) return;
-    const interval = setInterval(() => {
-      setTotalSeconds((prev) => {
-        if (prev <= 1) {
-          setRunning(false);
-          if (!completedRef.current) {
-            completedRef.current = true;
-            dispatchFocusCompleted(taskId);
-            if (hasAllocatedDuration && onTimerComplete) setTimeout(onTimerComplete, 400);
-          }
-          return 0;
+    if (done) {
+      const endedAt = initialSession?.completedAt ?? deadline ?? Date.now();
+      if (!completedRef.current) {
+        completedRef.current = true;
+        dispatchFocusCompleted(taskId, timerSessionId, endedAt);
+      }
+      if (accountId && sessionId) clearAssistantFocusSession(localStorage, accountId);
+      return;
+    }
+    if (!accountId || !sessionId) return;
+    if (!running && !paused) {
+      clearAssistantFocusSession(localStorage, accountId);
+      return;
+    }
+    const snapshot: FocusSessionSnapshot = { durationSeconds: sessionDuration,
+      remainingSeconds: running ? sessionDuration : totalSeconds, endsAt: running ? deadline : null, paused,
+      sessionId: timerSessionId, taskId, taskTitle };
+    persistAssistantFocusSession(localStorage, accountId, snapshot);
+  }, [accountId, deadline, done, initialSession?.completedAt, paused, running, sessionDuration, sessionId, taskId, taskTitle, timerSessionId, totalSeconds]);
+
+  useEffect(() => {
+    if (!running || deadline === null) return;
+    const update = () => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setTotalSeconds(remaining);
+      if (remaining === 0) {
+        setRunning(false);
+        setPaused(false);
+        if (!completedRef.current) {
+          completedRef.current = true;
+          dispatchFocusCompleted(taskId, timerSessionId, deadline);
+          if (hasAllocatedDuration && onTimerComplete) setTimeout(onTimerComplete, 400);
         }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [running, totalSeconds, hasAllocatedDuration, onTimerComplete, taskId]);
+      }
+    };
+    update();
+    const interval = setInterval(update, 1000);
+    document.addEventListener("visibilitychange", update);
+    return () => { clearInterval(interval); document.removeEventListener("visibilitychange", update); };
+  }, [deadline, running, hasAllocatedDuration, onTimerComplete, taskId, timerSessionId]);
 
   const applyEdit = () => {
     const parts = editValue.split(":").map((p) => parseInt(p) || 0);
@@ -108,11 +150,20 @@ export default function TaskTimer({
     if (parts.length === 3) secs = parts[0] * 3600 + parts[1] * 60 + parts[2];
     else if (parts.length === 2) secs = parts[0] * 60 + parts[1];
     else secs = parts[0] * 60;
-    if (secs > 0) { const next = Math.min(secs, 24 * 3600); setTotalSeconds(next); setSessionDuration(next); }
+    if (secs > 0) {
+      const next = Math.min(secs, sessionId ? 180 * 60 : 24 * 3600);
+      setTotalSeconds(next); setSessionDuration(next); if (running) setDeadline(Date.now() + next * 1000);
+    }
     setEditing(false);
   };
 
-  const addMinutes = (m: number) => { setTotalSeconds((prev) => Math.max(0, prev + m * 60)); setSessionDuration((prev) => Math.max(60, Math.min(180 * 60, prev + m * 60))); };
+  const addMinutes = (m: number) => {
+    const delta = m * 60;
+    const next = Math.max(0, Math.min(sessionId ? 180 * 60 : 24 * 3600, totalSeconds + delta));
+    setTotalSeconds(next);
+    if (running) setDeadline(previous => previous === null ? null : previous + (next - totalSeconds) * 1000);
+    setSessionDuration((prev) => Math.max(60, Math.min(180 * 60, prev + delta)));
+  };
 
   // Progress ring geometry
   const R = 88;
@@ -120,7 +171,7 @@ export default function TaskTimer({
   const progress = Math.max(0, Math.min(1, totalSeconds / sessionDuration));
 
   return (
-    <div role="dialog" aria-label="Focus timer" className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex items-center justify-center p-4">
+    <div hidden={!visible} role="dialog" aria-label="Focus timer" className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex items-center justify-center p-4">
       <div className="animate-rise glass r-xl shadow-[0_0_80px_var(--glow)] w-full max-w-md p-6">
         <div className="flex justify-between items-start mb-2">
           <div className="min-w-0">
@@ -217,12 +268,12 @@ export default function TaskTimer({
               variant="primary"
               className="flex-1 py-3 text-sm"
               disabled={done || editing}
-              onClick={() => setRunning(true)}
+              onClick={() => { setRunning(true); setPaused(false); setDeadline(Date.now() + totalSeconds * 1000); }}
             >
               <Play className="w-4 h-4 inline -mt-0.5 mr-1.5" /> Start
             </HudButton>
           ) : (
-            <HudButton variant="gold" className="flex-1 py-3 text-sm" onClick={() => setRunning(false)}>
+            <HudButton variant="gold" className="flex-1 py-3 text-sm" onClick={() => { setRunning(false); setPaused(true); setDeadline(null); }}>
               <Pause className="w-4 h-4 inline -mt-0.5 mr-1.5" /> Pause
             </HudButton>
           )}
@@ -231,8 +282,12 @@ export default function TaskTimer({
             className="py-3 px-5"
             onClick={() => {
               setRunning(false);
+              setPaused(false);
+              setDeadline(null);
               completedRef.current = false;
               setTotalSeconds(initialMinutes * 60);
+              setSessionDuration(initialMinutes * 60);
+              if (accountId && sessionId) clearAssistantFocusSession(localStorage, accountId);
             }}
           >
             <RotateCcw className="w-4 h-4" />

@@ -211,6 +211,7 @@ export default function DashboardShell({ initialDay, user, dayLogs, backlogTasks
 
         {compact === false && <>
           <TheGrind
+            userId={user.id}
             weeklyTemplates={hydratedWeekly}
             backlogTasks={hydratedBacklog}
             dailyTasks={hydratedDaily}

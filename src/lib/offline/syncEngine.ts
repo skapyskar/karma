@@ -10,11 +10,13 @@ import type { CompletionTarget } from "../assistant/namedCompletion";
 import { projectTasks } from "./taskProjection";
 export { projectTasks } from "./taskProjection";
 import { pasteScheduleConflict } from "../taskClipboard";
+import { cancelDeviceReminder } from "../assistant/reminderDevice";
 import {
   localTransaction,
   getMeta,
   getOutbox,
   type OutboxMutation,
+  type TaskMutationOperation,
 } from "./db";
 
 export type SyncState =
@@ -71,7 +73,7 @@ export function generateMutationId(): string {
 
 export async function enqueueOfflineMutation(
   userId: string,
-  operation: OutboxMutation["operation"],
+  operation: TaskMutationOperation,
   entityType: "TASK",
   entityId: string | undefined,
   payload: Record<string, unknown>
@@ -118,6 +120,85 @@ export async function enqueueOfflineMutation(
     window.dispatchEvent(new CustomEvent("karma:sync-updated", { detail: { userId, domains: ["tasks"] } }));
   }
   return mut;
+}
+
+export type ReminderCancellationOutboxInput = {
+  reminderId: string;
+  deviceId: string;
+  notificationIds: number[];
+  scheduledAt: string;
+  repeatDays: string | null;
+};
+
+export async function enqueueReminderCancellation(userId: string, input: ReminderCancellationOutboxInput): Promise<OutboxMutation> {
+  const scheduledAt = new Date(input.scheduledAt);
+  if (!userId || !input.reminderId || input.reminderId.length > 100 || !/^[0-9a-f-]{36}$/i.test(input.deviceId) ||
+      !Number.isFinite(scheduledAt.getTime()) || scheduledAt.toISOString() !== input.scheduledAt ||
+      !(input.repeatDays === null || typeof input.repeatDays === "string" && input.repeatDays.length <= 13) ||
+      !Array.isArray(input.notificationIds) || input.notificationIds.length < 1 || input.notificationIds.length > 8 ||
+      input.notificationIds.some(id => !Number.isSafeInteger(id) || id < 1 || id > 2_147_483_647) ||
+      new Set(input.notificationIds).size !== input.notificationIds.length) throw new Error("Invalid reminder cancellation snapshot.");
+
+  const guard = beginLocalTaskWrite(userId);
+  const mutation: OutboxMutation = {
+    clientMutationId: generateMutationId(), operation: "CANCEL_REMINDER", entityType: "REMINDER", entityId: input.reminderId,
+    payload: { ...input, notificationIds: [...input.notificationIds] }, reminderLocalState: "device_pending", createdAt: Date.now(), retries: 0,
+  };
+  let saved = mutation;
+  let admissionError: unknown;
+  await localTransaction(userId, ["meta", "outbox"], "readwrite", tx => {
+    const meta = tx.objectStore("meta"), outbox = tx.objectStore("outbox");
+    const sequence = meta.get("lastEnqueuedAt"), since = meta.get("offlineSince"), profile = meta.get("userProfile");
+    const all = outbox.getAll();
+    all.onsuccess = () => {
+      try {
+        guard(profile.result?.value?.id);
+        const ids = [...input.notificationIds].sort((a, b) => a - b);
+        const existing = (all.result as OutboxMutation[]).find(row => row.entityType === "REMINDER" && row.operation === "CANCEL_REMINDER" &&
+          row.entityId === input.reminderId && !row.rejected && row.payload.deviceId === input.deviceId &&
+          row.payload.scheduledAt === input.scheduledAt && row.payload.repeatDays === input.repeatDays &&
+          Array.isArray(row.payload.notificationIds) && JSON.stringify([...row.payload.notificationIds as number[]].sort((a, b) => a - b)) === JSON.stringify(ids));
+        if (existing) { saved = existing; return; }
+        mutation.createdAt = Math.max(mutation.createdAt, Number(sequence.result?.value ?? 0) + 1);
+        meta.put({ key: "lastEnqueuedAt", value: mutation.createdAt });
+        outbox.add(mutation);
+        if (!since.result?.value) meta.put({ key: "offlineSince", value: mutation.createdAt });
+      } catch (error) {
+        admissionError = error;
+        tx.abort();
+      }
+    };
+    return () => saved;
+  }).catch(error => { throw admissionError ?? error; });
+  return saved;
+}
+
+export async function confirmReminderCancellationDeviceState(userId: string, clientMutationId: string): Promise<boolean> {
+  const guard = beginLocalTaskWrite(userId);
+  let admissionError: unknown;
+  const confirmed = await localTransaction(userId, ["meta", "outbox"], "readwrite", tx => {
+    const profile = tx.objectStore("meta").get("userProfile");
+    const outbox = tx.objectStore("outbox");
+    const request = outbox.get(clientMutationId);
+    let updated = false;
+    request.onsuccess = () => {
+      const mutation = request.result as OutboxMutation | undefined;
+      if (!mutation || mutation.entityType !== "REMINDER" || mutation.operation !== "CANCEL_REMINDER") return;
+      try {
+        guard(profile.result?.value?.id);
+        outbox.put({ ...mutation, reminderLocalState: "confirmed" });
+        updated = true;
+      } catch (error) {
+        admissionError = error;
+        tx.abort();
+      }
+    };
+    return () => updated;
+  }).catch(error => { throw admissionError ?? error; });
+  if (confirmed && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("karma:sync-updated", { detail: { userId, domains: ["reminders"] } }));
+  }
+  return confirmed;
 }
 
 /** One confirmed compound edit is one outbox effect. Re-resolve the exact
@@ -315,10 +396,13 @@ export function canReapplyConflict(mutation: OutboxMutation): boolean {
 export async function resolveConflict(
   userId: string,
   clientMutationId: string,
-  resolution: "keep_server" | "force_local"
-): Promise<SyncStatusSnapshot> {
+  resolution: "keep_server" | "force_local" | "discard_rejected",
+  options: { synchronizeAfter?: boolean } = {},
+): Promise<SyncStatusSnapshot & { conflictResolution: { applied: boolean; mutationId: string; resolution: "keep_server" | "force_local" | "discard_rejected"; replacementMutationId: string | null } }> {
   assertDeviceWritable(userId);
   let invalidRetry = false;
+  let applied = false;
+  let replacementMutationId: string | null = null;
   await localTransaction(userId, ["outbox", "tasks", "meta"], "readwrite", tx => {
     const outbox = tx.objectStore("outbox");
     const mutation = outbox.get(clientMutationId);
@@ -326,15 +410,18 @@ export async function resolveConflict(
       const pending = mutation.result as OutboxMutation | undefined;
       if (!pending || (!pending.conflictServerTask && !pending.rejected)) return;
       if (resolution === "force_local" && !canReapplyConflict(pending)) { invalidRetry = true; return; }
+      if (resolution === "discard_rejected" && !pending.rejected) { invalidRetry = true; return; }
       recordWorkflowResolution(tx, pending, resolution, () => {
         assertDeviceWritable(userId);
         if (resolution === "force_local") {
+          const replacementId = generateMutationId();
+          replacementMutationId = replacementId;
           outbox.put({
-            ...pending, clientMutationId: generateMutationId(), rejected: false, workflowProposalId: undefined,
+            ...pending, clientMutationId: replacementId, rejected: false, workflowProposalId: undefined,
             payload: { ...pending.payload, expectedVersion: pending.conflictServerTask?.version },
             conflictServerTask: undefined, lastError: undefined, nextRetryAt: undefined, retries: 0,
           });
-        } else {
+        } else if (resolution === "keep_server") {
           const server = pending.conflictServerTask;
           if (server && typeof server.id === "string" && typeof server.version === "number") {
             const tasks = tx.objectStore("tasks");
@@ -346,13 +433,20 @@ export async function resolveConflict(
           }
         }
         outbox.delete(clientMutationId);
+        applied = true;
       });
     };
     return () => undefined;
   });
-  if (invalidRetry) throw new Error("This change cannot be reapplied. Review or discard it.");
+  if (invalidRetry) throw new Error(resolution === "discard_rejected"
+    ? "Only a server-rejected change can be discarded this way. Review the current sync panel."
+    : "This change cannot be reapplied. Review or discard it.");
+  if (!applied) return { ...(await getSyncStatus(userId)), conflictResolution: { applied: false, mutationId: clientMutationId, resolution,
+    replacementMutationId: null } };
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("karma:sync-updated", { detail: { userId, domains: ["tasks"] } }));
-  return synchronizeNow(userId, true);
+  const status = options.synchronizeAfter === false ? await getSyncStatus(userId) : await synchronizeNow(userId, true);
+  return { ...status, conflictResolution: { applied: true, mutationId: clientMutationId, resolution,
+    replacementMutationId } };
 }
 
 export const BACKGROUND_PULL_REQUIRED = "backgroundTaskPullRequiredV1";
@@ -391,14 +485,144 @@ function syncOutbox(guard: SyncGuard, userId: string, mutation: OutboxMutation) 
   return syncTransaction(guard, userId, ["outbox"], tx => { tx.objectStore("outbox").put(mutation); return () => undefined; });
 }
 
-async function pushNextBatch(userId: string, applied: Record<string, unknown>, guard: SyncGuard, background: boolean, onAcknowledged: () => void) {
+function reminderCancellationPayload(mutation: OutboxMutation): ReminderCancellationOutboxInput | null {
+  const payload = mutation.payload;
+  if (mutation.entityType !== "REMINDER" || mutation.operation !== "CANCEL_REMINDER" || !mutation.entityId ||
+      typeof payload.deviceId !== "string" || !/^[0-9a-f-]{36}$/i.test(payload.deviceId) ||
+      typeof payload.scheduledAt !== "string" || !Number.isFinite(Date.parse(payload.scheduledAt)) ||
+      new Date(payload.scheduledAt).toISOString() !== payload.scheduledAt ||
+      !(payload.repeatDays === null || typeof payload.repeatDays === "string" && payload.repeatDays.length <= 13) ||
+      !Array.isArray(payload.notificationIds) || payload.notificationIds.length < 1 || payload.notificationIds.length > 8 ||
+      payload.notificationIds.some(id => typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 || id > 2_147_483_647) ||
+      new Set(payload.notificationIds).size !== payload.notificationIds.length) return null;
+  return { reminderId: mutation.entityId, deviceId: payload.deviceId, notificationIds: payload.notificationIds as number[],
+    scheduledAt: payload.scheduledAt, repeatDays: payload.repeatDays as string | null };
+}
+
+async function pushReminderCancellation(userId: string, mutation: OutboxMutation, applied: Record<string, unknown>, guard: SyncGuard, onAcknowledged: () => void) {
+  const snapshot = reminderCancellationPayload(mutation);
+  if (!snapshot) {
+    await syncOutbox(guard, userId, { ...mutation, rejected: true, lastError: "The queued reminder schedule is invalid. Refresh reminders before trying again." });
+    return;
+  }
+  let currentMutation = mutation;
+  // Native cancellation and its server receipt belong to the same foreground
+  // Android account, wake session and physical reminder device. Capture once.
+  let ownership: ((profileId: unknown) => void) | undefined;
+  let storage: Storage | undefined;
+  let nonce: string | null = null;
+  try {
+    ownership = beginLocalTaskWrite(userId);
+    storage = typeof window !== "undefined" ? window.localStorage : undefined;
+    nonce = storage?.getItem("karma-wake-session-v1") ?? null;
+  } catch { /* no foreground authorization; keep the mutation pending */ }
+  const profileId = (await getMeta<{ id?: string }>(userId, "userProfile"))?.id;
+  const current = () => {
+    try {
+      guard.current();
+      if (!ownership) return false;
+      ownership(profileId);
+      return !!nonce && storage?.getItem("karma.mobile.account") === userId &&
+        storage?.getItem("karma-wake-session-v1") === nonce &&
+        storage?.getItem("karma-reminder-device-id") === snapshot.deviceId;
+    } catch { return false; }
+  };
+  const defer = async (lastError: string) => {
+    const retries = currentMutation.retries + 1;
+    await syncOutbox(guard, userId, { ...currentMutation, retries, nextRetryAt: Date.now() + computeBackoffMs(retries), lastError });
+  };
+  if (!current()) {
+    await defer("Reminder cancellation is retained for its original account and device session.");
+    return;
+  }
+  if (currentMutation.reminderLocalState !== "confirmed") {
+    const locallyCancelled = await cancelDeviceReminder({ accountId: userId, ...snapshot }, { current });
+    guard.current();
+    if (!current()) {
+      await defer("Account changed during reminder cancellation; check this device before reconciling.");
+      return;
+    }
+    if (!locallyCancelled) {
+      const retries = currentMutation.retries + 1;
+      await syncOutbox(guard, userId, { ...currentMutation, retries, nextRetryAt: Date.now() + computeBackoffMs(retries),
+        lastError: "Could not confirm the local reminder cancellation. Karma will check this device again." });
+      return;
+    }
+    currentMutation = { ...currentMutation, reminderLocalState: "confirmed", retries: 0, nextRetryAt: undefined, lastError: undefined };
+    await syncOutbox(guard, userId, currentMutation);
+  }
+
+  let response: SyncResponse;
+  let result: Record<string, unknown> | null = null;
+  try {
+    if (!current()) {
+      await defer("Reminder cancellation is retained for its original account and device session.");
+      return;
+    }
+    response = await guard.request(`/api/assistant/reminders/${encodeURIComponent(snapshot.reminderId)}`, {
+      method: "DELETE", headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
+      body: JSON.stringify({ deviceId: snapshot.deviceId, notificationIds: snapshot.notificationIds,
+        scheduledAt: snapshot.scheduledAt, repeatDays: snapshot.repeatDays }),
+    });
+    result = await response.json().catch(() => null) as Record<string, unknown> | null;
+    if (!current()) {
+      await defer("Account changed during reminder reconciliation; the receipt remains pending.");
+      return;
+    }
+  } catch (error) {
+    guard.current();
+    const retries = currentMutation.retries + 1;
+    await syncOutbox(guard, userId, { ...currentMutation, retries, nextRetryAt: Date.now() + computeBackoffMs(retries),
+      lastError: "Reminder cancellation is saved on this device and waiting for server confirmation." });
+    // Keep the independent task queue eligible for this foreground pass.
+    void error;
+    return;
+  }
+  if (response.status === 409 && result?.code === "LEASE_LOST") throw new Error("Active device ownership expired during reminder reconciliation.");
+  if (response.status === 400 || response.status === 404 || response.status === 409) {
+    await syncOutbox(guard, userId, { ...currentMutation, rejected: true,
+      lastError: typeof result?.error === "string" ? result.error : "The reminder schedule changed. Refresh before retrying." });
+    return;
+  }
+  if (response.status === 401 || response.status === 403) throw new Error("Sign in again to finish reminder synchronization.");
+  if (!response.ok || result?.cancelled !== true) {
+    const retries = currentMutation.retries + 1;
+    await syncOutbox(guard, userId, { ...currentMutation, retries, nextRetryAt: Date.now() + computeBackoffMs(retries),
+      lastError: "Reminder cancellation is saved on this device and waiting for server confirmation." });
+    return;
+  }
+  const removed = await syncTransaction(guard, userId, ["outbox"], tx => {
+    if (!current()) return () => false;
+    tx.objectStore("outbox").delete(currentMutation.clientMutationId);
+    return () => true;
+  });
+  if (!removed) {
+    await defer("Account changed during reminder reconciliation; the receipt remains pending.");
+    return;
+  }
+  // Never surface an old-session receipt after account turnover.
+  if (!current()) return;
+  applied[currentMutation.clientMutationId] = result;
+  onAcknowledged();
+}
+
+async function pushNextBatch(userId: string, applied: Record<string, unknown>, guard: SyncGuard, background: boolean, onAcknowledged: (domain: SnapshotDomain) => void) {
   guard.current();
   const outbox = await getOutbox(userId);
+  if (!background) {
+    const reminderCancellation = outbox.find(mutation => mutation.entityType === "REMINDER" && mutation.operation === "CANCEL_REMINDER" &&
+      !mutation.rejected && !mutation.conflictServerTask && (!mutation.nextRetryAt || mutation.nextRetryAt <= Date.now()));
+    if (reminderCancellation) {
+      await pushReminderCancellation(userId, reminderCancellation, applied, guard, () => onAcknowledged("reminders"));
+      return true;
+    }
+  }
   const blockedEntities = new Set<string>();
   const now = Date.now();
   const pushable: OutboxMutation[] = [];
 
   for (const m of outbox) {
+    if (m.entityType !== "TASK") continue;
     if (m.conflictServerTask || m.rejected) {
       if (m.entityId) blockedEntities.add(m.entityId);
       if (typeof m.payload.instanceId === "string") blockedEntities.add(m.payload.instanceId);
@@ -456,7 +680,7 @@ async function pushNextBatch(userId: string, applied: Record<string, unknown>, g
         if (tracked && tracked.workflowProposalId !== undefined) {
           await reconcileWorkflowAck(userId, tracked, r, guard.current);
           if (r.status === "APPLIED") applied[r.clientMutationId] = r.data;
-          onAcknowledged();
+          onAcknowledged("tasks");
           continue;
         }
         if (r.status === "APPLIED") {
@@ -497,6 +721,7 @@ async function pushNextBatch(userId: string, applied: Record<string, unknown>, g
           }
         }
       }
+  onAcknowledged("tasks");
   return true;
 }
 
@@ -524,8 +749,8 @@ export function synchronizeNow(userId: string, requestFreshAfterCurrent = false,
         // Persist before the first push. If an ack removes the last mutation
         // but the pull is interrupted, the next event can still finish it.
         if (background) await syncMeta(guard, userId, BACKGROUND_PULL_REQUIRED, true);
-        while (await pushNextBatch(userId, applied, guard, Boolean(background), () => domains.add("tasks"))) {
-          domains.add("tasks");
+        while (await pushNextBatch(userId, applied, guard, Boolean(background), domain => domains.add(domain))) {
+          // Task batches refresh their task projection; confirmed reminder receipts refresh reminders.
         }
 
         // Paginated incremental delta pull + tombstones

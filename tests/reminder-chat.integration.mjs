@@ -27,10 +27,13 @@ const otherUser = await db.user.create({ data: { email: `${randomUUID()}@example
 globalThis.routineTestUser = user;
 
 try {
-  process.env.AI_PROVIDER = "openai";
-  process.env.AI_API_KEY = "synthetic-only";
-  process.env.AI_MODEL = "synthetic-tool-model";
-  await db.assistantSettings.create({ data: { userId: user.id, onlineEnabled: true, memoryEnabled: false } });
+  // Match the real chat route's selected-provider and account-key contract.
+  const fixtureKey = "synthetic-reminder-account-key";
+  const fixtureModel = "openrouter/free";
+  const { sealOpenRouterKey } = await jiti.import("../src/lib/assistant/openRouterConnection.ts");
+  await db.assistantSettings.create({ data: { userId: user.id, onlineEnabled: true, memoryEnabled: false, aiChatProvider: "openrouter" } });
+  await db.assistantConnection.create({ data: { userId: user.id, model: fixtureModel,
+    encryptedKey: sealOpenRouterKey(user.id, fixtureKey) } });
 
   const ownTitle = `Skar synthetic reminder ${randomUUID().slice(0, 8)}`;
   const privateTitle = `Other account secret reminder ${randomUUID().slice(0, 8)}`;
@@ -83,12 +86,22 @@ try {
 
   const { POST } = await jiti.import("../src/app/api/assistant/chat/route.ts");
   const { executeAssistantTool } = await jiti.import("../src/lib/assistant/tools.ts");
-  let providerCalls = 0;
-  globalThis.fetch = async (_input, init) => {
-    providerCalls++;
+  let providerCalls = 0, discoveryCalls = 0;
+  globalThis.fetch = async (input, init) => {
     const body = JSON.parse(init.body);
-    assert.equal(body.model, "synthetic-tool-model");
+    assert.equal(String(input), "https://openrouter.ai/api/v1/chat/completions");
+    assert.equal(init.headers.Authorization, `Bearer ${fixtureKey}`);
+    assert.equal(body.model, fixtureModel);
     assert.equal(body.stream, false);
+    if (body.tools === undefined) {
+      // Semantic discovery is a distinct, tool-free call for each chat turn.
+      discoveryCalls++;
+      assert.equal(body.messages.length, 2);
+      assert.doesNotMatch(JSON.stringify(body.messages), /<scene>|pendingTasks|scheduledCommitments/);
+      return Response.json({ choices: [{ finish_reason: "stop", message: {
+        content: JSON.stringify({ domains: ["reminders"], actions: [] }) } }] });
+    }
+    providerCalls++;
     const sceneMessage = body.messages.find(message => typeof message.content === "string" && message.content.includes("<scene>"));
     assert.ok(sceneMessage);
     assert.doesNotMatch(sceneMessage.content, /pendingTasks|scheduledCommitments/,
@@ -124,15 +137,7 @@ try {
         }) } },
       ] } }] }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
-    assert.equal(providerCalls, 4, "The provider receives the create receipt before its final response.");
-    const toolResult = body.messages.findLast(message => message.role === "tool");
-    assert.ok(toolResult);
-    assert.match(toolResult.content, new RegExp(createdTitle));
-    assert.match(toolResult.content, /saved-pending-device-reconciliation/);
-    assert.match(toolResult.content, /does not confirm operating-system scheduling or delivery/i);
-    return new Response(JSON.stringify({ choices: [{ message: { content:
-      `The reminder “${createdTitle}” is saved and will reconcile with the device. Its saved state does not confirm OS delivery.` } }] }),
-    { status: 200, headers: { "Content-Type": "application/json" } });
+    assert.fail("A committed reminder must be summarized directly from its receipt, without another model call.");
   };
 
   const requestId = randomUUID().replaceAll("-", "");
@@ -146,6 +151,7 @@ try {
   assert.equal(response.status, 200, JSON.stringify(payload));
   assert.equal(payload.workflowStatus, "COMPLETED", JSON.stringify(payload));
   assert.equal(providerCalls, 2);
+  assert.equal(discoveryCalls, 1);
   assert.match(payload.reply, new RegExp(ownTitle));
   assert.doesNotMatch(payload.reply, new RegExp(privateTitle));
   const called = payload.toolResults.find(item => item.tool === "list_reminders");
@@ -180,6 +186,8 @@ try {
   const createdPayload = await createResponse.json();
   assert.equal(createResponse.status, 200, JSON.stringify(createdPayload));
   assert.equal(createdPayload.workflowStatus, "COMMITTED", JSON.stringify(createdPayload));
+  assert.equal(discoveryCalls, 2);
+  assert.equal(providerCalls, 3, "Creation is summarized from the committed receipt without another model call.");
   assert.equal(createdPayload.reply.includes(createdTitle), true);
   const createResult = createdPayload.toolResults.find(item => item.tool === "create_reminder");
   assert.equal(createResult?.ok, true);

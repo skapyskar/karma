@@ -717,7 +717,7 @@ export async function setHabitOccurrenceSkippedForUser(
   skipped: boolean,
   instanceId: string,
   expectedVersion?: number,
-  scheduledDate?: Date,
+  scheduledDate?: Date | string,
   transaction?: TaskTransaction,
   timeZone?: string,
   now: Date = new Date(),
@@ -729,17 +729,21 @@ export async function setHabitOccurrenceSkippedForUser(
     if (template.type !== "WEEKLY") throw new TaskDomainError("Only a recurring habit occurrence can be skipped.");
     if (expectedVersion !== undefined && template.version !== expectedVersion) throw new VersionConflictError(template);
     const todayKey = timeZone ? calendarDateKeyInTimeZone(now, timeZone) : dayKey(now);
-    const occurrenceKey = scheduledDate ? dayKey(scheduledDate) : todayKey;
-    const dayOffset = timeZone
-      ? calendarDaysBetween(todayKey, occurrenceKey)
-      : daysBetween(dayStart(now), dayStart(scheduledDate ?? now));
+    let occurrenceKey = todayKey;
+    if (typeof scheduledDate === "string") {
+      dateForCalendarKey(scheduledDate);
+      occurrenceKey = scheduledDate;
+    } else if (scheduledDate) {
+      occurrenceKey = timeZone ? calendarDateKeyInTimeZone(scheduledDate, timeZone) : dayKey(scheduledDate);
+    }
+    const dayOffset = calendarDaysBetween(todayKey, occurrenceKey);
     if (dayOffset < 0 || dayOffset > 90) throw new TaskDomainError("Choose a scheduled occurrence within the next 90 days.");
     const occurrenceWeekday = weekdayForCalendarKey(occurrenceKey);
     if (!template.repeatDays?.split(",").map(Number).includes(occurrenceWeekday)) {
       throw new TaskDomainError("This habit is not scheduled for that date.");
     }
     // Task calendar dates are persisted as server-local midnight. Keep that
-    // representation while deriving the target day from the account timezone.
+    // representation while preserving an explicit account calendar date key.
     const occurrenceDay = dateForCalendarKey(occurrenceKey);
     const endDay = new Date(occurrenceDay);
     endDay.setDate(endDay.getDate() + 1);

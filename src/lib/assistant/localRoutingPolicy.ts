@@ -11,7 +11,7 @@ export function mayExecuteLocalAction(route: LocalRouteDecision, hasAction: bool
 
 const LOCAL_COMMAND_CAPABILITIES: Partial<Record<LocalCommand["kind"], string[]>> = {
   list: ["search_tasks"], search: ["search_tasks"], next: ["search_tasks"], progress: ["get_productivity"],
-  create: ["create_task"], compound: ["create_task"], complete: ["complete_task"], undo: ["uncomplete_task"],
+  create: ["create_task"], duplicate: ["duplicate_task"], editFields: ["update_task"], compound: ["create_task", "duplicate_task"], complete: ["complete_task"], undo: ["uncomplete_task"],
   move: ["update_task"], repeat: ["update_task"], skipOccurrence: ["update_task"], restoreOccurrence: ["update_task"],
   rename: ["update_task"], prioritize: ["update_task"], delete: ["delete_task"], details: ["search_tasks"],
 };
@@ -23,7 +23,7 @@ const PROVIDER_DOMAINS = new Set<string>(Object.values(ASSISTANT_CAPABILITY_META
   .flatMap(capability => capability.contextDomains).filter(domain => !LOCAL_DOMAINS.has(domain)));
 
 const MUTATING_COMMANDS = new Set<LocalCommand["kind"]>([
-  "create", "compound", "complete", "undo", "move", "repeat", "skipOccurrence", "restoreOccurrence", "rename", "prioritize", "delete",
+  "create", "duplicate", "editFields", "compound", "complete", "undo", "move", "repeat", "skipOccurrence", "restoreOccurrence", "rename", "prioritize", "delete",
 ]);
 
 function memoryOrPreferenceRequest(input: string) {

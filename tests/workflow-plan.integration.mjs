@@ -24,7 +24,7 @@ try {
   const { createTaskForUser } = await jiti.import("../src/lib/services/taskService.ts");
   const { routineCapabilities } = await jiti.import("../src/lib/assistant/routinePolicy.ts");
   const { executeValidatedWorkflowPlan, validateWorkflowPlan } = await jiti.import("../src/lib/assistant/workflowPlan.ts");
-  const devices = routineCapabilities(ASSISTANT_CAPABILITIES).filter(item => item.target === "device");
+  const devices = routineCapabilities(ASSISTANT_CAPABILITIES, { includeWorkflowContinuations: true }).filter(item => item.target === "device");
   const capabilities = [...ASSISTANT_CAPABILITIES, ...devices];
   const constraints = { maxSteps: 8, validateAllBeforeExecution: true };
   const deviceReceipts = [];
@@ -106,6 +106,63 @@ try {
   assert.deepEqual(restoredIdentity.results.lookup, { tasks: [] });
   await assert.rejects(beginAssistantWorkflowStep({ ...identityBinding, operationId: randomUUID() }), /already started/);
   assert.equal(await db.assistantWorkflowStep.count({ where: { workflowId: identityWorkflow.workflow.id } }), 1);
+  // R15: V2 target-grounding policy must survive persisted plan recovery.
+  // An exact named task may disappear after planning; a unique fuzzy result is
+  // not authority to mutate a different task when the approved plan resumes.
+  const groundedTargetName = `r15-grounding-${randomUUID().slice(0, 8)}`;
+  const fuzzyTarget = await createTaskForUser(user.id, {
+    title: groundedTargetName + " notes", type: "BACKLOG", tier: "C",
+  });
+  const groundedRequestId = randomUUID();
+  const groundedScene = { screen: "assistant", timeZone: "UTC", contextDomains: ["tasks", "focus"] };
+  const groundedTurn = await beginAssistantWorkflow({ userId: user.id, requestId: groundedRequestId,
+    message: "Change priority to tier A for the exact task " + groundedTargetName + " and start a 25-minute standalone Focus timer", history: [], scene: groundedScene });
+  const groundedWorkflowId = groundedTurn.workflow.id;
+  assert.equal(await transitionAssistantWorkflow(user.id, groundedWorkflowId, "EXECUTING", "r15_grounded_lookup_started"), true);
+  const groundedPlan = { version: 1, constraints, objective: "Change priority of only the named task; start standalone Focus", userConstraints: [],
+    steps: [
+      { id: "focus", capabilityId: "focus.start", input: { minutes: 25, taskSelection: "none" }, dependsOn: [] },
+      { id: "lookup", capabilityId: "tasks.search", input: { query: groundedTargetName, list: "all", status: "open" }, dependsOn: [] },
+      { id: "update", capabilityId: "tasks.update", input: { taskId: { $result: { stepId: "lookup", path: "tasks.0.id" } }, tier: "A" }, dependsOn: ["lookup"] },
+    ] };
+  const groundedFingerprint = workflowPlanFingerprint(groundedPlan);
+  const groundedBinding = { userId: user.id, workflowId: groundedWorkflowId, planVersion: 1,
+    fingerprint: groundedFingerprint, plan: groundedPlan, scene: groundedScene, executionGrounding: "exact-named-task-v1" };
+  await saveAssistantWorkflowPlan(groundedBinding);
+  await saveAssistantWorkflowPlan(groundedBinding);
+  const restoredGroundedMode = await getSavedAssistantWorkflowPlan(user.id, groundedWorkflowId);
+  assert.equal(restoredGroundedMode.executionGrounding, "exact-named-task-v1");
+  assert.deepEqual(restoredGroundedMode.scene.contextDomains, ["tasks", "focus"]);
+  // The trusted grounding mode must not be silently downgraded by a stale retry.
+  await assert.rejects(saveAssistantWorkflowPlan({ ...groundedBinding, executionGrounding: undefined }));
+  const groundedLookupArgs = groundedPlan.steps.find(step => step.id === "lookup").input;
+  const groundedLookupOperationId = randomUUID();
+  const lookupStep = await beginAssistantWorkflowStep({ userId: user.id, workflowId: groundedWorkflowId,
+    operationId: groundedLookupOperationId, capabilityId: "tasks.search", arguments: groundedLookupArgs,
+    planVersion: 1, planFingerprint: groundedFingerprint, planStepId: "lookup" });
+  const lookupReceipt = await executeAssistantTool(user.id, "search_tasks", groundedLookupArgs, groundedScene,
+    undefined, groundedLookupOperationId, groundedRequestId, groundedWorkflowId);
+  assert.equal(lookupReceipt.ok, true);
+  assert.deepEqual(lookupReceipt.result.tasks.map(task => task.id), [fuzzyTarget.id],
+    "Fixture must exercise one fuzzy but non-exact candidate.");
+  assert.equal(await finishAssistantWorkflowStep({ userId: user.id, workflowId: groundedWorkflowId,
+    stepId: lookupStep.id, state: "COMPLETED", planStepId: "lookup", result: lookupReceipt.result }), true);
+  const recoveredGrounded = await getSavedAssistantWorkflowPlan(user.id, groundedWorkflowId);
+  assert.equal(recoveredGrounded.executionGrounding, "exact-named-task-v1");
+  assert.deepEqual(recoveredGrounded.completedStepIds, ["lookup"]);
+  // Simulate an authorized recovery boundary without creating or approving an
+  // unrelated mutation: the next step still must enforce exact target grounding.
+  assert.equal(await transitionAssistantWorkflow(user.id, groundedWorkflowId, "AWAITING_APPROVAL", "r15_fixture_review_boundary"), true);
+  assert.equal(await transitionAssistantWorkflow(user.id, groundedWorkflowId, "AUTHORIZED", "r15_fixture_authorized"), true);
+  const groundedContinuation = await resumeApprovedAssistantWorkflow(user.id, groundedWorkflowId);
+  assert.equal(groundedContinuation.resumed, true, JSON.stringify(groundedContinuation));
+  assert.notEqual(groundedContinuation.status, "COMMITTED");
+  assert.equal((await db.task.findUniqueOrThrow({ where: { id: fuzzyTarget.id } })).tier, "C");
+  assert.equal(await db.assistantWorkflowStep.count({ where: { workflowId: groundedWorkflowId, capabilityId: "tasks.update" } }), 0,
+    "The wrong-target mutation must not be admitted to the durable journal.");
+  assert.equal(await db.assistantWorkflowStep.count({ where: { workflowId: groundedWorkflowId, capabilityId: "focus.start" } }), 0,
+    "Mixed-graph recovery preflight must block even an otherwise ready device effect before a bad named-task update.");
+  assert.equal((await resumeApprovedAssistantWorkflow(user.id, groundedWorkflowId)).resumed, false);
   const validBatchTitle = `skar-provider-batch-${randomUUID().slice(0, 8)}`;
   const realFetch = globalThis.fetch;
   let fetchIndex = 0;
@@ -127,6 +184,10 @@ try {
     assert.deepEqual(response.toolResults.filter(item => item.tool !== "get_scene").map(item => item.tool), ["create_task", "search_tasks"]);
     assert.equal(await db.task.count({ where: { userId: user.id, title: validBatchTitle } }), 1,
       "Production provider dispatch persisted its direct task action through the shared plan executor.");
+    const persistedBatchTask = await db.task.findFirstOrThrow({ where: { userId: user.id, title: validBatchTitle } });
+    const confirmationSearch = response.toolResults.find(item => item.tool === "search_tasks");
+    assert.ok(confirmationSearch?.ok && confirmationSearch.result.tasks.some(item => item.id === persistedBatchTask.id),
+      "The post-create search must observe the newly persisted task, not a pre-create snapshot.");
   } finally { globalThis.fetch = realFetch; }
 
   // Two entity lookups in one typed plan must keep their separate provenance,
@@ -278,6 +339,7 @@ try {
       method: "POST", headers: { "Content-Type": "application/json", "X-Karma-Account": account }, body: JSON.stringify(body),
     }));
     assert.equal((await invokeDevice({ requestId: oneOffRequestId, claimAction: { actionId: pending.actionId, token: randomUUID() } }, "other-user")).status, 403);
+    const focusSessionId = randomUUID();
     let action = pending;
     let status = "WAITING_DEVICE";
     const seen = [];
@@ -295,8 +357,16 @@ try {
       const receipt = { actionId: action.actionId, ordinal: action.ordinal, success: true,
         message: action.capabilityId === "focus.start" ? "Focus session started." : "Paused the music.",
         state: action.capabilityId === "focus.start"
-          ? { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: topPriority.id, taskTitle: topPriority.title }
+          ? { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: topPriority.id, taskTitle: topPriority.title,
+            sessionId: focusSessionId }
           : { playing: false, asset: "synthetic-current-track", volume: 65 } };
+      if (action.capabilityId === "focus.start") {
+        const { sessionId: omittedSessionId, ...withoutSession } = receipt.state;
+        assert.equal(omittedSessionId, focusSessionId);
+        const incomplete = await invokeDevice({ requestId: oneOffRequestId,
+          deviceReceipt: { ...receipt, state: withoutSession }, claimToken: token });
+        assert.equal(incomplete.status, 409, "A successful Focus start requires a session-bound receipt.");
+      }
       const receiptResponse = await invokeDevice({ requestId: oneOffRequestId, deviceReceipt: receipt, claimToken: token });
       assert.equal(receiptResponse.status, 200);
       const result = await receiptResponse.json();
@@ -312,6 +382,9 @@ try {
         const alteredState = await invokeDevice({ requestId: oneOffRequestId,
           deviceReceipt: { ...receipt, state: { ...receipt.state, playing: true, taskId: "other-task" } }, claimToken: token });
         assert.equal(alteredState.status, 409, "An exact retry must also match the actual device state snapshot.");
+        const alteredSession = await invokeDevice({ requestId: oneOffRequestId,
+          deviceReceipt: { ...receipt, state: { ...receipt.state, sessionId: randomUUID() } }, claimToken: token });
+        assert.equal(alteredSession.status, 409, "A different Focus session cannot replace the recorded receipt.");
       }
       status = result.status;
       seen.push(action.capabilityId);
@@ -331,7 +404,7 @@ try {
       toolName: { startsWith: "assistant_device_" } }, orderBy: { createdAt: "asc" }, select: { resultJson: true } });
     assert.equal(persistedReceipts.length, 2);
     assert.deepEqual(persistedReceipts.map(item => item.resultJson.state), [
-      { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: topPriority.id, taskTitle: topPriority.title },
+      { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: topPriority.id, taskTitle: topPriority.title, sessionId: focusSessionId },
       { playing: false, asset: "synthetic-current-track", volume: 65 },
     ], "The workflow stores each handler state snapshot in its receipt.");
     assert.equal(await db.assistantActionLog.count({ where: { userId: user.id, workflowId: workflow.workflow.id, toolName: { startsWith: "assistant_device_" } } }), 2);
@@ -371,7 +444,7 @@ try {
     const appliedFocusReceipt = await invokeDevice({ requestId: claimedRequestId, claimToken: claimedToken,
       deviceReceipt: { actionId: claimed.action.actionId, ordinal: claimed.action.ordinal, success: true,
         message: "Focus session started.", state: { state: "running", remainingSeconds: 1500, durationSeconds: 1500,
-          taskId: topPriority.id, taskTitle: topPriority.title } } });
+          taskId: topPriority.id, taskTitle: topPriority.title, sessionId: randomUUID() } } });
     assert.equal(appliedFocusReceipt.status, 200);
     const appliedFocusResult = await appliedFocusReceipt.json();
     assert.equal(appliedFocusResult.status, "PARTIALLY_COMMITTED",

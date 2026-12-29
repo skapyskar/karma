@@ -37,6 +37,56 @@ test("complete single-action commands stay on the offline fast path", () => {
     "A unique one-edit action-verb correction remains deterministic and does not require online AI.");
 });
 
+test("explicit task copy requests share one offline primitive across destinations and languages", () => {
+  assert.deepEqual(parseLocalCommand("Copy task called Compiler to Backlog"),
+    { kind: "duplicate", title: "Compiler", destination: "BACKLOG" });
+  assert.deepEqual(parseLocalCommand("Copy task called Compiler to Daily"),
+    { kind: "duplicate", title: "Compiler", destination: "DAILY" });
+  assert.deepEqual(parseLocalCommand("Copy task called Compiler to Habits"),
+    { kind: "duplicate", title: "Compiler", destination: "WEEKLY" });
+  assert.deepEqual(parseLocalCommand("Compiler task ko backlog me copy karo"),
+    { kind: "duplicate", title: "Compiler", destination: "BACKLOG" });
+  assert.deepEqual(parseLocalCommand("Compiler task को डंप में कॉपी कर दो"),
+    { kind: "duplicate", title: "Compiler", destination: "BACKLOG" });
+  assert.deepEqual(route("Copy task called Compiler to Daily"), { route: "local", reason: "complete-supported-command" });
+});
+
+test("independent explicit local copies compose through repeated duplicate primitives", () => {
+  assert.deepEqual(parseLocalCommand("Copy task called Compiler to Backlog and copy task called Review to Daily"), {
+    kind: "compound", actions: [
+      { kind: "duplicate", title: "Compiler", destination: "BACKLOG" },
+      { kind: "duplicate", title: "Review", destination: "DAILY" },
+    ],
+  });
+  assert.deepEqual(route("Copy task called Compiler to Backlog and copy task called Review to Daily"),
+    { route: "local", reason: "complete-supported-command" });
+});
+
+test("bounded manual task fields parse as one reusable offline edit primitive", () => {
+  assert.deepEqual(parseLocalCommand("Set the venue for Compiler to Room 402"),
+    { kind: "editFields", target: "Compiler", updates: { venue: "Room 402" } });
+  assert.deepEqual(parseLocalCommand("Set duration for Compiler to 25 minutes"),
+    { kind: "editFields", target: "Compiler", updates: { allocatedDuration: 25 } });
+  assert.deepEqual(parseLocalCommand("Set repetition count for Compiler to 3"),
+    { kind: "editFields", target: "Compiler", updates: { frequency: 3 } });
+  assert.deepEqual(parseLocalCommand("Clear venue for Compiler"),
+    { kind: "editFields", target: "Compiler", updates: { venue: null } });
+  assert.deepEqual(parseLocalCommand("Clear duration for Compiler"),
+    { kind: "editFields", target: "Compiler", updates: { allocatedDuration: null } });
+  assert.deepEqual(parseLocalCommand("Set scheduled day for Compiler to 2026-12-30"),
+    { kind: "editFields", target: "Compiler", updates: { scheduledDate: new Date("2026-12-30T12:00:00").toISOString() } });
+  assert.deepEqual(parseLocalCommand("Clear deadline for Compiler"),
+    { kind: "editFields", target: "Compiler", updates: { deadlineTime: null } });
+  assert.deepEqual(parseLocalCommand("Set deadline for Compiler to 2026-12-30 17:00"),
+    { kind: "editFields", target: "Compiler", updates: { deadlineTime: new Date("2026-12-30T17:00:00").toISOString() } });
+  assert.equal(parseLocalCommand("Set scheduled day for Compiler to 2026-02-30"), null);
+  assert.equal(parseLocalCommand("Set deadline for Compiler to 2026-12-30 17:75"), null);
+  assert.deepEqual(parseLocalCommand("Compiler ka venue Room 402 kar do"),
+    { kind: "editFields", target: "Compiler", updates: { venue: "Room 402" } });
+  assert.deepEqual(route("Set duration for Compiler to 25 minutes"),
+    { route: "local", reason: "complete-supported-command" });
+});
+
 test("a read-only correction to a prior request resolves today's task list locally", () => {
   const message = "I meant today's task in my last prompt";
   const parsed = parseLocalCommand(message);

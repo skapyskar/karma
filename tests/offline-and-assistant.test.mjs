@@ -502,14 +502,14 @@ test("task API validates mixed creation and update against the active account be
 test("offline task projection keeps a skipped habit occurrence incomplete and can restore it", () => {
   const template = { id: "habit-1", title: "Gym", type: "WEEKLY", repeatDays: "1,3,5", tier: "A",
     isCompleted: false, completedFrequency: 0, version: 4 };
-  const skipped = syncMod.projectTasks([template], [{ operation: "SKIP_HABIT_OCCURRENCE", entityId: "habit-1",
+  const skipped = syncMod.projectTasks([template], [{ entityType: "TASK", operation: "SKIP_HABIT_OCCURRENCE", entityId: "habit-1",
     payload: { instanceId: "local_occurrence", scheduledDate: "2026-12-06T00:00:00.000Z" }, createdAt: Date.now() }], "user-1");
   const occurrence = skipped.find(task => task.id === "local_occurrence");
   assert.equal(occurrence.templateId, template.id);
   assert.equal(occurrence.isSkipped, true);
   assert.equal(occurrence.isCompleted, false);
   assert.equal(occurrence.completedFrequency, 0);
-  const restored = syncMod.projectTasks(skipped, [{ operation: "RESTORE_HABIT_OCCURRENCE", entityId: "habit-1",
+  const restored = syncMod.projectTasks(skipped, [{ entityType: "TASK", operation: "RESTORE_HABIT_OCCURRENCE", entityId: "habit-1",
     payload: { instanceId: "local_occurrence", scheduledDate: "2026-12-06T00:00:00.000Z" }, createdAt: Date.now() }], "user-1");
   assert.equal(restored.find(task => task.id === "local_occurrence").isSkipped, false);
   assert.equal(restored.find(task => task.id === template.id).repeatDays, "1,3,5");
@@ -518,13 +518,13 @@ test("offline task projection keeps a skipped habit occurrence incomplete and ca
 test("offline habit exceptions keep the selected future day and preserve occurrence state", () => {
   const template = { id: "habit-2", title: "Read", type: "WEEKLY", repeatDays: "0,6", tier: "B", version: 1 };
   const scheduledDate = "2026-12-13";
-  const skipped = syncMod.projectTasks([template], [{ operation: "SKIP_HABIT_OCCURRENCE", entityId: template.id,
+  const skipped = syncMod.projectTasks([template], [{ entityType: "TASK", operation: "SKIP_HABIT_OCCURRENCE", entityId: template.id,
     payload: { instanceId: "local_sunday", scheduledDate }, createdAt: Date.now() }], "user-1");
   const occurrence = skipped.find(task => task.id === "local_sunday");
   assert.equal(occurrence.scheduledDate.slice(0, 10), scheduledDate);
   assert.equal(occurrence.isSkipped, true);
   const existingCompleted = { ...occurrence, isSkipped: true, isCompleted: true, completedFrequency: 1 };
-  const restored = syncMod.projectTasks([template, existingCompleted], [{ operation: "RESTORE_HABIT_OCCURRENCE", entityId: template.id,
+  const restored = syncMod.projectTasks([template, existingCompleted], [{ entityType: "TASK", operation: "RESTORE_HABIT_OCCURRENCE", entityId: template.id,
     payload: { instanceId: "local_sunday", scheduledDate }, createdAt: Date.now() }], "user-1");
   const restoredOccurrence = restored.find(task => task.id === "local_sunday");
   assert.equal(restoredOccurrence.scheduledDate.slice(0, 10), scheduledDate);

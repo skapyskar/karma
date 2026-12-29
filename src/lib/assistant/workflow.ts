@@ -9,6 +9,7 @@ import { assistantWorkflowFingerprint, canTransitionAssistantWorkflow,
 import { AssistantAdmissionExpired } from "./requestDeadline";
 import { backgroundAnswerEventDetails } from "./backgroundAnswerRecovery";
 import { reconstructWorkflowProgress } from "./workflowProgress";
+import type { WorkflowExecutionGrounding } from "./workflowPlan";
 
 const CANCELLED_BEFORE_ADMISSION = "cancelled-before-admission";
 
@@ -302,8 +303,9 @@ export async function retryFailedAssistantWorkflowStep(input: {
 
 
 /** Persist the exact validated provider plan and its minimal execution scene for safe continuation. */
-export async function saveAssistantWorkflowPlan(input: { userId: string; workflowId: string; planVersion: number; fingerprint: string; plan: unknown; scene: unknown }) {
-  if (input.planVersion !== 1 || !/^[a-f0-9]{64}$/.test(input.fingerprint)) throw new Error("Invalid workflow plan binding");
+export async function saveAssistantWorkflowPlan(input: { userId: string; workflowId: string; planVersion: number; fingerprint: string; plan: unknown; scene: unknown; executionGrounding?: WorkflowExecutionGrounding }) {
+  if (input.planVersion !== 1 || !/^[a-f0-9]{64}$/.test(input.fingerprint) ||
+      (input.executionGrounding !== undefined && input.executionGrounding !== "exact-named-task-v1")) throw new Error("Invalid workflow plan binding");
   return withActiveDeviceWrite(input.userId, async tx => {
     // Serialize the immutable plan binding with cancellation and step admission.
     const locked = await tx.assistantWorkflow.updateMany({ where: { id: input.workflowId, userId: input.userId,
@@ -312,11 +314,11 @@ export async function saveAssistantWorkflowPlan(input: { userId: string; workflo
     const previous = await tx.assistantWorkflowEvent.findFirst({ where: { workflowId: input.workflowId, code: "workflow_plan_validated" }, orderBy: { createdAt: "desc" } });
     if (previous) {
       const details = previous.detailsJson as Record<string, unknown> | null;
-      if (details?.fingerprint !== input.fingerprint) throw new Error("A different plan is already bound to this workflow");
+      if (details?.fingerprint !== input.fingerprint || details.executionGrounding !== input.executionGrounding) throw new Error("A different plan is already bound to this workflow");
       return false;
     }
     await tx.assistantWorkflowEvent.create({ data: { workflowId: input.workflowId, state: "VALIDATING", code: "workflow_plan_validated",
-      detailsJson: JSON.parse(JSON.stringify({ planVersion: input.planVersion, fingerprint: input.fingerprint, plan: input.plan, scene: input.scene })) } });
+      detailsJson: JSON.parse(JSON.stringify({ planVersion: input.planVersion, fingerprint: input.fingerprint, plan: input.plan, scene: input.scene, executionGrounding: input.executionGrounding })) } });
     return true;
   });
 }
@@ -338,5 +340,7 @@ export async function getSavedAssistantWorkflowPlan(userId: string, workflowId: 
   const details = event?.detailsJson as Record<string, unknown> | null;
   if (!details || details.planVersion !== 1 || typeof details.fingerprint !== "string" || !details.plan || !details.scene) return null;
   const progress = reconstructWorkflowProgress(details.plan, details.fingerprint, steps, events, isUnboundWorkflowRead);
-  return { workflow, plan: details.plan, scene: details.scene, fingerprint: details.fingerprint, ...progress };
+  if (details.executionGrounding !== undefined && details.executionGrounding !== "exact-named-task-v1") return null;
+  return { workflow, plan: details.plan, scene: details.scene, fingerprint: details.fingerprint,
+    executionGrounding: details.executionGrounding as WorkflowExecutionGrounding | undefined, ...progress };
 }

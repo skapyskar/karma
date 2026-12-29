@@ -151,8 +151,12 @@ export interface FamActivityRow {
   actor: { username: string | null; name: string | null } | null;
 }
 
-export function fetchActivity(famId: string) {
-  return call<{ success: boolean; activities: FamActivityRow[] }>(`/api/fam/${famId}/activity`, "GET");
+export interface FamActivityCursor { createdAt: string; id: string }
+export interface FamActivityPage { success: boolean; activities: FamActivityRow[]; hasMore: boolean; nextCursor: FamActivityCursor | null }
+
+export function fetchActivity(famId: string, before?: FamActivityCursor) {
+  const query = before ? `?${new URLSearchParams({ beforeCreatedAt: before.createdAt, beforeId: before.id })}` : "";
+  return call<FamActivityPage>(`/api/fam/${famId}/activity${query}`, "GET");
 }
 
 export interface FamAchievementRow {

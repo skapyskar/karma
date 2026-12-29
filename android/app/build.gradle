@@ -46,8 +46,8 @@ android {
     defaultConfig {
         applicationId "com.karma.app"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode (karmaRc5Preview6 ? 33 : (karmaRc5Preview3 ? 32 : (karmaRc5IntegratedPreview ? 25 : (karmaRc5RecitePreview ? 24 : (karmaRc5Preview ? 23 : 34)))))
-        versionName "0.2.0"
+        versionCode (karmaRc5Preview6 ? 33 : (karmaRc5Preview3 ? 32 : (karmaRc5IntegratedPreview ? 25 : (karmaRc5RecitePreview ? 24 : (karmaRc5Preview ? 23 : 35)))))
+        versionName "1.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         def targetAbi = System.getenv('KARMA_ANDROID_ABI')
         if (targetAbi) {

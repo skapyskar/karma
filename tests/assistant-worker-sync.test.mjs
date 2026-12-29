@@ -24,6 +24,10 @@ function fixture(rows = [], pull = false) {
 test("idle, rejected and conflict-only outbox causes no network or sync pass",async()=>{
   for(const rows of [[],[{...row,rejected:true}],[{...row,conflictServerTask:{id:"x"}}]]){const f=fixture(rows);assert.deepEqual(await f.run(),{status:"sync_no_work"});assert.deepEqual(f.counts(),[0,0]);}
 });
+test("background task sync never dispatches a native reminder cancellation",async()=>{
+  const reminder={clientMutationId:randomUUID(),operation:"CANCEL_REMINDER",entityType:"REMINDER",entityId:"reminder-a",payload:{},createdAt:1,retries:0};
+  const f=fixture([reminder]);assert.deepEqual(await f.run(),{status:"sync_pending"});assert.deepEqual(f.counts(),[0,0]);
+});
 test("future backoff is retained without a network request",async()=>{const f=fixture([{...row,nextRetryAt:Date.now()+60_000}]);assert.deepEqual(await f.run(),{status:"sync_pending"});assert.deepEqual(f.counts(),[0,0]);});
 test("wrong scope or revoked session cannot sync",async()=>{const f=fixture([row]);assert.deepEqual(await f.run("f".repeat(64)),{status:"binding_mismatch"});f.revoke();assert.deepEqual(await f.run(),{status:"binding_mismatch"});assert.deepEqual(f.counts(),[0,0]);});
 test("committed outbox is processed by the shared engine and emits an account-scoped signal",async()=>{const f=fixture([row]);f.sync=async(id,fresh,port)=>{assert.equal(id,account);assert.equal(port.current(),true);await port.request("/api/sync/push",{method:"POST"});f.rows=[];return {state:"synced"};};assert.deepEqual(await f.run(),{status:"sync_complete"});assert.ok(f.store.has(backgroundSyncSignalKey(account)));});

@@ -4,6 +4,7 @@ import { notifyReviewedGraphQueued } from "../src/app/dashboard/components/taskA
 import { continueAutomaticFocus, createAutomaticFocusTrigger } from "../src/lib/assistant/automaticFocus";
 import { captureForegroundFocusBinding } from "../src/lib/assistant/focusAuthority";
 import { executeForegroundAlarmFocus } from "../src/lib/assistant/focusAlarmForeground";
+import { resumePendingFocusWorkflows } from "../src/lib/assistant/routineDeviceClient";
 import { getWakeSessionNonce } from "../src/lib/voice/wakeSessionNonce";
 import { backgroundSyncSignalKey } from "../src/lib/offline/workerSync";
 import { affectsSnapshot, observeSnapshot } from "../src/lib/offline/snapshotEvents";
@@ -178,15 +179,18 @@ function MobileApp() {
       if (!Array.isArray(kinds) || kinds.includes("*") || kinds.includes("AssistantRule")) rulesUpdated();
     };
     const resume = App.addListener("appStateChange", state => { if (state.isActive) updated(); });
-    const online = () => { rulesUpdated(); };
+    const online = () => { rulesUpdated(); void resumePendingFocusWorkflows(account); };
     const snapshotSynced = (event: Event) => {
       if ((event as CustomEvent).detail?.userId !== account) return;
       updated();
       void suggestFromSnapshot("sync");
     };
     const focusCompleted = (event: Event) => {
-      const detail = (event as CustomEvent<{ taskId?: string | null }>).detail;
+      const detail = (event as CustomEvent<{ taskId?: string | null; sessionId?: string | null; endedAt?: number }>).detail;
       void suggestFromSnapshot("focus-completed", detail?.taskId);
+      if (typeof detail?.sessionId === "string" && Number.isSafeInteger(detail.endedAt)) {
+        void resumePendingFocusWorkflows(account, { sessionId: detail.sessionId, endedAt: Number(detail.endedAt) });
+      }
     };
     window.addEventListener("online", online);
     window.addEventListener("karma:sync-updated", updated);

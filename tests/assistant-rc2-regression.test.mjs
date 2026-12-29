@@ -1,15 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  parseLocalCommand,
-  interpretLocalRequest
-} from "../src/lib/assistant/localCommands.ts";
+import { registerHooks } from "node:module";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-import {
-  parseFocusCommand,
-  dispatchFocusCommand
-} from "../src/lib/assistant/focusCommands.ts";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith(".") && !specifier.endsWith(".ts") && context.parentURL) {
+      const candidate = fileURLToPath(new URL(`${specifier}.ts`, context.parentURL));
+      if (existsSync(candidate)) return nextResolve(`${specifier}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { parseLocalCommand, interpretLocalRequest } = await import("../src/lib/assistant/localCommands.ts");
+const { parseFocusCommand, dispatchFocusCommand } = await import("../src/lib/assistant/focusCommands.ts");
 
 test("RC2: explicit task creation extracts the actual title", () => {
   const cases = [

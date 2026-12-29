@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
+import {createJiti} from './prisma-jiti.mjs';
+
+test('availability reviewed updates require confirmation and atomic baseline match',async()=>{
+ globalThis.routineTestUser={id:'owner'};const writes=[];let matches=true;
+ const profile={version:1,timeZone:'UTC',weeklyWindows:[{days:[1],start:'09:00',end:'10:00'}],dateOverrides:[]};
+ let currentProfile=profile;let currentExists=true;
+ globalThis.routineRoutePrisma={assistantSettings:{findUnique:async()=>currentExists?{availabilityProfile:currentProfile}:null,create:async({data})=>{currentExists=true;currentProfile=data.availabilityProfile;return {availabilityProfile:data.availabilityProfile};},updateMany:async q=>{writes.push(q);if(matches)currentProfile=q.data.availabilityProfile;return {count:matches?1:0};}}};
+ const fixture=name=>fileURLToPath(new URL(`./fixtures/${name}`,import.meta.url));
+ const jiti=createJiti(import.meta.url,{alias:{'@/lib/api':fixture('routine-auth.ts'),'@/lib/db':fixture('routine-route-db.ts'),'@/lib/activeDeviceRequest':fixture('routine-active-device.ts'),'@':fileURLToPath(new URL('../src',import.meta.url))}});
+ const {PUT}=await jiti.import('../src/app/api/assistant/availability/route.ts');
+ const reviewed={profile,expectedProfile:profile,days:[1],windows:[{start:'09:00',end:'10:00'}]};
+ const save=body=>PUT(new Request('http://localhost/api/assistant/availability',{method:'PUT',headers:{'Content-Type':'application/json','X-Karma-Account':'owner'},body:JSON.stringify(body)}));
+ assert.equal((await save(reviewed)).status,409);assert.equal(writes.length,0);
+ assert.equal((await save({...reviewed,profile:{...profile,timeZone:'Asia/Kolkata'},confirmed:true})).status,400);assert.equal(writes.length,0);
+ const conflicting={version:1,timeZone:'UTC',weeklyWindows:[{days:[1],start:'09:00',end:'11:00'},{days:[1],start:'10:00',end:'12:00'}],dateOverrides:[]};
+ assert.equal((await save({profile:conflicting,expectedProfile:profile,days:[1],windows:[{start:'09:00',end:'11:00'},{start:'10:00',end:'12:00'}],confirmed:true})).status,400);assert.equal(writes.length,0);
+ matches=false;assert.equal((await save({...reviewed,confirmed:true})).status,409);
+ assert.deepEqual(writes[0].where,{userId:'owner',availabilityProfile:{equals:profile}});
+ matches=true;const response=await save({...reviewed,confirmed:true});assert.equal(response.status,200);assert.deepEqual((await response.json()).profile,profile);
+ const proposed={...profile,timeZone:'Asia/Kolkata',dateOverrides:[{date:'2026-12-30',windows:[]}]};
+ const full={updateMode:'full-profile',profile:proposed,expectedProfile:profile};
+ assert.equal((await save(full)).status,409);
+ assert.equal((await save({...full,profile:{...proposed,timeZone:'Not/AZone'},confirmed:true})).status,400);
+ const fullResponse=await save({...full,confirmed:true});assert.equal(fullResponse.status,200);assert.deepEqual((await fullResponse.json()).profile,proposed);
+ assert.deepEqual(writes.at(-1).where,{userId:'owner',availabilityProfile:{equals:profile}});
+ matches=false;assert.equal((await save({...full,confirmed:true})).status,409);
+ currentExists=false;matches=true;
+ const initial={updateMode:'full-profile',expectedProfile:null,profile:{version:1,timeZone:'Asia/Kolkata',weeklyWindows:[],dateOverrides:[]},confirmed:true};
+ const created=await save(initial);assert.equal(created.status,200);assert.deepEqual((await created.json()).profile,initial.profile);
+});

@@ -216,12 +216,40 @@ test('sync denies routing evidence after revocation and does not authorize on sy
 },undefined,backgroundAutomaticCommand));
 
 const {cancelPendingWorkflowContinuation}=await import('../src/lib/offline/workflowReceipts.ts');
-const {explicitWorkflowCancellation,reservedWorkflowCancellation}=await import('../src/lib/assistant/workflowCancellation.ts');
+const {explicitWorkflowCancellation,explicitWorkflowRequestCancellationId,workflowCancellationIntent,reservedWorkflowCancellation,workflowCancellationGuidance,explicitWorkflowRequestResumeId,workflowResumeIntent}=await import('../src/lib/assistant/workflowCancellation.ts');
 test('explicit cancellation grammar reserves malformed commands without executing them',()=>{
  assert.ok(explicitWorkflowCancellation('cancel pending workflow continuation'));
+ assert.ok(explicitWorkflowCancellation('Pending workflow continuation ko cancel kar do'));
+ assert.ok(explicitWorkflowCancellation('पेंडिंग वर्कफ़्लो कंटिन्यूएशन रद्द कर दो'));
+ assert.ok(explicitWorkflowCancellation('pending workflow continuation रद्द कर दो।'));
+ assert.ok(reservedWorkflowCancellation('pending workflow continuation cancel kar do and delete the app'));
+ assert.ok(reservedWorkflowCancellation('लंबित workflow continuation रद्द कर दो और सब हटा दो'));
  assert.ok(reservedWorkflowCancellation('cancel pending workflow continuation and delete OS'));
  assert.equal(explicitWorkflowCancellation('cancel pending workflow continuation and delete OS'),false);
+ assert.equal(explicitWorkflowRequestCancellationId('cancel workflow request abcdefgh'), 'abcdefgh');
+ assert.equal(explicitWorkflowRequestCancellationId('workflow request abcdefgh ko cancel kar do'), 'abcdefgh');
+ assert.equal(explicitWorkflowRequestCancellationId('मेरी workflow abcdefgh को रद्द कर दो'), 'abcdefgh');
+ assert.equal(explicitWorkflowRequestCancellationId('please cancel workflow request ID: abcdefgh'), 'abcdefgh');
+ assert.equal(explicitWorkflowRequestCancellationId('cancel workflow'), null);
+ assert.equal(explicitWorkflowRequestCancellationId("don't cancel workflow request abcdefgh"), null);
+ assert.equal(explicitWorkflowRequestCancellationId('if workflow request abcdefgh is pending, cancel it'), null);
+ assert.equal(explicitWorkflowRequestCancellationId('cancel workflow request abcdefgh and delete tasks'), null);
+ assert.equal(workflowCancellationIntent('cancel my pending workflow'), true);
+ assert.equal(workflowCancellationIntent('cancel workflow request abcdefgh and create a task'), true);
+ assert.equal(workflowCancellationIntent("don't cancel workflow request abcdefgh"), false);
+ assert.equal(workflowCancellationIntent('if workflow request abcdefgh is pending, cancel it'), false);
  assert.equal(reservedWorkflowCancellation('cancel my reminder'),false);
+ assert.equal(reservedWorkflowCancellation('cancel workflow'),false);
+ assert.match(workflowCancellationGuidance('लंबित workflow continuation रद्द करो'),/unlocked Android app/i);
+ assert.equal(explicitWorkflowRequestResumeId('resume workflow request abcdefgh'),'abcdefgh');
+ assert.equal(explicitWorkflowRequestResumeId('workflow request abcdefgh ko resume kar do'),'abcdefgh');
+ assert.equal(explicitWorkflowRequestResumeId('मेरी workflow abcdefgh को resume कर दो'),'abcdefgh');
+ assert.equal(explicitWorkflowRequestResumeId('resume workflow'),null);
+ assert.equal(explicitWorkflowRequestResumeId("don't resume workflow request abcdefgh"),null);
+ assert.equal(explicitWorkflowRequestResumeId('resume workflow request abcdefgh and delete tasks'),null);
+ assert.equal(workflowResumeIntent('resume my pending workflow'),true);
+ assert.equal(workflowResumeIntent('resume workflow request abcdefgh and create a task'),true);
+ assert.equal(workflowResumeIntent("don't resume workflow request abcdefgh"),false);
 });
 test('cancel automatic Focus before acknowledgement; later ACK cannot revive it',async()=>fixture(async f=>{
  const cancel=()=>cancelPendingWorkflowContinuation(f.account,f.nonce,()=>true,()=>{});

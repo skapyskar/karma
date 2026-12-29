@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { validateV2IntentLedger as check } from '../src/lib/assistant/intentLedger.ts';
+const cap = (id, policy='read', risk='read') => ({id,policy,risk});
+const step = (id, capability, input={}, dependsOn=[]) => ({id,capabilityId:capability.id,capability,input,dependsOn});
+const ref = id => ({$result:{stepId:id,path:'tasks.0.id'}});
+const read = step('s',cap('tasks.search')); const write = step('w',cap('tasks.complete','write','low'),{taskId:ref('s')},['s']);
+const plan = (...steps) => ({version:1,constraints:{maxSteps:8,validateAllBeforeExecution:true},steps});
+const direct = (stepId='w', capabilityId='tasks.complete', evidenceQuote='पूरा करो', id='r') => ({id,capabilityId,evidenceQuote,stepId});
+const ledger = (requested=[direct()],prerequisites=[{stepId:'s',forRequestedId:'r'}]) => ({requested,prerequisites});
+const original='यह काम पूरा करो';
+test('exact literal native evidence and consumed read prerequisite validate',()=>assert.equal(check(ledger(),plan(read,write),original).valid,true));
+test('canonically equivalent NFC evidence validates without rewriting native text',()=>assert.equal(check(ledger([direct('w','tasks.complete','Cafe\u0301')]),plan(read,write),'Complete Café').valid,true));
+test('reject invented quote and wrong capability',()=>{for(const request of [direct('w','tasks.complete','Finish'),direct('w','tasks.delete')]) assert.equal(check(ledger([request]),plan(read,write),original).valid,false);});
+test('reject arbitrary dependency without actual result reference and unused reads',()=>{const noRef={...write,input:{taskId:'invented'}};assert.equal(check(ledger(),plan(read,noRef),original).valid,false);assert.equal(check(ledger([direct()],[]),plan(read,write),original).valid,false);});
+test('reject duplicate coverage and write disguised as prerequisite',()=>{assert.equal(check(ledger([direct(),direct('w','tasks.complete','पूरा करो','r2')]),plan(read,write),original).valid,false);const bad={...read,capability:cap('tasks.search','write','low')};assert.equal(check(ledger(),plan(bad,write),original).valid,false);});
+test('direct read is valid; phantom future/read prerequisites or unknown fields fail closed',()=>{assert.equal(check(ledger([direct('s','tasks.search','काम')],[]),plan(read),original).valid,true);assert.equal(check(ledger(),plan(write,read),original).valid,false);assert.equal(check({...ledger(),approved:true},plan(read,write),original).valid,false);});
+test('transitive reads require a typed dependency at each link',()=>{
+  const second=step('r2',cap('tasks.details'),{taskId:ref('s')},['s']);
+  const target={...write,input:{taskId:ref('r2')},dependsOn:['r2']};
+  const evidence=ledger([direct()],[{stepId:'s',forRequestedId:'r'},{stepId:'r2',forRequestedId:'r'}]);
+  assert.equal(check(evidence,plan(read,second,target),original).valid,true);
+  assert.equal(check(evidence,plan(read,{...second,input:{}},target),original).valid,false);
+});

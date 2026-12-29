@@ -1,7 +1,21 @@
+import type { AssistantRuleDefinition } from "./rulePolicy";
+
 export type AssistantRuleCommand =
   | { kind: "list" }
   | { kind: "disable"; name: string }
   | { kind: "create"; triggerType: "DAY_START" | "DAY_END" | "WEEK_REVIEW" | "FOCUS_STARTED" | "FOCUS_ENDED"; triggerTime: string | null; weekdays: number[]; name: string };
+
+export type AssistantRuleCreateCommand = Extract<AssistantRuleCommand, { kind: "create" }>;
+
+/** Intent-only guard for the read-only custom-rule preview. Model planning supplies
+ * the typed definition; this guard requires a concrete create request, not advice. */
+export function explicitProactiveRuleCreateIntent(input: string): boolean {
+  const text = input.normalize("NFKC").trim();
+  if (!text || text.length > 4000 || /\b(?:should i|how do i|can you explain|what if|don't|do not|never|instead of|if i|unless i)\b|(?:क्या मुझे|कैसे|अगर|मत बनाओ|नहीं बनाना)/iu.test(text)) return false;
+  const noun = /\b(?:notification\s+)?(?:rule|automation)\b|नोटिफिकेशन\s*(?:नियम|रूल)|नियम|रूल/iu.test(text);
+  const action = /\b(?:create|add|make|set up|schedule)\b|\b(?:banana|banao|bana\s+do|set\s+kar\s+do|schedule\s+karo)\b|(?:बना(?:ओ|एं| दो)|सेट\s+कर(?:ो|\s+दो)|शेड्यूल\s+कर(?:ो|\s+दो))/iu.test(text);
+  return noun && action;
+}
 
 export function parseAssistantRuleCommand(input: string): AssistantRuleCommand | null {
   const phrase = input.trim().replace(/[.!?]+$/, "").trim();
@@ -29,6 +43,14 @@ export function parseAssistantRuleCommand(input: string): AssistantRuleCommand |
   if (/^(?:create|make|set up)\s+(?:a\s+)?(?:focus-start|focus start|focus beginning)\s+(?:reminder|rule|notification)$/i.test(phrase)) {
     return { kind: "create", triggerType: "FOCUS_STARTED", triggerTime: null, weekdays: [], name: "Focus-start reminder" };
   }
+  const hinglishFocusEvent = phrase.match(/^focus(?:\s+session)?\s+(start|shuru|end|finish|complete|khatam)\s+(?:hone\s+par|hote\s+hi)\s+(?:reminder|notification|rule)\s+(?:bana\s+do|set\s+kar\s+do|create\s+karo)$/i);
+  const hindiFocusEvent = phrase.match(/^फोकस(?:\s+सेशन)?\s+(शुरू|आरंभ|खत्म|पूरा|समाप्त)\s+होने\s+पर\s+(?:रिमाइंडर|सूचना|नोटिफिकेशन)\s+(?:बना\s+दो|सेट\s+कर\s+दो)$/u);
+  const focusEvent = hinglishFocusEvent?.[1] ?? hindiFocusEvent?.[1];
+  if (focusEvent) {
+    const starts = /^(?:start|shuru|शुरू|आरंभ)$/iu.test(focusEvent);
+    return { kind: "create", triggerType: starts ? "FOCUS_STARTED" : "FOCUS_ENDED", triggerTime: null, weekdays: [],
+      name: starts ? "Focus-start reminder" : "Focus-end reminder" };
+  }
   const evening = phrase.match(/^(?:create|make|set up|schedule)\s+(?:(?:a|an)\s+)?(?:daily\s+)?(?:evening|end-of-day)\s+(?:review|summary|briefing)(?:\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?$/i);
   if (evening) {
     let hour = Number(evening[1] ?? 20);
@@ -50,6 +72,26 @@ export function parseAssistantRuleCommand(input: string): AssistantRuleCommand |
       weekdays: [0], name: "Weekly progress review" };
   }
   return null;
+}
+
+/** Build the same bounded, default notification definition for local and provider execution. */
+export function assistantRuleDefinitionForCommand(command: AssistantRuleCreateCommand, timeZone: string): AssistantRuleDefinition {
+  const scheduled = command.triggerType === "DAY_START" || command.triggerType === "DAY_END" || command.triggerType === "WEEK_REVIEW";
+  return scheduled ? {
+    name: command.name,
+    triggerType: command.triggerType,
+    notificationTitle: command.triggerType === "DAY_START" ? "Your day is ready" : command.triggerType === "DAY_END" ? "Day review" : "Weekly review",
+    notificationBody: command.triggerType === "DAY_START" ? "Open Karma to review today's tasks and plan your next step." : command.triggerType === "DAY_END" ? "Take a moment to review what you completed and choose a next step for tomorrow." : "Review your progress from this week and choose a focus for the next one.",
+    timeZone, triggerTime: command.triggerTime, weekdays: command.weekdays,
+    quietHoursStart: "22:00", quietHoursEnd: "07:00", maxPerDay: 1, expiresAt: null,
+  } : {
+    name: command.name,
+    triggerType: command.triggerType,
+    notificationTitle: command.triggerType === "FOCUS_STARTED" ? "Focus session started" : "Focus session complete",
+    notificationBody: command.triggerType === "FOCUS_STARTED" ? "Your focus session is underway. Keep your attention on the task you chose." : "Take a short break, then choose what you want to do next.",
+    timeZone, triggerTime: null, weekdays: [],
+    quietHoursStart: "22:00", quietHoursEnd: "07:00", maxPerDay: 1, expiresAt: null,
+  };
 }
 
 export async function runAssistantRuleCommand(userId: string, input: string): Promise<string | null> {
@@ -83,15 +125,7 @@ export async function runAssistantRuleCommand(userId: string, input: string): Pr
     }
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const scheduled = command.triggerType === "DAY_START" || command.triggerType === "DAY_END" || command.triggerType === "WEEK_REVIEW";
-    const definition = scheduled ? {
-      name: command.name, triggerType: command.triggerType, notificationTitle: command.triggerType === "DAY_START" ? "Your day is ready" : command.triggerType === "DAY_END" ? "Day review" : "Weekly review",
-      notificationBody: command.triggerType === "DAY_START" ? "Open Karma to review today's tasks and plan your next step." : command.triggerType === "DAY_END" ? "Take a moment to review what you completed and choose a next step for tomorrow." : "Review your progress from this week and choose a focus for the next one.", timeZone,
-      triggerTime: command.triggerTime, weekdays: command.weekdays, quietHoursStart: "22:00", quietHoursEnd: "07:00", maxPerDay: 1, expiresAt: null,
-    } : {
-      name: command.name, triggerType: command.triggerType, notificationTitle: command.triggerType === "FOCUS_STARTED" ? "Focus session started" : "Focus session complete",
-      notificationBody: command.triggerType === "FOCUS_STARTED" ? "Your focus session is underway. Keep your attention on the task you chose." : "Take a short break, then choose what you want to do next.", timeZone,
-      triggerTime: null, weekdays: [], quietHoursStart: "22:00", quietHoursEnd: "07:00", maxPerDay: 1, expiresAt: null,
-    };
+    const definition = assistantRuleDefinitionForCommand(command, timeZone);
     await request("POST", { definition, confirmed: true });
     window.dispatchEvent(new Event("karma:assistant-rules-updated"));
     return scheduled

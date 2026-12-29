@@ -1,3 +1,5 @@
+import { explicitCreationIntent, unresolvedMutationConstraint } from "./compositionIntent";
+import { explicitTaskCopyBatch, explicitTaskCopyRequest, type TaskCopyDestination } from "./taskDuplication";
 import type { ReviewedBatch } from "./compoundEdit";
 type Day = "today" | "tomorrow";
 type List = Day | "overdue" | "backlog" | "habits" | "all";
@@ -5,7 +7,7 @@ type SearchList = "all" | "backlog" | "habits";
 
 export type LocalCommand =
   | ReviewedBatch
-  | { kind: "compound"; actions: Array<Extract<LocalCommand, { kind: "create" | "rename" | "prioritize" }>> }
+  | { kind: "compound"; actions: Array<Extract<LocalCommand, { kind: "create" | "duplicate" | "rename" | "prioritize" }>> }
   | { kind: "clarifyInventory"; prompt: string }
   | { kind: "help" | "progress" | "next" | "greet" | "thanks" | "syncStatus" | "workflowStatus" | "retrySync" }
   | { kind: "list"; list: List }
@@ -14,6 +16,11 @@ export type LocalCommand =
       status?: "open" | "completed" | "all"; tier?: "S" | "A" | "B" | "C";
       category?: "DEV" | "ACADEMICS" | "HEALTH" | "LIFE"; sortBy?: "priority" | "deadline" | "schedule" | "title" | "newest"; titlesOnly?: boolean }
   | { kind: "create"; title: string; list: Day | "backlog" | "daily habit" | "weekly habit"; repeatDays?: string }
+  | { kind: "duplicate"; title: string; destination: TaskCopyDestination }
+  | { kind: "editFields"; target: string; updates: {
+      venue?: string | null; allocatedDuration?: number | null; frequency?: number;
+      scheduledDate?: string | null; deadlineTime?: string | null;
+    } }
   | { kind: "move"; target: string; day: Day }
   | { kind: "repeat"; target: string; repeatDays: string }
   | { kind: "skipOccurrence" | "restoreOccurrence"; target: string; occurrenceDate?: string }
@@ -85,6 +92,10 @@ export function resolveLocalTaskMetadataUpdates(
 
 /** Parse a bounded compound request only when every clause independently maps to a supported command. */
 export function interpretLocalRequest(input: string): LocalInterpretation {
+  if (explicitCreationIntent(input) || unresolvedMutationConstraint(input)) {
+    return { intent: "unresolved", actions: [], unresolvedClauses: [input], entities: [], constraints: [],
+      clauses: [{ text: input, action: null, entities: [], constraints: [], executable: false }] };
+  }
   const previousPromptCorrection = PREVIOUS_PROMPT_CORRECTION.exec(input.trim());
   if (previousPromptCorrection) {
     const corrected = interpretLocalRequest(previousPromptCorrection[1]);
@@ -154,6 +165,8 @@ export const COMMAND_HELP = [
   "Ask “What classes do I have Monday?” to check a cached timetable day, or say “next Monday” for the following week.",
   "Show my habits to list recurring habits.",
   "Ask “show details for Software Engineering” to inspect a task, including its notes, venue, schedule and progress.",
+  "Copy a named task to Dump, Today, or Habits; copies are queued offline and checked for schedule conflicts.",
+  "Set or clear a task venue, set its duration in minutes, or change its repetition count.",
   "Find tasks about networks, or search the backlog for project notes (works offline on this device).",
   "Filter or sort cached tasks: “show completed tasks,” “show S-tier tasks,” or “sort my tasks by deadline.”",
   "Ask “what hasn't synced?” to review locally queued task changes, or “workflow status” for the latest reviewed multi-task edits.",
@@ -276,14 +289,15 @@ export type AppearanceCommand = { kind: "wallpaper" | "characterAnimations"; ena
 /** Resolve only explicit theme-selection phrases whose full name is in the supplied catalog. */
 export function parseThemeCommand(input: string, themes: readonly ThemeOption[]) {
   const command = normalizeUtterance(input).toLowerCase();
-  if (/\b(?:do not|don't|never|without)\b/i.test(command) ||
+  if (/\b(?:do not|don't|never|without|mat|nahi|nahin)\b|(?:नहीं|मत)/iu.test(command) ||
     (/\b(?:backlog|brain dump)\b/i.test(command) && /\b(?:delete|remove|complete|finish|rename|change|set|move)\b/i.test(command)) ||
-    /\b(?:and then|then|but|except|unless)\s+(?:use|switch|change|set)\b/i.test(command)) return null;
+    /\b(?:and then|then|but|except|unless|aur)\s+(?:use|switch|change|set|theme)\b|और\s+(?:theme|थीम)/iu.test(command)) return null;
   const selection = command.match(/^(?:use|apply) (?:the )?(?:theme )?(.+)$/i) ??
     command.match(/^(?:switch|change|set) (?:the )?(?:theme|appearance) to (.+)$/i) ??
     command.match(/^(?:switch|change) to (?:the )?theme (.+)$/i) ??
     command.match(/^(?:switch|change) to (.+?)(?: theme)?$/i) ??
-    command.match(/^set appearance to (.+)$/i);
+    command.match(/^set appearance to (.+)$/i) ??
+    command.match(/^(?:theme|थीम)\s+(?:ko|को)\s+(.+?)\s+(?:pe|par|पर)\s+(?:set\s+karo|set\s+kar\s+do|lagao|लागाओ|लगाओ|सेट\s+करो)$/iu);
   if (!selection) return null;
   const requested = unquote(selection[1].replace(/\s+theme$/i, "").trim()).toLocaleLowerCase();
   const match = themes.find(theme => theme.id.toLocaleLowerCase() === requested) ??
@@ -294,16 +308,22 @@ export function parseThemeCommand(input: string, themes: readonly ThemeOption[])
 /** Accept only explicit on/off requests for settings already exposed by the app. */
 export function parseAppearanceCommand(input: string): AppearanceCommand | null {
   const command = normalizeUtterance(input).toLowerCase();
-  if (/\b(?:do not|don't|never|without)\b/i.test(command) ||
-    /\b(?:and then|then|but|except|unless)\s+(?:show|hide|enable|disable|turn|start|stop|reduce|lower)\b/i.test(command)) return null;
+  if (/\b(?:do not|don't|never|without|mat|nahi|nahin)\b|(?:नहीं|मत)/iu.test(command) ||
+    /\b(?:and then|then|but|except|unless|aur)\s+(?:show|hide|enable|disable|turn|start|stop|reduce|lower|wallpaper|animation)\b|और\s+(?:wallpaper|वॉलपेपर|animation|एनिमेशन)/iu.test(command)) return null;
   if (/^(?:show|enable|turn on) (?:the )?(?:theme )?wallpapers?$/i.test(command)) return { kind: "wallpaper", enabled: true };
   if (/^(?:hide|disable|turn off) (?:the )?(?:theme )?wallpapers?$/i.test(command)) return { kind: "wallpaper", enabled: false };
+  if (/^(?:(?:theme )?wallpaper (?:dikhao|dikha do|dikhāo|dikhā do)|(?:वॉलपेपर|थीम वॉलपेपर) दिखाओ|(?:theme )?wallpapers? (?:show|on) karo)$/iu.test(command)) return { kind: "wallpaper", enabled: true };
+  if (/^(?:(?:theme )?wallpaper (?:chhupao|chhupa do|band karo)|(?:वॉलपेपर|थीम वॉलपेपर) (?:छुपाओ|छुपा दो|बंद करो)|(?:theme )?wallpapers? (?:hide|off) karo)$/iu.test(command)) return { kind: "wallpaper", enabled: false };
   if (/^(?:enable|turn on|start) (?:the )?(?:character )?animations?$/i.test(command) ||
-    /^animate (?:the )?characters$/i.test(command)) return { kind: "characterAnimations", enabled: true };
+    /^animate (?:the )?characters$/i.test(command) ||
+    /^(?:character )?animations? (?:chalu|shuru) karo$|^(?:characters? animate karo|characters? ko animate karo)$/iu.test(command) ||
+    /^(?:character )?एनिमेशन (?:चालू|शुरू) करो$/u.test(command)) return { kind: "characterAnimations", enabled: true };
   if (/^(?:disable|turn off|stop) (?:the )?(?:character )?animations?$/i.test(command) ||
     /^(?:reduce|lower) (?:the )?(?:character )?animations?(?: for (?:a )?low[- ]end device)?$/i.test(command)) {
     return { kind: "characterAnimations", enabled: false };
   }
+  if (/^(?:character )?animations? (?:band|off) karo$|^(?:characters? animate karna band karo)$/iu.test(command) ||
+    /^(?:character )?एनिमेशन बंद करो$/u.test(command)) return { kind: "characterAnimations", enabled: false };
   return null;
 }
 
@@ -347,9 +367,13 @@ export function isReminderListRequest(input: string) {
 /** Resolve a reminder cancellation only when the user names the reminder or explicitly asks to choose one. */
 export function parseReminderCancellation(input: string): { title: string | null } | null {
   const phrase = normalizeUtterance(input).replace(/[?!.]+$/, "").trim();
-  const match = phrase.match(/^(?:cancel|remove|delete) (?:my )?(?:saved )?reminder(?: for| called| named)?(?:\s+(.+))?$/i);
+  if (/\b(?:if|unless|when|after|before|and|then|or|not|never|instead of|also|agar|jab|mat|nahi|nahin|aur|phir)\b|(?:अगर|जब|मत|नहीं|और|फिर)/iu.test(phrase)) return null;
+  const english = phrase.match(/^(?:cancel|remove|delete) (?:my )?(?:saved )?reminder(?: for| called| named)?(?:\s+(.+))?$/i);
+  const hinglish = phrase.match(/^(?:(?:meri|mere|mera)\s+)?(?:reminder\s+)?(.+?)\s+(?:reminder\s+)?ko\s+(?:cancel|remove|delete|hata|hatana)\s+(?:kar\s+do|karo|do)$/i);
+  const hindi = phrase.match(/^(?:(?:मेरी|मेरे|मेरा)\s+)?(?:reminder\s+)?(.+?)\s+(?:reminder\s+)?(?:को\s+)?(?:रद्द|हटा|मिटा)\s+कर\s+दो$/u);
+  const match = english ?? hinglish ?? hindi;
   if (!match) return null;
-  const title = match[1]?.trim().replace(/^['“]|['”]$/g, "") ?? null;
+  const title = match[1]?.trim().replace(/\s+reminder$/iu, "").replace(/^['“]|['”]$/g, "") ?? null;
   return { title: title && !/^(?:please|it|that)$/i.test(title) ? title : null };
 }
 
@@ -396,6 +420,7 @@ export function reservedOfflineTaskCommand(input: string): boolean {
   return /^(?:prepare|create|cancel)\s+offline\s+task/i.test(input.trim());
 }
 export function parseLocalCommand(input: string): LocalCommand | null {
+  if (explicitCreationIntent(input) || unresolvedMutationConstraint(input)) return null;
   const previousPromptCorrection = PREVIOUS_PROMPT_CORRECTION.exec(input.trim());
   if (previousPromptCorrection) {
     const intended = parseLocalCommand(previousPromptCorrection[1]);
@@ -404,9 +429,82 @@ export function parseLocalCommand(input: string): LocalCommand | null {
   return parseNormalizedLocalCommand(normalizeUtterance(input), true);
 }
 
+function parseTaskFieldEdit(command: string): Extract<LocalCommand, { kind: "editFields" }> | null {
+  const localDateTime = (date: string, time = "12:00") => {
+    const [hour, minute] = time.split(":").map(Number);
+    if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+    const parsed = new Date(`${date}T${time}:00`);
+    return Number.isFinite(parsed.getTime()) && parsed.getFullYear() === Number(date.slice(0, 4)) &&
+      parsed.getMonth() + 1 === Number(date.slice(5, 7)) && parsed.getDate() === Number(date.slice(8, 10)) &&
+      parsed.getHours() === hour && parsed.getMinutes() === minute
+      ? parsed.toISOString() : null;
+  };
+  const venue = /^(?:set|change|update) (?:the )?venue for (?:task )?(.+?) to (.+)$/i.exec(command) ??
+    /^(?:set|change|update) (?:task )?(.+?)['’]s venue to (.+)$/i.exec(command);
+  if (venue) {
+    const target = unquote(venue[1]), value = unquote(venue[2]);
+    return target && target.length <= 120 && value && value.length <= 200 ? { kind: "editFields", target, updates: { venue: value } } : null;
+  }
+  const clearVenue = /^(?:clear|remove) (?:the )?venue for (?:task )?(.+)$/i.exec(command);
+  if (clearVenue) {
+    const target = unquote(clearVenue[1]);
+    return target && target.length <= 120 ? { kind: "editFields", target, updates: { venue: null } } : null;
+  }
+  const duration = /^(?:set|change|update) (?:the )?(?:duration|minutes) for (?:task )?(.+?) to (\d{1,4})(?: minutes?)?$/i.exec(command);
+  if (duration) {
+    const target = unquote(duration[1]), minutes = Number(duration[2]);
+    return target && target.length <= 120 && minutes >= 1 && minutes <= 1440
+      ? { kind: "editFields", target, updates: { allocatedDuration: minutes } } : null;
+  }
+  const clearDuration = /^(?:clear|remove) (?:the )?(?:duration|minutes) for (?:task )?(.+)$/i.exec(command);
+  if (clearDuration) {
+    const target = unquote(clearDuration[1]);
+    return target && target.length <= 120 ? { kind: "editFields", target, updates: { allocatedDuration: null } } : null;
+  }
+  const scheduleDate = /^(?:set|change|update) (?:the )?(?:scheduled day|schedule date) for (?:task )?(.+?) to (\d{4}-\d{2}-\d{2})$/i.exec(command);
+  if (scheduleDate) {
+    const target = unquote(scheduleDate[1]), date = localDateTime(scheduleDate[2]);
+    return target && target.length <= 120 && date ? { kind: "editFields", target, updates: { scheduledDate: date } } : null;
+  }
+  const clearScheduleDate = /^(?:clear|remove) (?:the )?(?:scheduled day|schedule date) for (?:task )?(.+)$/i.exec(command);
+  if (clearScheduleDate) {
+    const target = unquote(clearScheduleDate[1]);
+    return target && target.length <= 120 ? { kind: "editFields", target, updates: { scheduledDate: null } } : null;
+  }
+  const deadline = /^(?:set|change|update) (?:the )?deadline for (?:task )?(.+?) to (\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})$/i.exec(command);
+  if (deadline) {
+    const target = unquote(deadline[1]), date = localDateTime(deadline[2], deadline[3]);
+    return target && target.length <= 120 && date ? { kind: "editFields", target, updates: { deadlineTime: date } } : null;
+  }
+  const clearDeadline = /^(?:clear|remove) (?:the )?deadline for (?:task )?(.+)$/i.exec(command);
+  if (clearDeadline) {
+    const target = unquote(clearDeadline[1]);
+    return target && target.length <= 120 ? { kind: "editFields", target, updates: { deadlineTime: null } } : null;
+  }
+  const frequency = /^(?:set|change|update) (?:the )?(?:repetition count|repetitions|frequency) for (?:task )?(.+?) to (\d{1,2})$/i.exec(command);
+  if (frequency) {
+    const target = unquote(frequency[1]), count = Number(frequency[2]);
+    return target && target.length <= 120 && count >= 1 && count <= 50
+      ? { kind: "editFields", target, updates: { frequency: count } } : null;
+  }
+  const hinglishVenue = /^(.+?) ka venue (.+?) kar do$/i.exec(command);
+  if (hinglishVenue) {
+    const target = unquote(hinglishVenue[1]), value = unquote(hinglishVenue[2]);
+    return target && target.length <= 120 && value && value.length <= 200
+      ? { kind: "editFields", target, updates: { venue: value } } : null;
+  }
+  return null;
+}
+
 function parseNormalizedLocalCommand(command: string, allowTypoRecovery: boolean): LocalCommand | null {
   if (reservedOfflineTaskCommand(command)) return null;
   if (/^(?:(?:show|check)(?: me)? |what(?:['’]s| is) )?(?:(?:my|the) )?(?:latest |last )?workflow status$/i.test(command)) return {kind:"workflowStatus"};
+  const copy = explicitTaskCopyRequest(command);
+  if (copy) return { kind: "duplicate", ...copy };
+  const copyBatch = explicitTaskCopyBatch(command);
+  if (copyBatch.length) return { kind: "compound", actions: copyBatch.map(item => ({ kind: "duplicate", ...item })) };
+  const fieldEdit = parseTaskFieldEdit(command);
+  if (fieldEdit) return fieldEdit;
   const coordinated = parseCoordinatedTaskCreation(command);
   if (coordinated) return { kind: "compound", actions: coordinated };
   if (/^(?:add|create|make|new)\s+(?:two|three|four|\d+)\s+(?:new\s+)?(?:tasks?|quests?)\b/i.test(command)) return null;
@@ -418,12 +516,14 @@ function parseNormalizedLocalCommand(command: string, allowTypoRecovery: boolean
       return action?.kind === "compound" ? action.actions : [action];
     });
     const allCreates = actions.every((item): item is Extract<LocalCommand, { kind: "create" }> => item?.kind === "create");
+    const allTaskCreations = actions.length > 0 && actions.every((item): item is Extract<LocalCommand, { kind: "create" | "duplicate" }> =>
+      item?.kind === "create" || item?.kind === "duplicate");
     const allMetadataUpdates = actions.every((item): item is Extract<LocalCommand, { kind: "rename" | "prioritize" }> =>
       item?.kind === "rename" || item?.kind === "prioritize");
     const taskCreateAndMetadataUpdates = actions.every((item): item is Extract<LocalCommand, { kind: "create" | "rename" | "prioritize" }> =>
       item?.kind === "create" || item?.kind === "rename" || item?.kind === "prioritize") &&
       actions.some(item => item.kind === "create") && actions.some(item => item.kind === "rename" || item.kind === "prioritize");
-    if (clauses.length <= 4 && (allCreates || allMetadataUpdates || taskCreateAndMetadataUpdates)) {
+    if (clauses.length <= 4 && (allCreates || allTaskCreations || allMetadataUpdates || taskCreateAndMetadataUpdates)) {
       return { kind: "compound", actions };
     }
     return null;

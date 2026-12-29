@@ -299,14 +299,15 @@ export async function retryWorkflowMutation(account:string, mutation:OutboxMutat
 }
 /** Manual conflict reapplication is a new operation, not proof that the original
  * reviewed workflow succeeded. Record the disposition without rewriting history. */
-export function recordWorkflowResolution(tx:IDBTransaction, mutation:OutboxMutation, resolution:"keep_server"|"force_local", apply:()=>void) {
+export function recordWorkflowResolution(tx:IDBTransaction, mutation:OutboxMutation, resolution:"keep_server"|"force_local"|"discard_rejected", apply:()=>void) {
   const id=mutation.workflowProposalId;
   if(id===undefined) {apply();return;}
   if(!UUID.test(id)) {tx.abort();return;}
   const meta=tx.objectStore("meta"), key=WORKFLOW_RECEIPT_PREFIX+id, req=meta.get(key);
   req.onsuccess=()=>{try {
     const receipt=decodeWorkflowReceipt(req.result?.value,id), step=receipt?.steps.find(s=>s.mutationId===mutation.clientMutationId);
-    if(!receipt || !step || !matchesStep(mutation,step,id) || !step.outcome || step.outcome.status==="applied" || step.resolution || (resolution==="force_local" && step.outcome.status!=="conflict")) throw new Error("Invalid workflow conflict evidence");
+    if(!receipt || !step || !matchesStep(mutation,step,id) || !step.outcome || step.outcome.status==="applied" || step.resolution ||
+      (resolution==="force_local" && step.outcome.status!=="conflict") || (resolution==="discard_rejected" && step.outcome.status!=="rejected")) throw new Error("Invalid workflow conflict evidence");
     meta.put({key,value:{...receipt,steps:receipt.steps.map(s=>s===step?{...s,resolution:resolution==="keep_server"?"discarded":"reapplied_separately"}:s)}});
     apply();
   }catch{tx.abort();}};

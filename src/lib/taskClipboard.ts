@@ -7,10 +7,11 @@ const dateFields = ["plannedDate", "scheduledDate", "deadline", "deadlineTime", 
 type DateField = typeof dateFields[number];
 type TaskDetails = Pick<Task, "title" | "description" | "venue" | "type" | "tier" | "category" | "repeatDays" | "allocatedDuration" | "frequency">;
 type TaskCopy = TaskDetails & Record<DateField, string | null>;
+export type TaskCopySource = TaskDetails & Pick<Task, DateField>;
 type Destination = { type: Task["type"]; weekday?: number };
 export type TaskPaste = TaskCopy & { pasteTimeZone?: string };
 
-export function copyTaskText(task: Task) {
+export function copyTaskText(task: TaskCopySource) {
   const { title, description, venue, type, tier, category, repeatDays, allocatedDuration, frequency } = task;
   const dates = Object.fromEntries(dateFields.map(key => [key, task[key] ? new Date(task[key]).toISOString() : null]));
   return JSON.stringify({ format, task: {

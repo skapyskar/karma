@@ -27,7 +27,12 @@ test("a reminder request is not silently converted into a task", () => {
 test("reminder cancellation requires its domain noun and preserves missing titles for clarification", () => {
   assert.deepEqual(parseReminderCancellation("cancel my reminder for Dentist"), { title: "Dentist" });
   assert.deepEqual(parseReminderCancellation("remove reminder called Take medicine"), { title: "Take medicine" });
+  assert.deepEqual(parseReminderCancellation("reminder Dentist ko cancel kar do"), { title: "Dentist" });
+  assert.deepEqual(parseReminderCancellation("Read DSA reminder ko cancel kar do"), { title: "Read DSA" });
+  assert.deepEqual(parseReminderCancellation("Dentist reminder को रद्द कर दो"), { title: "Dentist" });
   assert.deepEqual(parseReminderCancellation("cancel reminder"), { title: null });
   assert.equal(parseReminderCancellation("delete my task Dentist"), null);
   assert.equal(parseReminderCancellation("cancel task reminder workflow"), null);
+  assert.equal(parseReminderCancellation("अगर Dentist reminder को रद्द कर दो"), null);
+  assert.equal(parseReminderCancellation("Dentist reminder ko cancel kar do aur DSA reminder ko cancel kar do"), null);
 });

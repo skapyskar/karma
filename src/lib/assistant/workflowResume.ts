@@ -26,7 +26,7 @@ export async function resumeApprovedAssistantWorkflow(userId: string, workflowId
     return { resumed: false, reason: "plan-unavailable" as const };
   }
   const scene = saved.scene as SceneContext;
-  const capabilities = [...ASSISTANT_CAPABILITIES, ...routineCapabilities(ASSISTANT_CAPABILITIES).filter(capability =>
+  const capabilities = [...ASSISTANT_CAPABILITIES, ...routineCapabilities(ASSISTANT_CAPABILITIES, { includeWorkflowContinuations: true }).filter(capability =>
     capability.target === "device" || capability.id === "tasks.priority.resolve")];
   const validated = validateWorkflowPlan(saved.plan, capabilities,
     capability => capabilityAvailableInContext(capability, scene.contextDomains));
@@ -48,7 +48,7 @@ export async function resumeApprovedAssistantWorkflow(userId: string, workflowId
   }
 
   const planFingerprint = workflowPlanFingerprint(validated.plan);
-  const execution = await executeValidatedWorkflowPlan({ plan: validated.plan, signal, initialResults: saved.results,
+  const execution = await executeValidatedWorkflowPlan({ plan: validated.plan, signal, executionGrounding: saved.executionGrounding, initialResults: saved.results,
     completedStepIds: saved.completedStepIds, execute: async (planStep, args) => {
       const tool = planStep.capability.tool.name;
       const operationId = assistantOperationId(saved.workflow.requestId, "resume", validated.plan.steps.indexOf(planStep), 0);
@@ -70,7 +70,9 @@ export async function resumeApprovedAssistantWorkflow(userId: string, workflowId
         }
         return { ok: true, result, pause: "WAITING_DEVICE" as const };
       }
-      const result = await executeAssistantTool(userId, tool, args, scene, signal, operationId, saved.workflow.requestId, workflowId);
+      const toolScene = saved.executionGrounding === "exact-named-task-v1"
+        ? { ...scene, contextDomains: [...planStep.capability.contextDomains] } : scene;
+      const result = await executeAssistantTool(userId, tool, args, toolScene, signal, operationId, saved.workflow.requestId, workflowId);
       const payload = jsonObject(result.result);
       const state = payload?.outcomeUnknown === true ? "OUTCOME_UNKNOWN"
         : result.ok ? payload?.requiresConfirmation === true ? "WAITING_APPROVAL" : "COMPLETED" : "FAILED";

@@ -20,10 +20,24 @@ const user = await db.user.create({ data: { email: `${randomUUID()}@example.inva
 globalThis.routineTestUser = user;
 try {
   const { POST } = await jiti.import("../src/app/api/assistant/routines/[routineId]/run/route.ts");
-  const { POST: saveRoutine } = await jiti.import("../src/app/api/assistant/routines/route.ts");
+  const { GET: readRoutines, POST: saveRoutine, DELETE: deleteRoutine } = await jiti.import("../src/app/api/assistant/routines/route.ts");
   const { runAssistantTurn } = await jiti.import("../src/lib/assistant/provider.ts");
   const routine = await db.assistantRoutine.create({ data: { userId: user.id, name: "Focus check", normalizedName: "focus check", version: 1,
     stepsJson: [{ capabilityId: "focus.start", input: { minutes: 25, taskSelection: "none" } }] } });
+  const deletionCandidate = await db.assistantRoutine.create({ data: { userId: user.id, name: "Remove this routine", normalizedName: "remove this routine", version: 2,
+    stepsJson: [{ capabilityId: "focus.start", input: { minutes: 25, taskSelection: "none" } }] } });
+  const invokeRoutineGet = (id, account = user.id) => readRoutines(new Request(`http://localhost/api/assistant/routines?id=${encodeURIComponent(id)}`, {
+    headers: { "X-Karma-Account": account },
+  }));
+  const invokeRoutineDelete = (body, account = user.id) => deleteRoutine(new Request("http://localhost/api/assistant/routines", { method: "DELETE",
+    headers: { "Content-Type": "application/json", "X-Karma-Account": account }, body: JSON.stringify(body) }));
+  assert.equal((await invokeRoutineGet(deletionCandidate.id, "other-account")).status, 403);
+  assert.equal((await (await invokeRoutineGet(deletionCandidate.id)).json()).routine.version, 2);
+  const deleteBody = { id: deletionCandidate.id, expectedVersion: 2, confirmed: true };
+  assert.equal((await invokeRoutineDelete({ ...deleteBody, confirmed: false })).status, 409);
+  assert.equal((await invokeRoutineDelete({ ...deleteBody, expectedVersion: 1 })).status, 409);
+  assert.deepEqual(await (await invokeRoutineDelete(deleteBody)).json(), { deleted: true });
+  assert.equal((await (await invokeRoutineGet(deletionCandidate.id)).json()).routine, null);
   const requestId = randomUUID();
   const body = { confirmed: true, expectedVersion: 1, requestId };
   const invoke = (data, account = user.id) => POST(new Request("http://localhost/api/assistant/routines/test/run", { method: "POST",
@@ -39,8 +53,12 @@ try {
   assert.deepEqual(attempts.map(response => response.status).sort(), [200, 409]);
   const winner = tokens[attempts.findIndex(response => response.status === 200)];
   const receipt = { actionId: pending.pendingAction.actionId, ordinal: 1, success: true, message: "Focus session started.",
-    state: { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: null, taskTitle: null } };
+    state: { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: null, taskTitle: null, sessionId: randomUUID() } };
   assert.equal((await invoke({ ...body, claimToken: randomUUID(), deviceReceipt: receipt })).status, 409);
+  const { sessionId: omittedSessionId, ...withoutSession } = receipt.state;
+  assert.equal(omittedSessionId, receipt.state.sessionId);
+  assert.equal((await invoke({ ...body, claimToken: winner, deviceReceipt: { ...receipt, state: withoutSession } })).status, 409,
+    "A successful routine Focus receipt must identify the session.");
   const completed = await invoke({ ...body, claimToken: winner, deviceReceipt: receipt });
   assert.equal((await completed.json()).status, "COMPLETED");
   const replay = await invoke({ ...body, claimToken: winner, deviceReceipt: receipt });
@@ -124,7 +142,7 @@ try {
   assert.equal((await invokeLinked({ ...linkedBody, claimAction: { actionId: linkedAction.actionId, token: linkedClaim } })).status, 200);
   linkedResult = await (await invokeLinked({ ...linkedBody, claimToken: linkedClaim,
     deviceReceipt: { actionId: linkedAction.actionId, ordinal: linkedAction.ordinal, success: true, message: "Focus session started.",
-      state: { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: topTask.id, taskTitle: topTask.title } } })).json();
+      state: { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: topTask.id, taskTitle: topTask.title, sessionId: randomUUID() } } })).json();
   assert.equal(linkedResult.status, "WAITING_DEVICE");
   linkedAction = linkedResult.pendingAction;
   assert.equal(linkedAction.capabilityId, "audio.music.control");
@@ -179,7 +197,7 @@ try {
     assert.equal((await invokeFull({ ...fullBody, claimAction: { actionId: action.actionId, token: claimToken } })).status, 200);
     const receipt = { actionId: action.actionId, ordinal: action.ordinal, success: true, message: expectedMessage,
       state: expectedCapability === "focus.start"
-        ? { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: null, taskTitle: null }
+        ? { state: "running", remainingSeconds: 1500, durationSeconds: 1500, taskId: null, taskTitle: null, sessionId: randomUUID() }
         : expectedCapability === "audio.music.control" ? { playing: true, asset: "/audio/music/study.mp3", currentTime: 0, duration: 180, volume: 65 }
           : undefined };
     const response = await invokeFull({ ...fullBody, claimToken, deviceReceipt: receipt });

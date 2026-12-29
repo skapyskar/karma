@@ -1,4 +1,5 @@
 import { ASSISTANT_HISTORY_MAX_MESSAGES, ASSISTANT_MESSAGE_MAX_LENGTH } from "./chatLimits";
+import { isSaarasLanguage } from "./sarvamLanguage";
 
 // Nine prior turns plus a 5k current message can contain up to 50k characters;
 // reserve up to four UTF-8 bytes per character and a small JSON envelope.
@@ -12,6 +13,7 @@ export interface ValidatedAssistantRequest {
   startBefore?: number;
   backgroundPurpose?: "completion-plan-v1" | "action-plan-v1";
   recoverAnswer?: true;
+  sourceLanguageCode?: string;
   attachment?: { name: string; text: string };
 }
 
@@ -63,6 +65,9 @@ export function validateAssistantRequest(rawBody: string): AssistantRequestValid
   if (record.recoverAnswer !== undefined && record.recoverAnswer !== true) {
     return { valid: false, status: 400, error: "Invalid answer recovery option." };
   }
+  if (record.sourceLanguageCode !== undefined && !isSaarasLanguage(record.sourceLanguageCode)) {
+    return { valid: false, status: 400, error: "Unsupported speech language code." };
+  }
   const rawHistory = record.history;
   if (rawHistory !== undefined && !Array.isArray(rawHistory)) {
     return { valid: false, status: 400, error: "Chat history is invalid." };
@@ -78,5 +83,6 @@ export function validateAssistantRequest(rawBody: string): AssistantRequestValid
     history: history as ValidatedAssistantRequest["history"], scene: record.scene, attachment,
     ...((record.backgroundPurpose === "completion-plan-v1" || record.backgroundPurpose === "action-plan-v1") ? { backgroundPurpose: record.backgroundPurpose } : {}),
     ...(record.recoverAnswer === true ? { recoverAnswer: true as const } : {}),
+    ...(typeof record.sourceLanguageCode === "string" ? { sourceLanguageCode: record.sourceLanguageCode } : {}),
     ...(typeof record.startBefore === "number" ? { startBefore: record.startBefore } : {}) } };
 }

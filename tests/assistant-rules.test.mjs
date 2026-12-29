@@ -13,7 +13,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
 } });
 
 const { evaluateAssistantRule, validateAssistantRule } = await import("../src/lib/assistant/rulePolicy.ts");
-const { parseAssistantRuleCommand } = await import("../src/lib/assistant/ruleCommands.ts");
+const { assistantRuleDefinitionForCommand, explicitProactiveRuleCreateIntent, parseAssistantRuleCommand } = await import("../src/lib/assistant/ruleCommands.ts");
 const { createTodayBriefing, renderAssistantRuleBody, TODAY_BRIEFING_TOKEN } = await import("../src/lib/assistant/dailyBriefing.ts");
 const base = { name: "Morning briefing", triggerType: "DAY_START", notificationTitle: "Good morning", notificationBody: "Review your tasks",
   timeZone: "Asia/Kolkata", triggerTime: "08:00", weekdays: [1, 2, 3, 4, 5], quietHoursStart: "22:00", quietHoursEnd: "07:00", maxPerDay: 1, expiresAt: null };
@@ -136,12 +136,34 @@ test("voice/chat rule commands parse bounded list, exact disable and creation in
   assert.deepEqual(parseAssistantRuleCommand("create a focus-start reminder"), {
     kind: "create", triggerType: "FOCUS_STARTED", triggerTime: null, weekdays: [], name: "Focus-start reminder",
   });
+  assert.deepEqual(parseAssistantRuleCommand("focus khatam hone par reminder bana do"), {
+    kind: "create", triggerType: "FOCUS_ENDED", triggerTime: null, weekdays: [], name: "Focus-end reminder",
+  });
+  assert.deepEqual(parseAssistantRuleCommand("फोकस शुरू होने पर रिमाइंडर बना दो"), {
+    kind: "create", triggerType: "FOCUS_STARTED", triggerTime: null, weekdays: [], name: "Focus-start reminder",
+  });
   assert.deepEqual(parseAssistantRuleCommand("set up an evening review at 8 pm"), {
     kind: "create", triggerType: "DAY_END", triggerTime: "20:00", weekdays: [0, 1, 2, 3, 4, 5, 6], name: "Evening review",
   });
   assert.deepEqual(parseAssistantRuleCommand("create a weekly review"), {
     kind: "create", triggerType: "WEEK_REVIEW", triggerTime: "18:00", weekdays: [0], name: "Weekly progress review",
   });
+  const morning = parseAssistantRuleCommand("Create a morning briefing at 8 on weekdays");
+  assert.equal(morning?.kind, "create");
+  if (morning?.kind === "create") {
+    const definition = assistantRuleDefinitionForCommand(morning, "Asia/Kolkata");
+    assert.equal(definition.name, "Weekday morning briefing");
+    assert.equal(definition.triggerTime, "08:00");
+    assert.equal(definition.timeZone, "Asia/Kolkata");
+    assert.equal(definition.notificationTitle, "Your day is ready");
+  }
   assert.equal(parseAssistantRuleCommand("create a morning briefing at 25:00"), null);
   assert.equal(parseAssistantRuleCommand("tell me a story about morning briefings"), null);
+});
+
+test("custom rule preview intent accepts explicit English Hindi and Hinglish creation, not advice or negation", () => {
+  for (const text of ["Create a notification rule for weekdays at 5 PM", "Notification rule bana do weekdays ke liye 5 baje",
+    "नोटिफिकेशन नियम शाम 5 बजे weekdays के लिए बनाओ"]) assert.equal(explicitProactiveRuleCreateIntent(text), true, text);
+  for (const text of ["Should I create a notification rule?", "How do I make an automation rule?", "Don't create a notification rule",
+    "Create a task and show me notification rules", "Tell me about notification rules"]) assert.equal(explicitProactiveRuleCreateIntent(text), false, text);
 });

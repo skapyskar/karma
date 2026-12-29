@@ -12,6 +12,7 @@ export type FocusTransition =
 export type FocusTransitionResult = { ok: true; session: FocusSessionSnapshot; state: FocusDeviceSnapshot; appliedSeconds?: number; previousDurationSeconds?: number }
   | { ok: false; reason: "running" | "paused" | "invalid-duration" | "invalid-state" | "storage-unverified" };
 export const idleFocus = (): FocusSessionSnapshot => ({ durationSeconds: 1500, remainingSeconds: 1500, endsAt: null, paused: false });
+const newFocusSessionId = () => crypto.randomUUID();
 
 /** Only absence, not corrupt or inaccessible storage, creates an idle session. */
 export function readFocusRuntime(storage: FocusStorage, key = FOCUS_SESSION_KEY, now = Date.now()): FocusSessionSnapshot | null {
@@ -23,7 +24,8 @@ export function readFocusRuntime(storage: FocusStorage, key = FOCUS_SESSION_KEY,
 export function focusRuntimeSnapshot(session: FocusSessionSnapshot, now = Date.now()): FocusDeviceSnapshot {
   const remainingSeconds = remainingFocusSeconds(session, now);
   return { state: remainingSeconds === 0 ? "complete" : session.endsAt !== null ? "running" : session.paused ? "paused" : "idle",
-    remainingSeconds, durationSeconds: session.durationSeconds, taskId: session.taskId ?? null, taskTitle: session.taskTitle ?? null };
+    remainingSeconds, durationSeconds: session.durationSeconds, taskId: session.taskId ?? null, taskTitle: session.taskTitle ?? null,
+    sessionId: session.sessionId ?? null };
 }
 
 /** Synchronous storage-first transition, callable without React or DOM events.
@@ -49,6 +51,7 @@ export function executeFocusTransition(storage: FocusStorage, command: FocusTran
       if (command.taskId !== undefined) next.taskId = command.taskId;
       if (command.taskTitle !== undefined) next.taskTitle = command.taskTitle;
     }
+    if (command.kind !== "select-duration") next.sessionId = newFocusSessionId();
   } else if (command.kind === "pause") {
     if (!running || remaining === 0) return { ok: false, reason: "invalid-state" };
     next = { ...current, remainingSeconds: remaining, endsAt: null, paused: true };
@@ -56,7 +59,7 @@ export function executeFocusTransition(storage: FocusStorage, command: FocusTran
     if (running || !current.paused || remaining === 0) return { ok: false, reason: "invalid-state" };
     next = { ...current, remainingSeconds: remaining, endsAt: now + remaining * 1000, paused: false };
   } else if (command.kind === "stop") {
-    next = { ...current, remainingSeconds: current.durationSeconds, endsAt: null, paused: false };
+    next = { ...current, remainingSeconds: current.durationSeconds, endsAt: null, paused: false, sessionId: null };
   } else if (command.kind === "adjust") {
     const adjusted = adjustFocusSession(current, command.seconds, now);
     if (!adjusted) return { ok: false, reason: "invalid-state" };

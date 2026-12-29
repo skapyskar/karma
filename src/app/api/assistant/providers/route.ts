@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
 import { activeDeviceLostResponse, withActiveDeviceWrite } from "@/lib/activeDeviceRequest";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { isAiChatProvider, updateAssistantProviderSettings, type AssistantProviderSettingsPatch } from "@/lib/assistant/providerSettings";
 
 const defaults = { aiChatProvider: "openrouter", autoPlayAssistantReplies: false, onlineEnabled: false } as const;
 const providerFields = { aiChatProvider: true, autoPlayAssistantReplies: true, onlineEnabled: true } as const;
@@ -29,9 +30,9 @@ export async function PATCH(req: Request) {
   if (typeof userId !== "string") return userId;
   if (!checkRateLimit(`assistant-providers:${userId}`, 30, 60_000).allowed) return json({ error: "Too many provider changes. Try again shortly." }, 429);
   const body = await req.json().catch(() => null);
-  const data: { aiChatProvider?: string; autoPlayAssistantReplies?: boolean } = {};
+  const data: AssistantProviderSettingsPatch = {};
   if (body?.aiChatProvider !== undefined) {
-    if (!["openrouter", "sarvam"].includes(body.aiChatProvider)) return json({ error: "Choose OpenRouter or Sarvam for AI chat." }, 400);
+    if (!isAiChatProvider(body.aiChatProvider)) return json({ error: "Choose OpenRouter or Sarvam for AI chat." }, 400);
     data.aiChatProvider = body.aiChatProvider;
   }
   if (body?.autoPlayAssistantReplies !== undefined) {
@@ -40,9 +41,7 @@ export async function PATCH(req: Request) {
   }
   if (!Object.keys(data).length) return json({ error: "Choose a provider setting to update." }, 400);
   try {
-    const settings = await withActiveDeviceWrite(userId, tx => tx.assistantSettings.upsert({
-      where: { userId }, create: { userId, ...data }, update: data, select: providerFields,
-    }));
+    const settings = await withActiveDeviceWrite(userId, tx => updateAssistantProviderSettings(tx, userId, data));
     return json({ ...defaults, ...settings });
   } catch (error) { return activeDeviceLostResponse(error) ?? json({ error: "Could not save assistant providers." }, 503); }
 }

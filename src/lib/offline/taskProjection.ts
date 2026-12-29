@@ -6,7 +6,8 @@ export function projectTasks(
 ) {
   const tasks = new Map(confirmed.map(task => [task.id, task]));
   const blockedEntities = new Set<string>();
-  for (const { operation, entityId, payload, createdAt, rejected, conflictServerTask } of pending) {
+  for (const { entityType, operation, entityId, payload, createdAt, rejected, conflictServerTask } of pending) {
+    if (entityType !== "TASK") continue;
     if (!entityId) continue;
     const instanceId = typeof payload.instanceId === "string" ? payload.instanceId : undefined;
     // Once the server rejects or conflicts an operation, later operations for

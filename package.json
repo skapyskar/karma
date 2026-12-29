@@ -1,12 +1,12 @@
 {
   "name": "karma",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "predev": "node scripts/prepare-ocr-assets.mjs",
     "build": "next build",
-    "prebuild": "node scripts/prepare-ocr-assets.mjs",
+    "prebuild": "prisma generate && node scripts/prepare-ocr-assets.mjs",
     "start": "next start",
     "lint": "eslint",
     "test": "node --test tests/*.test.mjs",

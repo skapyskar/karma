@@ -76,6 +76,20 @@ export function readCompletion(json: unknown) {
   };
 }
 
+/** Strict Sarvam V2 wire mode. No generic text or native tool-call fallback. */
+export function readStrictPlannerDecision(json: unknown): JsonObject | undefined {
+  const body = jsonObject(json);
+  if (!body || body.error != null || !Array.isArray(body.choices) || body.choices.length !== 1) return undefined;
+  const choice = jsonObject(body.choices[0]);
+  const message = jsonObject(choice?.message);
+  if (!choice || choice.error != null || choice.finish_reason !== "stop" || !message ||
+      (message.role !== undefined && message.role !== "assistant") ||
+      typeof message.content !== "string" || message.refusal ||
+      (message.tool_calls != null && (!Array.isArray(message.tool_calls) || message.tool_calls.length > 0)) ||
+      message.function_call != null) return undefined;
+  return readToolArguments(message.content);
+}
+
 export function readGeminiCompletion(json: unknown) {
   const body = jsonObject(json);
   const candidates = list(body?.candidates);

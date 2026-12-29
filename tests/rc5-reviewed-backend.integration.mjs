@@ -21,7 +21,7 @@ try {
   for (let i=0;i<2;i++) users.push(await db.user.create({data:{email:`${randomUUID()}@example.invalid`}}));
   const [user,other]=users;
   globalThis.routineTestUser=user;
-  await db.assistantSettings.create({data:{userId:user.id,onlineEnabled:true}});
+  await db.assistantSettings.create({data:{userId:user.id,onlineEnabled:true,aiChatProvider:'openrouter'}});
   const {POST:run} = await jiti.import('../src/app/api/assistant/routines/[routineId]/run/route.ts');
   const {reviewedRoutineIdentity} = await jiti.import('../src/lib/assistant/reviewedRoutineSpec.ts');
   const {POST:background} = await jiti.import('../src/app/api/assistant/background-text/route.ts');
@@ -53,16 +53,19 @@ try {
   console.log('PASS: exact reviewed routine, changed inputs, account binding and idempotent execution');
 
   // All network calls in this process are intercepted. No provider key or live network.
-  process.env.AI_PROVIDER='openai';process.env.AI_API_KEY='synthetic-only';process.env.AI_MODEL='synthetic-fixture';
-  process.env.SKAR_PROVIDER_ENDPOINT='http://127.0.0.1:1/v1/chat/completions';
+  const fixtureKey='synthetic-reviewed-account-key', fixtureModel='openrouter/free';
+  const {sealOpenRouterKey}=await jiti.import('../src/lib/assistant/openRouterConnection.ts');
+  await db.assistantConnection.create({data:{userId:user.id,model:fixtureModel,
+    encryptedKey:sealOpenRouterKey(user.id,fixtureKey)}});
   let calls=0;
   const plan={kind:'task_graph',edits:[{kind:'prioritize',target:'DSA',tier:'A'},{kind:'prioritize',target:'OS',tier:'S'}]};
   const question='review task graph give DSA a high priority then give OS urgent priority then start focus for 25 minutes';
   const answer='Redis is an in-memory data store.';
   globalThis.fetch=async(input,init)=>{
-    assert.equal(String(input),'http://127.0.0.1:1/v1/chat/completions');
+    assert.equal(String(input),'https://openrouter.ai/api/v1/chat/completions');
+    assert.equal(init.headers.Authorization,`Bearer ${fixtureKey}`);
     calls++;
-    const payload=JSON.parse(init.body);assert.equal(payload.tools,undefined);assert.equal(payload.stream,false);
+    const payload=JSON.parse(init.body);assert.equal(payload.model,fixtureModel);assert.equal(payload.tools,undefined);assert.equal(payload.stream,false);
     const message=payload.messages.at(-1).content;
     assert.ok([question,'Explain Redis'].includes(message));
     return Response.json({choices:[{message:{content:message===question?JSON.stringify(plan):answer},finish_reason:'stop'}]});

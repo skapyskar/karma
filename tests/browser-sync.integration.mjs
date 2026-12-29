@@ -27,6 +27,12 @@ const otherAccount = await browser.newContext({ baseURL: url.origin });
 const username = "qa" + randomUUID().replaceAll("-", "").slice(0, 12);
 const password = randomUUID() + "1aZ!";
 const pullSamples = [];
+const assistantHealthProtocol = {
+  assistantBackgroundTextProtocol: "background-text-v1",
+  assistantChatRetention: "all-v1",
+  assistantBackgroundCompletionProtocol: "completion-plan-v1",
+  assistantBackgroundActionProtocol: "action-plan-v1",
+};
 async function samplePull(response, startedAt) {
   const body = await response.body();
   pullSamples.push({ durationMs: performance.now() - startedAt, bytes: body.byteLength });
@@ -35,13 +41,13 @@ async function samplePull(response, startedAt) {
 try {
   const readiness = await web.request.get("/api/mobile/health");
   assert.equal(readiness.status(), 200);
-  assert.deepEqual(await readiness.json(), { status: "ready" });
+  assert.deepEqual(await readiness.json(), { status: "ready", ...assistantHealthProtocol });
   // Simulate an incomplete change-feed migration in this disposable database.
   await pool.query('ALTER TABLE "Task" DISABLE TRIGGER karma_task_changed');
   try {
     const incomplete = await web.request.get("/api/mobile/health");
     assert.equal(incomplete.status(), 503);
-    assert.deepEqual(await incomplete.json(), { status: "schema_pending" });
+    assert.deepEqual(await incomplete.json(), { status: "schema_pending", ...assistantHealthProtocol });
   } finally {
     await pool.query('ALTER TABLE "Task" ENABLE TRIGGER karma_task_changed');
   }
@@ -383,7 +389,7 @@ try {
     await assistant.goto("/dashboard");
     await assistant.getByRole("button", { name: "Synced", exact: true }).waitFor();
     await assistant.getByRole("navigation", { name: "Karma tabs" }).getByRole("button", { name: "Assistant" }).click();
-    await assistant.getByLabel("Chat session").selectOption(savedSessionId);
+    await assistant.getByLabel("Chat history").selectOption(savedSessionId);
     await assistant.getByText("I have it in this synced chat.", { exact: true }).waitFor();
     const remoteUiSession = { ...phoneUpdatedSession, updatedAt: new Date(Date.now() + 5000).toISOString(),
       messages: [...phoneUpdatedSession.messages, { role: "assistant", text: "This arrived from another device." }] };
@@ -397,8 +403,8 @@ try {
       [userId, "openrouter/free", "disposable-encrypted-fixture"]);
     await assistant.getByRole("button", { name: "Account and appearance" }).click();
     await assistant.getByRole("button", { name: "Assistant settings", exact: true }).click();
-    await assistant.getByRole("button", { name: "OpenRouter settings", exact: true }).click();
-    await assistant.getByText("OpenRouter settings · Connected", { exact: true }).waitFor();
+    await assistant.getByRole("button", { name: /^AI provider settings · (OpenRouter|Sarvam)$/ }).click();
+    await assistant.getByLabel("Replacement API key (optional)", { exact: true }).waitFor();
     await assistant.getByLabel("OpenRouter model ID").fill("nvidia/nemotron-3.5-lightning:free");
     await assistant.getByRole("button", { name: "Save OpenRouter settings" }).click();
     await assistant.getByText("OpenRouter settings saved.", { exact: true }).waitFor();
@@ -407,7 +413,7 @@ try {
     const { rows: [savedConnection] } = await pool.query('SELECT "encryptedKey" FROM "AssistantConnection" WHERE "userId" = $1', [userId]);
     assert.equal(savedConnection.encryptedKey, "disposable-encrypted-fixture");
     await assistant.getByRole("button", { name: "Done", exact: true }).click();
-    await assistant.getByRole("button", { name: "OpenRouter settings · Connected", exact: true }).click();
+    await assistant.getByRole("button", { name: /^AI provider settings · (OpenRouter|Sarvam)$/ }).click();
     await assistant.getByLabel("OpenRouter model ID").waitFor();
     assert.equal(await assistant.getByLabel("OpenRouter model ID").inputValue(), "nvidia/nemotron-3.5-lightning:free");
     await assistant.getByRole("button", { name: "Remove key" }).click();

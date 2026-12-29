@@ -51,10 +51,11 @@ export function compoundActionCandidate(request: string): boolean {
     if (local?.kind === "compound" && local.actions.length === parts.length && local.actions.every((action, i) => {
       const part = parts[i];
       if (action.kind === "create") return /^(?:create|add|new)\b/i.test(part) && JSON.stringify(parseLocalCommand(part)) === JSON.stringify(action);
+      if (action.kind === "duplicate") return false;
       const named = parseNamedAction(part);
       return reviewedBatchTitleOK(action.target) && (action.kind !== "rename" || reviewedBatchTitleOK(action.title)) &&
         named?.kind === "edit" && JSON.stringify(actionLocalCommand(named)) === JSON.stringify(action);
-    }) && new Set(local.actions.filter(action => action.kind !== "create").map(action => action.target.toLowerCase())).size === local.actions.filter(action => action.kind !== "create").length) {
+    }) && new Set(local.actions.filter(action => action.kind !== "create" && action.kind !== "duplicate").map(action => action.target.toLowerCase())).size === local.actions.filter(action => action.kind !== "create" && action.kind !== "duplicate").length) {
       // Two noncanonical task edits must not fall back to a direct legacy
       // metadata batch. Keep the established create and larger batch paths.
       return local.actions.length === 2 && local.actions.every(action => action.kind !== "create") && !parseLocalWorkflow(request);

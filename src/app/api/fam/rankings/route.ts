@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/api";
-import { computeFamRankingScore, famLifetimeXP } from "@/lib/fam";
+import { readFamRankings } from "@/lib/fam";
 
 /**
  * Weighted growth rankings — rewards consistent long-term improvement, not
@@ -22,35 +21,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "scope must be global, monthly, or all-time" }, { status: 400 });
     }
 
-    const fams = await prisma.fam.findMany({ select: { id: true, name: true, icon: true } });
-
-    if (scope === "all-time") {
-      const rankings = await Promise.all(
-        fams.map(async (f) => ({
-          famId: f.id,
-          name: f.name,
-          icon: f.icon,
-          score: await famLifetimeXP(f.id),
-          avgMomentum: 0,
-          consistencyPct: 0,
-          participationPct: 0,
-          stabilityPct: 0,
-        }))
-      );
-      rankings.sort((a, b) => b.score - a.score);
-      return NextResponse.json({ success: true, rankings: rankings.slice(0, 100) });
-    }
-
-    const days = scope === "monthly" ? 30 : 7;
-    const rankings = await Promise.all(
-      fams.map(async (f) => {
-        const s = await computeFamRankingScore(f.id, days);
-        return { famId: f.id, name: f.name, icon: f.icon, ...s };
-      })
-    );
-    rankings.sort((a, b) => b.score - a.score);
-
-    return NextResponse.json({ success: true, rankings: rankings.slice(0, 100) });
+    const { rankings } = await readFamRankings(scope as "global" | "monthly" | "all-time", 100);
+    return NextResponse.json({ success: true, rankings });
   } catch (err) {
     console.error("Rankings error:", err);
     return NextResponse.json({ error: "Failed to load rankings" }, { status: 500 });

@@ -9,7 +9,27 @@ const base=1_000_000;
 function fixture(initial=null){let value=initial,writes=0;const storage={getItem:()=>value,setItem:(k,v)=>{assert.equal(k,FOCUS_SESSION_KEY);value=v;writes++;}};return {storage,run:(c,now=base)=>executeFocusTransition(storage,c,now),writes:()=>writes,raw:()=>value};}
 test('headless start persists once and wall-clock status never writes',()=>{const f=fixture();assert.equal(f.run({kind:'start',minutes:25,taskId:'a',taskTitle:'DSA'}).state.state,'running');assert.equal(f.writes(),1);for(let i=1;i<=100;i++)assert.equal(f.run({kind:'status'},base+i*1000).state.remainingSeconds,1500-i);assert.equal(f.writes(),1);assert.equal(f.run({kind:'status'},base+1500000).state.state,'complete');assert.equal(f.writes(),1);});
 test('rapid second start sees committed timer, not stale UI state',()=>{const f=fixture();f.run({kind:'start',minutes:25});assert.deepEqual(f.run({kind:'start',minutes:30},base+1),{ok:false,reason:'running'});assert.equal(f.writes(),1);});
-test('pause, resume and adjust preserve deadline and linked task through fresh reads',()=>{const f=fixture();f.run({kind:'start',minutes:25,taskId:'a',taskTitle:'DSA'});assert.equal(f.run({kind:'pause'},base+60000).state.remainingSeconds,1440);assert.deepEqual(f.run({kind:'start',minutes:30}),{ok:false,reason:'paused'});assert.equal(f.run({kind:'resume'},base+120000).session.endsAt,base+1560000);const adjusted=f.run({kind:'adjust',seconds:300},base+120000);assert.equal(adjusted.appliedSeconds,300);assert.equal(adjusted.previousDurationSeconds,1500);assert.equal(adjusted.session.taskId,'a');assert.equal(f.run({kind:'stop'},base+120001).state.state,'idle');});
+test('pause, resume and adjust preserve session identity and linked task through fresh reads',()=>{
+  const f=fixture();
+  const started=f.run({kind:'start',minutes:25,taskId:'a',taskTitle:'DSA'});
+  const sessionId=started.state.sessionId;
+  assert.match(sessionId,/^[0-9a-f-]{36}$/i);
+  const paused=f.run({kind:'pause'},base+60000);
+  assert.equal(paused.ok,true,JSON.stringify(paused));
+  assert.equal(paused.state.remainingSeconds,1440);
+  assert.equal(paused.state.sessionId,sessionId);
+  assert.deepEqual(f.run({kind:'start',minutes:30}),{ok:false,reason:'paused'});
+  const resumed=f.run({kind:'resume'},base+120000);
+  assert.equal(resumed.session.endsAt,base+1560000);
+  assert.equal(f.run({kind:'status'},base+120000).state.sessionId,sessionId);
+  const adjusted=f.run({kind:'adjust',seconds:300},base+120000);
+  assert.equal(adjusted.appliedSeconds,300);
+  assert.equal(adjusted.previousDurationSeconds,1500);
+  assert.equal(adjusted.session.taskId,'a');
+  assert.equal(adjusted.session.sessionId,sessionId);
+  assert.equal(f.run({kind:'stop'},base+120001).state.state,'idle');
+  assert.equal(f.run({kind:'status'},base+120002).state.sessionId,null);
+});
 test('storage errors and silent failed writes never acknowledge success',()=>{const invalid=fixture('invalid');assert.equal(invalid.run({kind:'start',minutes:25}).reason,'storage-unverified');assert.equal(invalid.raw(),'invalid');for(const storage of [{getItem:()=>null,setItem:()=>{}},{getItem:()=>null,setItem:()=>{throw Error('quota')}},{getItem:()=>{throw Error('blocked')},setItem:()=>assert.fail()}])assert.equal(executeFocusTransition(storage,{kind:'start',minutes:25},base).reason,'storage-unverified');});
 test('invalid duration and task changes during running do not mutate storage',()=>{const f=fixture();for(const minutes of [0,181,NaN,25.5])assert.equal(f.run({kind:'start',minutes}).ok,false);assert.equal(f.writes(),0);f.run({kind:'start',minutes:25});assert.equal(f.run({kind:'select-task',taskId:'b',taskTitle:'OS'}).ok,false);assert.equal(f.run({kind:'select-duration',minutes:45}).ok,false);assert.equal(f.writes(),1);});
 test('expired timer can be restarted, reviewed start clears previous task',()=>{const f=fixture();f.run({kind:'select-task',taskId:'a',taskTitle:'DSA'});f.run({kind:'start-current'});const result=f.run({kind:'start',minutes:30,taskId:null,taskTitle:null},base+1500000);assert.equal(result.ok,true);assert.equal(result.state.taskId,null);assert.equal(result.state.remainingSeconds,1800);assert.equal(readFocusRuntime(f.storage,FOCUS_SESSION_KEY,base+1500000).taskId,undefined);});

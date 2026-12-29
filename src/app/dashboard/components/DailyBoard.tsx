@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { Timer, ChevronDown, ChevronRight, Repeat, Clock, AlarmClock, X, Plus, Check } from "lucide-react";
 import type { Task } from "../../../../prisma/generated/client";
@@ -11,11 +11,21 @@ import TaskTimer from "./TaskTimer";
 import { completeTask, createTask, deleteTask, setHabitOccurrenceSkipped, uncompleteTask, updateTask } from "./taskApi";
 import { tierBaseXP } from "@/lib/gamification";
 import { dayKey, dayStart, todayAt, todayDayIndex, taskPeriodLabel } from "@/lib/dates";
+import { normalizeFocusSession, readAssistantFocusSessionRaw, subscribeAssistantFocusSession, type FocusSessionSnapshot } from "@/lib/assistant/focusSession";
 import { CopyTaskButton, PasteTaskControl } from "./TaskClipboardControls";
 
 interface DailyBoardProps {
+  userId: string;
   dailyTasks: Task[];
   weeklyTemplates: Task[];
+}
+
+interface AssistantFocusState {
+  taskId: string | null;
+  taskTitle: string;
+  minutes: number;
+  sessionId: string;
+  initialSession?: FocusSessionSnapshot;
 }
 
 /** A row on today's board: a real task or a not-yet-instantiated habit. */
@@ -36,7 +46,7 @@ function formatTime(d: Date | string): string {
   return new Date(d).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardProps) {
+export default function DailyBoard({ userId, dailyTasks, weeklyTemplates }: DailyBoardProps) {
   const router = useRouter();
   const { celebrate } = useRewards();
 
@@ -46,27 +56,52 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
   const [deleting, setDeleting] = useState<BoardItem | null>(null);
   const [confirmDuration, setConfirmDuration] = useState<{ item: BoardItem; minutes: number } | null>(null);
   const [timerFor, setTimerFor] = useState<BoardItem | null>(null);
-  const [assistantFocus, setAssistantFocus] = useState<{ taskId: string | null; taskTitle: string; minutes: number } | null>(null);
+  const [assistantFocus, setAssistantFocus] = useState<AssistantFocusState | null>(null);
+  const [dismissedAssistantSessionId, setDismissedAssistantSessionId] = useState<string | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
   const [showOverdue, setShowOverdue] = useState(true);
   const tempIdRef = useRef(0);
 
+  const subscribeFocusSession = useCallback((listener: () => void) => subscribeAssistantFocusSession(userId, listener), [userId]);
+  const getFocusSessionSnapshot = useCallback(() => readAssistantFocusSessionRaw(localStorage, userId), [userId]);
+  const persistedFocusRaw = useSyncExternalStore(subscribeFocusSession, getFocusSessionSnapshot, () => "");
+  const persistedFocusSession = useMemo(() => {
+    if (!persistedFocusRaw) return null;
+    try { return normalizeFocusSession(JSON.parse(persistedFocusRaw)); } catch { return null; }
+  }, [persistedFocusRaw]);
+  const restoredFocus = persistedFocusSession?.sessionId ? { taskId: persistedFocusSession.taskId ?? null,
+    taskTitle: persistedFocusSession.taskTitle ?? "Focus session", minutes: Math.max(1, Math.ceil(persistedFocusSession.durationSeconds / 60)),
+    sessionId: persistedFocusSession.sessionId, initialSession: persistedFocusSession } : null;
+  const activeAssistantFocus = assistantFocus ?? restoredFocus;
+  const assistantFocusVisible = activeAssistantFocus?.sessionId !== dismissedAssistantSessionId;
+
+  useEffect(() => {
+    const completed = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown }>).detail;
+      if (typeof detail?.sessionId === "string") setAssistantFocus(current => current?.sessionId === detail.sessionId ? null : current);
+    };
+    window.addEventListener("karma:focus-session-completed", completed);
+    return () => window.removeEventListener("karma:focus-session-completed", completed);
+  }, []);
+
   useEffect(() => {
     const startAssistantFocus = (event: Event) => {
       const detail = (event as CustomEvent<Record<string, unknown>>).detail;
-      if (!detail || timerFor || assistantFocus) return;
+      if (!detail || timerFor || activeAssistantFocus) return;
       const minutes = Number(detail.minutes);
-      if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 180) return;
+      if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 180 || typeof detail.sessionId !== "string") return;
       detail.handled = true;
       detail.state = { state: "running", remainingSeconds: minutes * 60, durationSeconds: minutes * 60,
+        sessionId: detail.sessionId,
         taskId: typeof detail.taskId === "string" ? detail.taskId : null,
         taskTitle: typeof detail.taskTitle === "string" ? detail.taskTitle : null };
+      setDismissedAssistantSessionId(null);
       setAssistantFocus({ taskId: typeof detail.taskId === "string" ? detail.taskId : null,
-        taskTitle: typeof detail.taskTitle === "string" ? detail.taskTitle : "Focus session", minutes });
+        taskTitle: typeof detail.taskTitle === "string" ? detail.taskTitle : "Focus session", minutes, sessionId: detail.sessionId });
     };
     window.addEventListener("karma:start-focus", startAssistantFocus);
     return () => window.removeEventListener("karma:start-focus", startAssistantFocus);
-  }, [timerFor, assistantFocus]);
+  }, [timerFor, activeAssistantFocus]);
 
   // Reset optimistic state when fresh server data arrives (render-time reset).
   const [prevDaily, setPrevDaily] = useState(dailyTasks);
@@ -654,9 +689,10 @@ export default function DailyBoard({ dailyTasks, weeklyTemplates }: DailyBoardPr
           }}
         />
       )}
-      {assistantFocus && (
-        <TaskTimer taskId={assistantFocus.taskId} taskTitle={assistantFocus.taskTitle} initialMinutes={assistantFocus.minutes}
-          hasAllocatedDuration={false} autoStart onClose={() => setAssistantFocus(null)} />
+      {activeAssistantFocus && (
+        <TaskTimer taskId={activeAssistantFocus.taskId} taskTitle={activeAssistantFocus.taskTitle} initialMinutes={activeAssistantFocus.minutes} sessionId={activeAssistantFocus.sessionId}
+          accountId={userId} initialSession={activeAssistantFocus.initialSession} visible={assistantFocusVisible}
+          hasAllocatedDuration={false} autoStart onClose={() => setDismissedAssistantSessionId(activeAssistantFocus.sessionId)} />
       )}
     </Panel>
   );

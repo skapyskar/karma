@@ -4,6 +4,8 @@ import { registerHooks } from "node:module";
 import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import path from "node:path";
+import ts from "typescript";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -16,6 +18,104 @@ registerHooks({
 });
 
 const { ASSISTANT_CAPABILITY_METADATA, capabilityAvailableInContext, normalizeCapabilityArguments, normalizeWeekdaySet, registerAssistantCapabilities, toolsForContext, validateCapabilityInput, validateTaskScheduleArguments } = await import("../src/lib/assistant/capabilityRegistry.ts");
+const { assistantContextDomains } = await import("../src/lib/assistant/contextPolicy.ts");
+
+test("provider preference requests select only the settings capability in English, Hindi, and Hinglish", () => {
+  for (const message of ["Switch my AI chat provider to Sarvam", "Sarvam use karo", "ओपनराउटर से सरवम पर स्विच करो"]) {
+    assert.deepEqual(assistantContextDomains([message]), ["settings"], message);
+  }
+  const settingCapability = registerAssistantCapabilities([{ name: "set_ai_chat_provider", description: "Set provider", parameters: { type: "object", properties: {} } }]);
+  const settingsTools = toolsForContext(settingCapability, ["settings"]).map(tool => tool.name);
+  assert.ok(settingsTools.includes("set_ai_chat_provider"));
+  assert.equal(toolsForContext(settingCapability, ["tasks"]).some(tool => tool.name === "set_ai_chat_provider"), false);
+});
+
+test("routine draft uses a declared typed preview result and remains scoped to routine requests", async () => {
+  const [capability] = registerAssistantCapabilities([{ name: "draft_routine", description: "Draft routine", parameters: {
+    type: "object", required: ["name", "steps"], properties: { name: { type: "string" }, steps: { type: "array" } },
+  } }]);
+  assert.equal(capability.id, "assistant.routines.draft");
+  assert.equal(capability.outputSchemaStatus, "declared");
+  assert.deepEqual(capability.outputSchema.required, ["routineDraft"]);
+  assert.deepEqual(capability.outputSchema.properties.routineDraft.required, ["name", "steps", "preview"]);
+  assert.deepEqual(toolsForContext([capability], []).map(tool => tool.name), []);
+  assert.deepEqual(toolsForContext([capability], ["routines"]).map(tool => tool.name), ["draft_routine"]);
+  const inventory = JSON.parse(await readFile(new URL("../docs/skar/capability-inventory.json", import.meta.url), "utf8"));
+  const documented = inventory.capabilities.find(item => item.id === "assistant.routines.draft");
+  assert.equal(documented.resultSchemaStatus, capability.outputSchemaStatus);
+  assert.equal(documented.schemaSource.resultStatus, capability.outputSchemaStatus);
+  assert.match(documented.limitations[0], /Routine drafts contain one to eight steps/);
+});
+
+test("productivity, reminders and routine-run reads declare their executor result shapes", async () => {
+  const definitions = [
+    ["get_productivity", "Read productivity history"],
+    ["list_reminders", "Read saved reminders"],
+    ["preview_routine_run", "Preview a routine run"],
+    ["get_fam_analytics", "Read Fam analytics"],
+    ["get_fam_achievements", "Read Fam achievements"],
+    ["get_fam_activity", "Read Fam activity"],
+    ["get_fam_rank", "Read Fam rank"],
+    ["get_fam_rankings", "Read Fam rankings"],
+    ["propose_fam_invite", "Preview Fam invite"],
+    ["propose_fam_goal", "Preview Fam goal"],
+    ["propose_fam_goal_vote", "Preview Fam goal vote"],
+    ["propose_fam_goal_contribution", "Preview Fam goal contribution"],
+    ["propose_fam_challenge", "Preview Fam challenge"],
+    ["propose_fam_challenge_response", "Preview Fam challenge response"],
+    ["propose_fam_challenge_contribution", "Preview Fam challenge contribution"],
+    ["delete_task", "Preview task deletion"],
+    ["uncomplete_task", "Preview task progress undo"],
+    ["apply_schedule_plan", "Apply reviewed schedule plan"],
+    ["preview_bulk_move", "Preview bulk move"],
+    ["undo_last_action", "Preview undo of the last action"],
+    ["get_scene", "Read selected application context"],
+    ["plan_schedule", "Preview a schedule"],
+    ["preview_timetable", "Preview timetable import"],
+    ["preview_vellore_timetable", "Preview Vellore timetable import"],
+  ].map(([name, description]) => ({ name, description, parameters: { type: "object", properties: {} } }));
+  const capabilities = registerAssistantCapabilities(definitions);
+  const inventory = JSON.parse(await readFile(new URL("../docs/skar/capability-inventory.json", import.meta.url), "utf8"));
+  for (const capability of capabilities) {
+    assert.equal(capability.outputSchemaStatus, "declared", capability.id);
+    const documented = inventory.capabilities.find(item => item.id === capability.id);
+    assert.equal(documented.resultSchemaStatus, "declared", capability.id);
+    assert.equal(documented.schemaSource.resultStatus, "declared", capability.id);
+  }
+  assert.deepEqual(capabilities.find(item => item.id === "productivity.history.read").outputSchema.required,
+    ["days", "activity", "xp", "completedTasks", "current"]);
+  assert.deepEqual(capabilities.find(item => item.id === "assistant.reminders.read").outputSchema.required,
+    ["reminders", "mayBeTruncated", "deliveryDisclaimer"]);
+  assert.ok(Object.hasOwn(capabilities.find(item => item.id === "assistant.routines.run.preview").outputSchema.properties, "routineRunProposal"));
+  assert.deepEqual(capabilities.find(item => item.id === "fam.analytics.read").outputSchema.properties.weeklyMomentum.maxItems, 7);
+  assert.deepEqual(capabilities.find(item => item.id === "fam.achievements.read").outputSchema.properties.achievements.maxItems, 20);
+  assert.deepEqual(capabilities.find(item => item.id === "fam.activity.read").outputSchema.properties.activities.maxItems, 30);
+  assert.equal(capabilities.find(item => item.id === "fam.activity.read").outputSchema.properties.nextCursor.type, "string");
+  assert.equal(capabilities.find(item => item.id === "fam.activity.read").outputSchema.properties.nextCursor.minLength, 0);
+  assert.deepEqual(capabilities.find(item => item.id === "fam.rank.read").outputSchema.properties.globalRank.required, ["rank", "totalFams", "score"]);
+  assert.deepEqual(capabilities.find(item => item.id === "fam.rankings.read").outputSchema.properties.rankings.maxItems, 20);
+  for (const key of ["famInviteProposal", "famGoalProposal", "famGoalVoteProposal", "famGoalContributionProposal",
+    "famChallengeProposal", "famChallengeResponseProposal", "famChallengeContributionProposal"]) {
+    assert.ok(capabilities.some(item => Object.hasOwn(item.outputSchema.properties, key)), key);
+  }
+  for (const id of ["tasks.delete", "tasks.progress.undo", "schedule.plan.apply", "actions.undo.last"]) {
+    const capability = capabilities.find(item => item.id === id);
+    const expected = ["alreadyApplied", "approvalId", "appliedCount", "changes", "error", "requiresConfirmation"];
+    if (id === "actions.undo.last") expected.push("reason", "undone");
+    assert.deepEqual(Object.keys(capability.outputSchema.properties).sort(), expected.sort(), id);
+  }
+  assert.ok(Object.hasOwn(capabilities.find(item => item.id === "tasks.bulk_move.preview").outputSchema.properties, "bulkMoveSummary"));
+  const applicationContext = capabilities.find(item => item.id === "context.application.read");
+  assert.deepEqual(applicationContext.outputSchema.required, ["screen", "activeDate", "today"]);
+  const plan = capabilities.find(item => item.id === "schedule.plan.preview");
+  assert.equal(plan.outputSchema.properties.previewOnly.enum[0], true);
+  assert.ok(Object.hasOwn(plan.outputSchema.properties, "focusRecommendations"));
+  for (const id of ["schedule.timetable.preview", "schedule.vellore_timetable.preview"]) {
+    const capability = capabilities.find(item => item.id === id);
+    assert.ok(Object.hasOwn(capability.outputSchema.properties, "changes"), id);
+    assert.ok(Object.hasOwn(capability.outputSchema.properties, "requiresConfirmation"), id);
+  }
+});
 
 test("weekday names and ranges normalize to canonical Sunday-zero indices", () => {
   assert.equal(normalizeWeekdaySet("Monday through Friday"), "1,2,3,4,5");
@@ -362,9 +462,16 @@ test("machine-readable inventory stays in sync with registry IDs and policies", 
   const registered = Object.entries(ASSISTANT_CAPABILITY_METADATA).map(([tool, policy]) => ({ tool, id: policy.id, risk: policy.risk, policy: policy.policy,
     requiredContextDomains: policy.contextDomains }))
     .sort((a, b) => a.tool.localeCompare(b.tool));
-  const documented = inventory.capabilities.map(({ tool, id, risk, policy, requiredContextDomains }) => ({ tool, id, risk, policy, requiredContextDomains }))
+  for (const capability of inventory.capabilities) {
+    assert.ok(["implemented", "partial"].includes(capability.status), `${capability.id} needs a coverage status`);
+  }
+  const documented = inventory.capabilities.filter(capability => Object.hasOwn(ASSISTANT_CAPABILITY_METADATA, capability.tool))
+    .map(({ tool, id, risk, policy, requiredContextDomains }) => ({ tool, id, risk, policy, requiredContextDomains }))
     .sort((a, b) => a.tool.localeCompare(b.tool));
   assert.deepEqual(documented, registered);
+  assert.ok(inventory.capabilities.filter(capability => !Object.hasOwn(ASSISTANT_CAPABILITY_METADATA, capability.tool))
+    .every(capability => capability.target === "device" || capability.id === "tasks.priority.resolve"),
+  "additional inventory entries are registered workflow-device or priority-resolution capabilities");
   assert.equal(inventory.status, "partial-inventory");
   assert.ok(inventory.knownUncoveredDomains.length > 0);
   assert.equal(inventory.proactiveRuleRuntime.status, "partial");
@@ -412,6 +519,8 @@ test("application coverage inventory enumerates every API route method and page 
   assert.equal(new Set(documented).size, documented.length, "API method entries are unique.");
   assert.equal(inventory.applicationAudit.apiOperationCount, documented.length);
   assert.equal(inventory.applicationAudit.uiOperationCount, inventory.applicationAudit.uiOperations.length);
+  const uiGroups = inventory.applicationAudit.uiOperations.map(operation => operation.assistantReconciliation.group);
+  assert.equal(new Set(uiGroups).size, uiGroups.length, "Manual-operation groups are unique after reconciliation.");
   assert.equal(inventory.applicationAudit.prioritizedGaps.length, 8, "The selected gap list is bounded to eight items.");
   for (const operation of inventory.applicationAudit.apiOperations) {
     for (const field of ["domain", "assistantCapabilities", "status", "target", "offline", "authorization", "confirmation", "reversibility", "evidence"]) {
@@ -420,15 +529,54 @@ test("application coverage inventory enumerates every API route method and page 
   }
   for (const operation of inventory.applicationAudit.uiOperations) {
     for (const field of ["domain", "uiEntryPoint", "assistantCoverage", "status", "target", "offlineSupport",
-      "authorizationAndConfirmation", "reversibilityAndRecovery", "evidence"]) {
+      "authorizationAndConfirmation", "reversibilityAndRecovery", "evidence", "assistantReconciliation"]) {
       assert.ok(Object.hasOwn(operation, field), `${operation.operation} is missing ${field}`);
     }
   }
+  for (const operation of inventory.applicationAudit.uiOperations) {
+    assert.ok(["implemented", "implemented-bounded", "partial", "missing", "intentionally-restricted"].includes(operation.status), `${operation.operation} needs an explicit coverage status`);
+    assert.ok(typeof operation.assistantReconciliation.disposition === "string", `${operation.operation} needs a reconciliation disposition`);
+    assert.ok(typeof operation.assistantReconciliation.remainingBoundary === "string", `${operation.operation} needs a remaining-boundary statement`);
+  }
+  const ambienceOperation = inventory.applicationAudit.uiOperations.find(operation => operation.operation === "Play ambience simultaneously with music");
+  assert.ok(ambienceOperation?.assistantCoverage.some(entry => entry.startsWith("assistant.audio.control")),
+    "Ambience coverage names the registered local assistant capability.");
   for (const page of inventory.applicationAudit.pageRoutes) {
     assert.ok((await readFile(new URL(`../${page.page}`, import.meta.url), "utf8")).length > 0, page.page);
   }
   for (const bridge of inventory.applicationAudit.nativeBridges) {
     assert.ok((await readFile(new URL(`../${bridge.source}`, import.meta.url), "utf8")).length > 0, bridge.source);
+  }
+  const componentRoots = [
+    fileURLToPath(new URL("../src/app/", import.meta.url)),
+    fileURLToPath(new URL("../mobile/", import.meta.url)),
+  ];
+  const componentFiles = (await Promise.all(componentRoots.map(collect))).flat().filter(file => file.endsWith(".tsx"));
+  const interactive = [];
+  for (const file of componentFiles) {
+    const source = await readFile(file, "utf8");
+    const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let interactiveElements = 0;
+    const visit = node => {
+      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+        if (node.attributes.properties.some(attribute => ts.isJsxAttribute(attribute) &&
+          /^on(?:Click|Change|Submit|KeyDown|Blur|Pointer|Drag|Drop)/.test(attribute.name.getText(ast)))) interactiveElements++;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ast);
+    if (interactiveElements) interactive.push({ source: path.relative(fileURLToPath(new URL("../", import.meta.url)), file), interactiveElements });
+  }
+  const expectedInteractive = inventory.applicationAudit.interactiveComponents;
+  assert.deepEqual(interactive.sort((a, b) => a.source.localeCompare(b.source)),
+    expectedInteractive.slice().sort((a, b) => a.source.localeCompare(b.source)), "Every event-bearing TSX component and handler count is inventoried.");
+  assert.equal(inventory.applicationAudit.interactiveComponentCount, interactive.length);
+  assert.equal(inventory.applicationAudit.interactiveElementCount, interactive.reduce((count, item) => count + item.interactiveElements, 0));
+  const mappedComponents = new Set(inventory.applicationAudit.uiOperations.flatMap(operation => operation.uiEntryPoint).map(entry => path.basename(entry)));
+  const sharedComponents = new Set(inventory.applicationAudit.sharedUiPrimitives.map(component => path.basename(component.source)));
+  for (const item of interactive) {
+    assert.ok(mappedComponents.has(path.basename(item.source)) || sharedComponents.has(path.basename(item.source)),
+      `${item.source} needs a manual-operation mapping or shared-primitive classification`);
   }
 });
 
@@ -444,6 +592,7 @@ test("task search is exposed only when the selected context includes task data",
   assert.deepEqual(toolsForContext(capabilities, []).map(tool => tool.name), []);
   assert.deepEqual(toolsForContext(capabilities, ["fam"]).map(tool => tool.name), ["get_scene", "get_fam_info", "get_fam_analytics"]);
   assert.deepEqual(toolsForContext(capabilities, ["tasks"]).map(tool => tool.name), ["get_scene", "search_tasks"]);
+  assert.deepEqual(toolsForContext(capabilities, ["application"]).map(tool => tool.name), ["get_scene"]);
   const analytics = capabilities.find(capability => capability.tool.name === "get_fam_analytics");
   assert.equal(analytics.id, "fam.analytics.read");
   assert.equal(analytics.policy, "read");
@@ -479,4 +628,25 @@ test("routine preview tools are exposed only for routine-scoped requests", () =>
   ]);
   assert.deepEqual(toolsForContext(capabilities, []).map(tool => tool.name), []);
   assert.deepEqual(toolsForContext(capabilities, ["routines"]).map(tool => tool.name), ["preview_routine_run", "draft_routine"]);
+});
+
+test("task result contracts allow typed dependencies without exposing arbitrary fields", async () => {
+  const { validateWorkflowPlan } = await import("../src/lib/assistant/workflowPlan.ts");
+  const capabilities = registerAssistantCapabilities([
+    { name: "create_task", description: "create", parameters: { type: "object", required: ["title"], properties: { title: { type: "string" } } } },
+    { name: "complete_task", description: "complete", parameters: { type: "object", required: ["taskId"], properties: { taskId: { type: "string" } } } },
+    { name: "update_task", description: "update", parameters: { type: "object", required: ["taskId"], properties: { taskId: { type: "string" }, expectedVersion: { type: "integer" } } } },
+  ]);
+  const plan = { version: 1, constraints: { maxSteps: 8, validateAllBeforeExecution: true }, steps: [
+    { id: "create", capabilityId: "tasks.create", input: { title: "Study" }, dependsOn: [] },
+    { id: "complete", capabilityId: "tasks.complete", input: { taskId: { $result: { stepId: "create", path: "id" } } }, dependsOn: ["create"] },
+    { id: "update", capabilityId: "tasks.update", input: { taskId: { $result: { stepId: "complete", path: "task.id" } }, expectedVersion: { $result: { stepId: "complete", path: "task.version" } } }, dependsOn: ["complete"] },
+  ] };
+  assert.equal(validateWorkflowPlan(plan, capabilities).valid, true, JSON.stringify(validateWorkflowPlan(plan, capabilities)));
+  const invalid = structuredClone(plan);
+  invalid.steps[2].input.taskId.$result.path = "task.privateField";
+  assert.equal(validateWorkflowPlan(invalid, capabilities).valid, false);
+  const wrongType = structuredClone(plan);
+  wrongType.steps[2].input.expectedVersion.$result.path = "task.title";
+  assert.equal(validateWorkflowPlan(wrongType, capabilities).valid, false);
 });

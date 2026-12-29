@@ -87,6 +87,20 @@ test("ambience commands address one independent channel and are idempotent inten
   assert.deepEqual(parseAudioCommand("switch on snow wind"), { kind: "ambience", key: "wind", enabled: true });
 });
 
+test("ambience volume commands support individual sounds and the master level in English, Hindi, and Hinglish", () => {
+  assert.deepEqual(parseAudioCommand("Set rain ambience volume to 30 percent"),
+    { kind: "ambience", action: "volume", key: "rain", value: 30 });
+  assert.deepEqual(parseAudioCommand("rain ka volume 35 kar do"),
+    { kind: "ambience", action: "volume", key: "rain", value: 35 });
+  assert.deepEqual(parseAudioCommand("बारिश की आवाज़ 40 प्रतिशत कर दो"),
+    { kind: "ambience", action: "volume", key: "rain", value: 40 });
+  assert.deepEqual(parseAudioCommand("Set ambience master volume to 72"),
+    { kind: "ambience", action: "volume", key: "master", value: 72 });
+  for (const phrase of ["set rain volume to 101", "set rain volume to 30 and wind volume to 20", "rain volume 30"]) {
+    assert.equal(parseAudioCommand(phrase), null, phrase);
+  }
+});
+
 test("audio fast path rejects chained, negated, and unsupported commands", () => {
   for (const phrase of ["don't play music", "play music and turn on rain", "turn on rain then pause music", "play a random song"]) {
     assert.equal(parseAudioCommand(phrase), null, phrase);

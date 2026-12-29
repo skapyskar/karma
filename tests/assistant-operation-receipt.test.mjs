@@ -33,9 +33,13 @@ test("operation fingerprints ignore object key order but detect changed argument
 
 test("receipt allow-list excludes proposals until their changes commit", () => {
   assert.deepEqual(CONFIRMED_ASSISTANT_ACTION_TOOLS,
-    ["create_task", "complete_task", "set_habit_occurrence", "create_reminder", "approved", "approved_timetable"]);
+    ["create_task", "duplicate_task", "create_proactive_rule", "set_routine_enabled", "set_proactive_rule_enabled", "set_ai_chat_provider", "set_reply_autoplay",
+      "complete_task", "set_habit_occurrence", "create_reminder", "approved", "approved_timetable"]);
   assert.equal(CONFIRMED_ASSISTANT_ACTION_TOOLS.includes("pending_approval"), false);
   assert.equal(CONFIRMED_ASSISTANT_ACTION_TOOLS.includes("pending_timetable"), false);
+  for (const proposal of ["preview_reminder_cancel", "preview_routine_delete", "preview_routine_update", "propose_availability_days"]) {
+    assert.equal(CONFIRMED_ASSISTANT_ACTION_TOOLS.includes(proposal), false, proposal);
+  }
 });
 
 test("approved receipts summarize only confirmed user-facing fields and never expose task IDs", () => {

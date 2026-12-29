@@ -130,3 +130,13 @@ test('cancellation revokes entire unadmitted ordered suffix, or only terminal af
  for(const command of [readChain,focusChain,audioChain])await withFixture(async f=>{if(command!==readChain)assert.equal(await cancelPendingWorkflowContinuation(f.account,id(),()=>true,()=>{}),'unverified');assert.equal(await cancelPendingWorkflowContinuation(f.account,f.nonce,()=>true,()=>{}),'cancelled');await f.apply();assert.deepEqual(await f.state(),['applied','cancelled',command===readChain?'blocked':'cancelled']);assert.deepEqual(await getOutbox(f.account),[]);assert.equal((await readLatestWorkflowStatus(f.account)).complete,false);},command);
  await withFixture(async f=>{await f.apply();assert.equal(await cancelPendingWorkflowContinuation(f.account,f.nonce,()=>true,()=>{}),'cancelled');assert.equal((await f.receipt()).release,'queued');await secondAck(f);assert.deepEqual(await f.state(),['applied','applied','cancelled']);assert.equal(await claimDeviceWorkflow(f.account,{kind:'audio',nonce:f.nonce},()=>true),null);},audioChain);
 });
+
+test('an acknowledgement received under another account cannot release a dependent edit',async()=>withFixture(async f=>{
+ const other=f.account+'-other';
+ try {
+  await assert.rejects(reconcileWorkflowAck(other,f.first,f.ack,()=>{}));
+  assert.deepEqual(await f.state(),['pending','waiting']);
+  assert.equal((await getOutbox(f.account)).length,1);
+  assert.equal((await getOutbox(other)).length,0);
+ } finally { await clearAccountData(other); }
+}));

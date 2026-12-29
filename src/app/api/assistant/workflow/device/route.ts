@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
   if (!workflow) return json({ error: "No saved workflow exists for this request." }, 404);
   const saved = await getSavedAssistantWorkflowPlan(auth.user.id, workflow.id);
   if (!saved) return json({ error: "The saved plan is unavailable." }, 409);
-  const capabilities = [...ASSISTANT_CAPABILITIES, ...routineCapabilities(ASSISTANT_CAPABILITIES).filter(item =>
+  const capabilities = [...ASSISTANT_CAPABILITIES, ...routineCapabilities(ASSISTANT_CAPABILITIES, { includeWorkflowContinuations: true }).filter(item =>
     item.target === "device" || item.id === "tasks.priority.resolve")];
   const scene = saved.scene as { contextDomains?: AssistantContextDomain[] };
   const validated = validateWorkflowPlan(saved.plan, capabilities,

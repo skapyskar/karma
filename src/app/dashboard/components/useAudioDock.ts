@@ -84,15 +84,15 @@ export function useAudioDock({ ambienceOnly = false }: { ambienceOnly?: boolean 
     getEngine().setMusicVolume(vol);
   }, [getEngine]);
 
-  const setSndVol = (key: AmbKey, vol: number) => {
+  const setSndVol = useCallback((key: AmbKey, vol: number) => {
     setState((current) => ({ ...current, snd: { ...current.snd, [key]: { ...current.snd[key], vol } } }));
     getEngine().setAmbientVolume(key, vol);
-  };
+  }, [getEngine]);
 
-  const setAmbVol = (vol: number) => {
+  const setAmbVol = useCallback((vol: number) => {
     setState((current) => ({ ...current, ambVol: vol }));
     getEngine().setAmbientMaster(vol);
-  };
+  }, [getEngine]);
 
   const toggleSnd = useCallback(async (key: AmbKey) => {
     try { await getEngine().toggleAmbience(key); return true; }
@@ -111,9 +111,18 @@ export function useAudioDock({ ambienceOnly = false }: { ambienceOnly?: boolean 
       detail.execute = async () => {
         if (command.kind === "ambience" && "action" in command && command.action === "status") {
           const current = getEngine().ambienceSnapshot();
-          return `Ambience: ${Object.entries(current).filter(([, on]) => on).map(([key]) => key).join(", ") || "none playing"}.`;
+          const playing = AMB_KEYS.filter(key => (current as Record<string, unknown>)[key] === true);
+          return `Ambience: ${playing.join(", ") || "none playing"}.`;
         }
-        if (command.kind === "ambience" && "key" in command) {
+        if (command.kind === "ambience" && "action" in command && command.action === "volume") {
+          if (command.key === "master") {
+            setAmbVol(command.value);
+            return `Ambience master volume set to ${command.value} percent.`;
+          }
+          setSndVol(command.key, command.value);
+          return `${AMBIENCE[command.key].name} volume set to ${command.value} percent.`;
+        }
+        if (command.kind === "ambience" && "enabled" in command) {
           const current = state.snd[command.key].on;
           if (current === command.enabled) return `${AMBIENCE[command.key].name} is already ${current ? "on" : "off"}.`;
           const started = await toggleSnd(command.key);
@@ -175,7 +184,7 @@ export function useAudioDock({ ambienceOnly = false }: { ambienceOnly?: boolean 
     };
     window.addEventListener("karma:audio-command", onAudioCommand);
     return () => window.removeEventListener("karma:audio-command", onAudioCommand);
-  }, [ambienceOnly, getEngine, pickTrack, playMusic, pauseMusic, setMusicVol, state, toggleSnd]);
+  }, [ambienceOnly, getEngine, pickTrack, playMusic, pauseMusic, setMusicVol, setSndVol, setAmbVol, state, toggleSnd]);
 
   const uploadMusic = async (file: File) => {
     try { await getEngine().useCustomFile(file); }

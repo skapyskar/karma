@@ -1,8 +1,22 @@
 # Karma
 
-Karma makes productivity feel like a game.
+Karma turns everyday productivity into a training circuit. Build momentum with tasks, habits, Focus sessions, and an audio-first assistant that can understand Indian languages. Tasks earn XP, streaks multiply it, and habits respawn on schedule.
 
-Gamified productivity. Tasks earn XP, streaks multiply it, habits respawn on schedule, and you rank up from **Script Kiddie** to **The Compiler**.
+[Open Karma on the web](https://karma-hq.vercel.app)
+
+**Sarvam Year-End Hackathon · Hit the gym track**
+
+![Karma 1.0.0 training mascots: eight workout stations](docs/karma-training-circuit.png)
+
+Gym companions are the default in 1.0.0: lift with Skar and Scout, jump rope with Pip, train as a team with Link & Loop, and keep going with Moss and Tock. The original characters remain available through **Themes and appearance → Mascot style → Normal**. The gym artwork is bundled locally for offline use.
+
+### Assistant and platform
+
+- Sarvam voice profile: Saaras speech-to-text, Sarvam chat, and Bulbul text-to-speech; the OpenRouter profile remains an independent option.
+- Multilingual transcript/translation assistance and an opt-in structured planning and Prism semantic-review path. Unsafe or uncertain plans do not authorize effects.
+- Shared web and Capacitor Android experience with local IndexedDB storage, account-scoped durable actions and receipt-based synchronization.
+
+The V2 planner is an opt-in candidate, not a claim of universal language or physical-device acceptance. Production provider selection and fallback remain explicit.
 
 ## How the game works
 
@@ -17,8 +31,7 @@ Gamified productivity. Tasks earn XP, streaks multiply it, habits respawn on sch
 
 ## Appearance
 
-Three skins × light/dark, switchable from the gear menu (persisted per browser):
-**Aurora** (glass & gradients), **Terminal** (green phosphor + scanlines), **Zen** (barely-there chrome for wallpaper duty).
+Choose from 21 light and dark palettes, persisted per browser or device. Gym/Normal mascot style, wallpaper and character motion are independent appearance preferences.
 The navbar toggles between **Board** (the three panels) and **Focus** — a fullscreen live clock with date, greeting, streak/XP chips, and your next quests, made to sit on a spare desktop workspace. On phones the boards become bottom-tab pages and the stat cards swipe horizontally.
 
 ## The three boards
@@ -92,6 +105,10 @@ src/lib/api.ts            ← route auth helper + daily habit seeding
 src/app/api/tasks/*       ← create / complete / uncomplete / update / delete
 src/app/dashboard/*       ← the HUD
 ```
+
+## Version 1.0.0
+
+Mascots now train by default. Choose **Normal** instead of **Gym** to keep their original look. The Android app remains `com.karma.app` (version code 35).
 
 ## Version 0.2.0
 

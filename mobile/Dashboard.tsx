@@ -477,7 +477,7 @@ export default function MobileDashboard({ bootstrapSync, user, dayLogs, dailyTas
         {fullGraph && <FullPerformanceGraph dayLogs={analysisLogs} onClose={() => setFullGraph(false)} />}
       </> : tab === "Fam" ? <div className="min-h-0 flex-1"><FamPageClient compact summary={famSummary} currentUserId={user.id} onNavDash={() => navigate("Today")} /></div>
         : null}
-      <div hidden={!settings || settingsPage !== "assistant" || compactWake} ref={setAssistantSettings} />
+      <div className="assistant-settings-page" hidden={!settings || settingsPage !== "assistant" || compactWake} ref={setAssistantSettings} />
       {settings && settingsPage === "menu" && !compactWake && <button className={control} onClick={() => onSignOut ? onSignOut() : void signOut()}>Sign out</button>}
       <div data-assistant-surface hidden={!compactWake && (tab !== "Assistant" || settings || progress)} className="flex-1 min-h-0">
         <VoiceAssistantDock key={user.id} settingsContainer={assistantSettings} userId={user.id} activeScreen={compactWake ? "assistant" : assistantTask ? "task" : tab.toLowerCase()}

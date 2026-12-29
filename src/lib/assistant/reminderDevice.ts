@@ -11,7 +11,7 @@ export type ReminderDeviceResult = { ok: true; notificationId: number; notificat
 
 type ReminderNotificationAdapter = Pick<typeof LocalNotifications,
   "getPending" | "cancel" | "getDeliveredNotifications" | "removeDeliveredNotificationsById">;
-export type ReminderNotificationCleanupDependencies = { isNative?: boolean; notifications?: ReminderNotificationAdapter };
+export type ReminderNotificationCleanupDependencies = { isNative?: boolean; notifications?: ReminderNotificationAdapter; current?: () => boolean };
 
 /** Remove only Karma reminders explicitly tagged for a different signed-in account. */
 export async function cancelOtherAccountReminderNotifications(accountId: string, dependencies: ReminderNotificationCleanupDependencies = {}) {
@@ -109,11 +109,38 @@ export async function snoozeDeviceReminder(input: { accountId: string; reminderI
   } catch { return false; }
 }
 
-export async function cancelDeviceReminder(notificationId: number): Promise<boolean> {
-  if (!Capacitor.isNativePlatform() || !Number.isSafeInteger(notificationId) || notificationId < 1) return false;
+export type ReminderCancellationInput = { accountId: string; reminderId: string; deviceId: string; notificationIds: number[] };
+export async function cancelDeviceReminder(input: ReminderCancellationInput,
+  dependencies: ReminderNotificationCleanupDependencies = {}): Promise<boolean> {
+  if (!(dependencies.isNative ?? Capacitor.isNativePlatform()) || !input.accountId || !input.reminderId ||
+      !input.deviceId || input.deviceId !== reminderDeviceId() || !Array.isArray(input.notificationIds) ||
+      input.notificationIds.length < 1 || input.notificationIds.length > 8 ||
+      !validateNotificationIds(input.notificationIds, input.notificationIds.length)) return false;
+  const notifications = dependencies.notifications ?? LocalNotifications;
   try {
-    await LocalNotifications.cancel({ notifications: [{ id: notificationId }] });
-    return true;
+    // Recheck caller-owned account/lease authority across each async native boundary.
+    const current = dependencies.current ?? (() => true);
+    if (!current()) return false;
+    const requested = new Set(input.notificationIds);
+    const pending = await notifications.getPending();
+    if (!current()) return false;
+    const delivered = await notifications.getDeliveredNotifications();
+    if (!current()) return false;
+    const matchingPending = pending.notifications.filter(item => requested.has(item.id));
+    const matchingDelivered = delivered.notifications.filter(item => requested.has(item.id));
+    const owned = (item: { extra?: Record<string, unknown> }) => item.extra?.skarReminder === true &&
+      item.extra?.skarAccountId === input.accountId && item.extra?.reminderId === input.reminderId;
+    if ([...matchingPending, ...matchingDelivered].some(item => !owned(item))) return false;
+    if (matchingPending.length) {
+      if (!current()) return false;
+      await notifications.cancel({ notifications: matchingPending.map(item => ({ id: item.id })) });
+      if (!current()) return false;
+    }
+    if (matchingDelivered.length) {
+      if (!current()) return false;
+      await notifications.removeDeliveredNotificationsById({ ids: matchingDelivered.map(item => item.id) });
+    }
+    return current();
   } catch { return false; }
 }
 

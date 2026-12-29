@@ -21,11 +21,16 @@ test("Focus completion emits one event carrying the linked task to device-side a
   try {
     let observed;
     globalThis.window = { dispatchEvent(event) { observed = event; return true; } };
-    assert.equal(dispatchFocusCompleted("task-7"), true);
+    const endedAt = 1_798_394_430_550;
+    const sessionId = "1a6ec9ed-9d7b-4e14-ae8b-c38eb8966c57";
+    assert.equal(dispatchFocusCompleted("task-7", sessionId, endedAt), true);
     assert.equal(observed.type, "karma:focus-session-completed");
-    assert.deepEqual(observed.detail, { taskId: "task-7" });
+    assert.deepEqual(observed.detail, { taskId: "task-7", sessionId, endedAt });
+    const before = Date.now();
     assert.equal(dispatchFocusCompleted(), true);
-    assert.deepEqual(observed.detail, { taskId: null });
+    assert.deepEqual(observed.detail, { taskId: null, sessionId: null, endedAt: observed.detail.endedAt });
+    assert.ok(Number.isSafeInteger(observed.detail.endedAt));
+    assert.ok(observed.detail.endedAt >= before && observed.detail.endedAt <= Date.now());
   } finally {
     if (original === undefined) delete globalThis.window; else globalThis.window = original;
   }

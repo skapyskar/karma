@@ -1,14 +1,17 @@
 "use client";
 
+export type TaskMutationOperation = "CREATE_TASK" | "UPDATE_TASK" | "DELETE_TASK" | "COMPLETE_TASK" | "UNCOMPLETE_TASK" |
+  "SKIP_HABIT_OCCURRENCE" | "RESTORE_HABIT_OCCURRENCE";
+
 export interface OutboxMutation {
   clientMutationId: string;
-  operation: "CREATE_TASK" | "UPDATE_TASK" | "DELETE_TASK" | "COMPLETE_TASK" | "UNCOMPLETE_TASK" |
-    "SKIP_HABIT_OCCURRENCE" | "RESTORE_HABIT_OCCURRENCE";
-  entityType: "TASK";
+  operation: TaskMutationOperation | "CANCEL_REMINDER";
+  entityType: "TASK" | "REMINDER";
   entityId?: string;
   payload: Record<string, unknown>;
   createdAt: number;
   retries: number;
+  reminderLocalState?: "device_pending" | "confirmed";
   nextRetryAt?: number;
   lastError?: string;
   /** Local-only link to the durable reviewed workflow. Not part of the server mutation. */

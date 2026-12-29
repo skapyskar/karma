@@ -20,7 +20,7 @@ const { assistantCancellationOutcome } = await import("../src/lib/assistant/canc
 const { canResumeRoutineRun, routineResumeBlocker } = await import("../src/lib/assistant/routineRecovery.ts");
 const { registerAssistantCapabilities } = await import("../src/lib/assistant/capabilityRegistry.ts");
 const { routineCapabilities } = await import("../src/lib/assistant/routinePolicy.ts");
-const { executeValidatedWorkflowPlan, validateWorkflowPlan, workflowPlanFingerprint, hasCompletedWorkflowEffect } = await import("../src/lib/assistant/workflowPlan.ts");
+const { coalesceIndependentTaskUpdates, executeValidatedWorkflowPlan, validateWorkflowPlan, workflowPlanFingerprint, hasCompletedWorkflowEffect } = await import("../src/lib/assistant/workflowPlan.ts");
 
 const basePlanCapabilities = registerAssistantCapabilities([
   { name: "create_task", description: "Create task", parameters: { type: "object", required: ["title"], properties: {
@@ -48,6 +48,58 @@ test("plan fingerprint ignores object key order but changes with plan version, c
   assert.notEqual(workflowPlanFingerprint(first), workflowPlanFingerprint({ ...first, version: 2 }));
   assert.notEqual(workflowPlanFingerprint(first), workflowPlanFingerprint({ ...first,
     steps: [{ ...first.steps[0], input: { title: "Write", tier: "A" } }] }));
+});
+
+test("independent edits to one task become one reviewable update with all dependencies", () => {
+  const plan = { version: 1, constraints: planConstraints, steps: [
+    { id: "lookup", capabilityId: "tasks.search", dependsOn: [], input: { query: "DSA" } },
+    { id: "rename", capabilityId: "tasks.update", dependsOn: ["lookup"], input: {
+      taskId: { $result: { stepId: "lookup", path: "tasks.0.id" } }, title: "DSA revision",
+    } },
+    { id: "lookupNotes", capabilityId: "context.application.read", dependsOn: [], input: {} },
+    { id: "addNotes", capabilityId: "tasks.update", dependsOn: ["lookup", "lookupNotes"], input: {
+      taskId: { $result: { stepId: "lookup", path: "tasks.0.id" } }, description: "Use spaced repetition",
+    } },
+    { id: "focus", capabilityId: "focus.start", dependsOn: ["addNotes"], input: { minutes: 25, taskSelection: "none" } },
+  ] };
+  const result = coalesceIndependentTaskUpdates(plan);
+  assert.equal(result.valid, true);
+  assert.equal(result.plan.steps.filter(step => step.capabilityId === "tasks.update").length, 1);
+  const update = result.plan.steps.find(step => step.capabilityId === "tasks.update");
+  assert.deepEqual(update.input, { taskId: { $result: { stepId: "lookup", path: "tasks.0.id" } },
+    title: "DSA revision", description: "Use spaced repetition" });
+  assert.deepEqual(update.dependsOn, ["lookup", "lookupNotes"]);
+  assert.deepEqual(result.plan.steps.find(step => step.id === "focus").dependsOn, [update.id]);
+});
+
+test("conflicting edits to the same task field fail before execution", () => {
+  const result = coalesceIndependentTaskUpdates({ version: 1, constraints: planConstraints, steps: [
+    { id: "one", capabilityId: "tasks.update", dependsOn: [], input: { taskId: "task-1", title: "DSA" } },
+    { id: "two", capabilityId: "tasks.update", dependsOn: [], input: { taskId: "task-1", title: "Algorithms" } },
+  ] });
+  assert.equal(result.valid, false);
+  assert.match(result.error, /conflicting values for task field title/);
+});
+
+test("dependent task edits remain separate", () => {
+  const result = coalesceIndependentTaskUpdates({ version: 1, constraints: planConstraints, steps: [
+    { id: "one", capabilityId: "tasks.update", dependsOn: [], input: { taskId: "task-1", title: "DSA" } },
+    { id: "two", capabilityId: "tasks.update", dependsOn: ["one"], input: { taskId: "task-1", tier: "A" } },
+  ] });
+  assert.equal(result.valid, true);
+  assert.equal(result.plan.steps.filter(step => step.capabilityId === "tasks.update").length, 2);
+});
+
+test("task edits whose receipt is consumed remain separate", () => {
+  const result = coalesceIndependentTaskUpdates({ version: 1, constraints: planConstraints, steps: [
+    { id: "one", capabilityId: "tasks.update", dependsOn: [], input: { taskId: "task-1", title: "DSA" } },
+    { id: "two", capabilityId: "tasks.update", dependsOn: [], input: { taskId: "task-1", tier: "A" } },
+    { id: "consume", capabilityId: "context.application.read", dependsOn: ["two"], input: {
+      source: { $result: { stepId: "two", path: "approvalId" } },
+    } },
+  ] });
+  assert.equal(result.valid, true);
+  assert.equal(result.plan.steps.filter(step => step.capabilityId === "tasks.update").length, 2);
 });
 
 test("validated typed plans resolve declared dependencies across server and device steps", async () => {
@@ -85,6 +137,71 @@ test("resuming a plan skips completed effects and restores their results for dep
   assert.equal(resumed.status, "COMPLETED");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].taskId, "task-from-prior-result");
+});
+
+test("typed result conditions dispatch only matching terminal steps and change the durable fingerprint", async () => {
+  const candidate = { version: 1, constraints: planConstraints, steps: [
+    { id: "search", capabilityId: "tasks.search", dependsOn: [], input: { query: "notes" } },
+    { id: "edit", capabilityId: "tasks.update", dependsOn: ["search"],
+      when: { source: { $result: { stepId: "search", path: "tasks.0.id" } }, equals: "task-notes" },
+      input: { taskId: { $result: { stepId: "search", path: "tasks.0.id" } }, tier: "S" } },
+  ] };
+  const checked = validateWorkflowPlan(candidate, planCapabilities);
+  assert.equal(checked.valid, true, checked.valid ? undefined : checked.error);
+  assert.notEqual(workflowPlanFingerprint(checked.plan), workflowPlanFingerprint({ ...candidate,
+    steps: candidate.steps.map((step, index) => index ? { ...step, when: { ...step.when, equals: "different-task" } } : step) }));
+
+  const called = [];
+  const skipped = await executeValidatedWorkflowPlan({ plan: checked.plan, execute: async step => {
+    called.push(step.id);
+    return { ok: true, result: { tasks: [{ id: "another-task" }] } };
+  } });
+  assert.equal(skipped.status, "COMPLETED");
+  assert.deepEqual(called, ["search"]);
+  assert.equal(skipped.outcomes.find(outcome => outcome.stepId === "edit").status, "SKIPPED");
+
+  const matchedCalls = [];
+  const resumed = await executeValidatedWorkflowPlan({ plan: checked.plan, completedStepIds: ["search"],
+    initialResults: { search: { tasks: [{ id: "task-notes" }] } },
+    execute: async (step, args) => { matchedCalls.push({ id: step.id, args }); return { ok: true, result: { saved: true } }; },
+  });
+  assert.equal(resumed.status, "COMPLETED");
+  assert.deepEqual(matchedCalls, [{ id: "edit", args: { taskId: "task-notes", tier: "S" } }]);
+
+  const resumedFalse = await executeValidatedWorkflowPlan({ plan: checked.plan, completedStepIds: ["search"],
+    initialResults: { search: { tasks: [{ id: "another-task" }] } },
+    execute: async step => { assert.equal(step.id, "search", "completed dependency must not be replayed");
+      return { ok: true, result: { tasks: [{ id: "another-task" }] } }; },
+  });
+  assert.equal(resumedFalse.status, "COMPLETED");
+  assert.equal(resumedFalse.outcomes.find(outcome => outcome.stepId === "edit").status, "SKIPPED");
+
+  const controller = new AbortController();
+  const cancelledCalls = [];
+  const cancelled = await executeValidatedWorkflowPlan({ plan: checked.plan, signal: controller.signal, execute: async step => {
+    cancelledCalls.push(step.id);
+    controller.abort();
+    return { ok: true, result: { tasks: [{ id: "task-notes" }] } };
+  } });
+  assert.equal(cancelled.status, "CANCELLED");
+  assert.deepEqual(cancelledCalls, ["search"]);
+});
+
+test("typed conditions require declared, typed dependency output and cannot feed another step", () => {
+  const base = { version: 1, constraints: planConstraints, steps: [
+    { id: "search", capabilityId: "tasks.search", dependsOn: [], input: { query: "notes" } },
+    { id: "edit", capabilityId: "tasks.update", dependsOn: ["search"],
+      when: { source: { $result: { stepId: "search", path: "tasks.0.id" } }, equals: true },
+      input: { taskId: "task-notes", tier: "S" } },
+  ] };
+  assert.equal(validateWorkflowPlan(base, planCapabilities).valid, false);
+  const undeclared = structuredClone(base);
+  undeclared.steps[1].dependsOn = [];
+  assert.equal(validateWorkflowPlan(undeclared, planCapabilities).valid, false);
+  const downstream = structuredClone(base);
+  downstream.steps[1].when.equals = "task-notes";
+  downstream.steps.push({ id: "later", capabilityId: "tasks.create", dependsOn: ["edit"], input: { title: "After", type: "DAILY" } });
+  assert.equal(validateWorkflowPlan(downstream, planCapabilities).valid, false);
 });
 
 test("independent approval steps run before direct writes and resume without replay", async () => {
@@ -131,6 +248,30 @@ test("plan validation rejects cycles, undeclared result references, unavailable 
     { id: "x", capabilityId: "device.execute", input: {}, dependsOn: [] },
   ] }, planCapabilities).valid, false);
   assert.equal(validateWorkflowPlan({ version: 1, constraints: planConstraints, steps: [step] }, planCapabilities, () => false).valid, false);
+});
+
+test("compact planner input still rejects unregistered local effects and injected authority fields", () => {
+  const first = { id: "read", capabilityId: "tasks.search", input: { query: "DSA" }, dependsOn: [] };
+  const create = { id: "create", capabilityId: "tasks.create", input: { title: "Gym bag" }, dependsOn: ["read"] };
+  const validate = steps => validateWorkflowPlan({ version: 1, constraints: planConstraints, steps }, planCapabilities);
+  assert.equal(validate([first, create]).valid, true);
+  for (const input of [
+    { title: "Gym bag", userId: "other-account" },
+    { title: "Gym bag", operationId: "invented-operation" },
+    { title: "Gym bag", approvalId: "invented-approval" },
+    { title: "Gym bag", allocatedDuration: 1441 },
+    { title: "Gym bag", tier: "VIP" },
+    { title: "Gym bag", plannedStartTime: "2026-12-29T18:00:00+05:30" },
+    JSON.parse('{"title":"Gym bag","__proto__":{"authorized":true}}'),
+  ]) {
+    assert.equal(validate([first, { ...create, input }]).valid, false);
+  }
+  assert.equal(validate([first, { ...create, capabilityId: "tasks.duplicate.offline", input: {
+    requests: [{ title: "Gym bag", destination: "BACKLOG" }],
+  } }]).valid, false);
+  assert.equal(validate(Array.from({ length: 9 }, (_, index) => ({
+    ...create, id: `create-${index}`, input: { title: `Task ${index}` }, dependsOn: [],
+  }))).valid, false);
 });
 
 test("workflow prevalidation applies only bounded search pagination normalization", () => {
@@ -347,6 +488,109 @@ test("read exceptions and ambiguous referenced results are definite failures bef
     assert.equal(outcome.status, "FAILED");
     assert.match(outcome.outcomes.at(-1).result.error, /Ambiguous task search result/);
   }
+});
+
+test("V2 named-task mutations reject fuzzy, incomplete, virtual and ambiguous search results before dispatch", async () => {
+  const extra = registerAssistantCapabilities(["delete_task", "uncomplete_task"].map(name => ({
+    name, description: "Change a saved task", parameters: { type: "object", required: ["taskId"], properties: {
+      taskId: { type: "string" },
+    } },
+  })));
+  const grounding = { executionGrounding: "exact-named-task-v1" };
+  const exact = { tasks: [{ id: "dsa", title: " dsa ", titleTruncated: false }], hasMore: false, offset: 0 };
+  for (const capabilityId of ["tasks.update", "tasks.delete", "tasks.progress.undo"]) {
+    const checked = validateWorkflowPlan({ version: 1, constraints: planConstraints, steps: [
+      { id: "read", capabilityId: "tasks.search", input: { query: "DSA" }, dependsOn: [] },
+      { id: "write", capabilityId, input: { taskId: { $result: { stepId: "read", path: "tasks.0.id" } },
+        ...(capabilityId === "tasks.update" ? { tier: "A" } : {}) }, dependsOn: ["read"] },
+    ] }, [...planCapabilities, ...extra]);
+    assert.equal(checked.valid, true, checked.error);
+    for (const result of [
+      { ...exact, tasks: [{ id: "wrong", title: "DSA revision" }] },
+      { ...exact, tasks: [{ id: "wrong", title: "DSA", virtualHabitOccurrence: true }] },
+      { ...exact, tasks: [{ id: "wrong", title: "DSA", titleTruncated: true }] },
+      { ...exact, hasMore: true }, { ...exact, hasMore: undefined }, { ...exact, offset: 1 },
+      { ...exact, offset: undefined }, { ...exact, tasks: [] },
+      { ...exact, tasks: [...exact.tasks, { id: "other", title: "DSA" }] },
+    ]) {
+      const calls = [];
+      const outcome = await executeValidatedWorkflowPlan({ plan: checked.plan, ...grounding, execute: async step => {
+        calls.push(step.id); return { ok: true, result };
+      } });
+      assert.equal(outcome.status, "FAILED", capabilityId);
+      assert.deepEqual(calls, ["read"]);
+      assert.match(outcome.outcomes.at(-1).result.error, /one exact saved task/);
+    }
+    const calls = [];
+    const outcome = await executeValidatedWorkflowPlan({ plan: checked.plan, ...grounding, execute: async (step, args, evidence) => {
+      calls.push(step.id);
+      if (step.id === "read") return { ok: true, result: exact };
+      assert.equal(args.taskId, "dsa");
+      assert.deepEqual(evidence.taskSearchScope, ["dsa"]);
+      return { ok: true, result: {} };
+    } });
+    assert.equal(outcome.status, "COMPLETED", capabilityId);
+    assert.deepEqual(calls, ["read", "write"]);
+    // Historical legacy single-target workflows keep their descriptive search behavior.
+    const legacy = [];
+    const legacyOutcome = await executeValidatedWorkflowPlan({ plan: checked.plan, execute: async step => {
+      legacy.push(step.id); return { ok: true, result: { ...exact, tasks: [{ id: "legacy", title: "DSA revision" }] } };
+    } });
+    assert.equal(legacyOutcome.status, "COMPLETED");
+    assert.deepEqual(legacy, ["read", "write"]);
+  }
+});
+
+test("V2 mixed task updates preflight every grounded search before either edit or Focus, including resume", async () => {
+  const checked = validateWorkflowPlan({ version: 1, constraints: planConstraints, steps: [
+    { id: "first", capabilityId: "tasks.search", input: { query: "DSA" }, dependsOn: [] },
+    { id: "second", capabilityId: "tasks.search", input: { query: "OS" }, dependsOn: [] },
+    { id: "edit-first", capabilityId: "tasks.update", input: { taskId: { $result: { stepId: "first", path: "tasks.0.id" } }, tier: "A" }, dependsOn: ["first"] },
+    { id: "edit-second", capabilityId: "tasks.update", input: { taskId: { $result: { stepId: "second", path: "tasks.0.id" } }, tier: "A" }, dependsOn: ["second"] },
+    { id: "focus", capabilityId: "focus.start", input: { minutes: 25, taskSelection: "none" }, dependsOn: ["edit-first", "edit-second"] },
+  ] }, planCapabilities);
+  assert.equal(checked.valid, true, checked.error);
+  const initialResults = { first: { tasks: [{ id: "dsa", title: "DSA" }], hasMore: false, offset: 0 },
+    second: { tasks: [{ id: "wrong", title: "OS revision" }], hasMore: false, offset: 0 } };
+  const calls = [];
+  const outcome = await executeValidatedWorkflowPlan({ plan: checked.plan, executionGrounding: "exact-named-task-v1", execute: async step => {
+    calls.push(step.id); return { ok: true, result: initialResults[step.id] };
+  } });
+  assert.equal(outcome.status, "FAILED");
+  assert.deepEqual(calls, ["first", "second"]);
+  const resumed = await executeValidatedWorkflowPlan({ plan: checked.plan, executionGrounding: "exact-named-task-v1",
+    initialResults: { ...initialResults, "edit-first": { appliedCount: 1 } }, completedStepIds: ["first", "second", "edit-first"],
+    execute: async () => { assert.fail("No remaining effect may run against a fuzzy restored search"); } });
+  assert.equal(resumed.status, "FAILED");
+  assert.equal(resumed.outcomes.at(-1).stepId, "edit-second");
+  assert.match(resumed.outcomes.at(-1).result.error, /one exact saved task/);
+});
+
+test("ambiguous Fam read references stop before a linked proposal is dispatched", async () => {
+  const famCapabilities = registerAssistantCapabilities([
+    { name: "get_fam_info", description: "Read Fam memberships", parameters: { type: "object", properties: {
+      famName: { type: "string", minLength: 1, maxLength: 80 },
+    } } },
+    { name: "propose_fam_delete", description: "Preview deleting one Fam", parameters: { type: "object", required: ["famId"], properties: {
+      famId: { type: "string", minLength: 1, maxLength: 100 },
+    } } },
+  ]);
+  const candidate = { version: 1, constraints: planConstraints, steps: [
+    { id: "fam-read", capabilityId: "fam.memberships.read", input: { famName: "Study Crew" }, dependsOn: [] },
+    { id: "fam-delete", capabilityId: "fam.delete.propose", input: { famId: { $result: { stepId: "fam-read", path: "memberships.0.id" } } }, dependsOn: ["fam-read"] },
+  ] };
+  const checked = validateWorkflowPlan(candidate, famCapabilities, () => true);
+  assert.equal(checked.valid, true);
+  const dispatched = [];
+  const result = await executeValidatedWorkflowPlan({ plan: checked.plan, execute: async step => {
+    dispatched.push(step.capabilityId);
+    return { ok: true, result: step.capabilityId === "fam.memberships.read"
+      ? { found: true, ambiguous: true, memberships: [{ id: "fam-1" }, { id: "fam-2" }] }
+      : { approvalId: "should-not-exist" } };
+  } });
+  assert.equal(result.status, "FAILED");
+  assert.deepEqual(dispatched, ["fam.memberships.read"]);
+  assert.match(String(result.outcomes.at(-1)?.result?.error), /Ambiguous Fam membership/);
 });
 
 

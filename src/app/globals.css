@@ -409,6 +409,9 @@ body:has(.mobile-dashboard) { overflow-y: hidden; overscroll-behavior: none; }
 .mobile-chat-user { background: color-mix(in srgb, var(--mobile-surface) 78%, var(--acc)); color: var(--ink); }
 .mobile-chat-reply { background: var(--mobile-surface-raised); color: var(--ink); }
 .mobile-chat-settings { border-top: 1px solid var(--mobile-outline); max-height: min(39dvh, 13rem); overflow-y: auto; accent-color: var(--acc); }
+/* Dedicated settings use the dashboard content scroller, not the compact chat tray. */
+.assistant-settings-page { min-width: 0; }
+.assistant-settings-page > .mobile-chat-settings { max-height: none; overflow: visible; }
 .mobile-chat-options { background: var(--mobile-surface-raised); border-radius: .7rem; margin-top: .35rem; }
 .mobile-chat-composer button { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
 .mobile-chat-composer button[type="submit"] { background: var(--field-button); color: var(--field-button-text); }

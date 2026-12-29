@@ -5,6 +5,7 @@ import AudioDock from "../src/app/dashboard/components/AudioDock";
 import { Playback } from "./Playback";
 import ThemeArtwork from "../src/app/components/ThemeArtwork";
 import { executeFocusTransition, FOCUS_SESSION_KEY, idleFocus, readFocusRuntime, type FocusTransition } from "../src/lib/assistant/focusRuntime";
+import { dispatchFocusCompleted } from "../src/lib/assistant/focusCommands";
 import { captureForegroundFocusBinding, FOCUS_AUTHORITY_CHANNEL, type AccountFocusResult } from "../src/lib/assistant/focusAuthority";
 import { FOCUS_ASYNC_COMMAND_EVENT, focusCommandResult, type FocusAsyncCommandRequest } from "../src/lib/assistant/focusCommands";
 import type { FocusSessionSnapshot } from "../src/lib/assistant/focusSession";
@@ -26,6 +27,7 @@ export function Focus({ visible, native, userId, tasks = [] }: { visible: boolea
   const [endsAt, setEndsAt] = useState<number | null>(initialSession.endsAt);
   const [seconds, setSeconds] = useState(initialSession.remainingSeconds);
   const [duration, setDuration] = useState(initialSession.durationSeconds);
+  const [sessionId, setSessionId] = useState<string | null>(initialSession.sessionId ?? null);
   const [taskId, setTaskId] = useState<string | null>(initialSession.taskId ?? null);
   const [taskTitle, setTaskTitle] = useState<string | null>(initialSession.taskTitle ?? null);
   const [companionLine, setCompanionLine] = useState("");
@@ -41,7 +43,7 @@ export function Focus({ visible, native, userId, tasks = [] }: { visible: boolea
   });
   const mounted = useRef(false);
   const commandQueue = useRef<Promise<unknown>>(Promise.resolve());
-  const completedSessionRef = useRef<number | null>(null);
+  const completedSessionRef = useRef<string | null>(null);
   const projectedHandoffRef = useRef<string | null>(null);
   const deadlineRef = useRef(initialSession.endsAt);
 
@@ -59,6 +61,7 @@ export function Focus({ visible, native, userId, tasks = [] }: { visible: boolea
   const applySession = useCallback((session: FocusSessionSnapshot) => {
     deadlineRef.current = session.endsAt;
     setDuration(session.durationSeconds); setSeconds(session.remainingSeconds); setEndsAt(session.endsAt);
+    setSessionId(session.sessionId ?? null);
     setTaskId(session.taskId ?? null); setTaskTitle(session.taskTitle ?? null);
   }, []);
   const runFocus = useCallback((command: FocusTransition | FocusCueTransition) => {
@@ -130,6 +133,13 @@ export function Focus({ visible, native, userId, tasks = [] }: { visible: boolea
   }, [companionLine]);
 
   useEffect(() => {
+    if (initialSession.completedAt == null || !initialSession.sessionId || initialSession.remainingSeconds !== 0) return;
+    if (completedSessionRef.current === initialSession.sessionId) return;
+    completedSessionRef.current = initialSession.sessionId;
+    dispatchFocusCompleted(initialSession.taskId ?? null, initialSession.sessionId, initialSession.completedAt);
+  }, [initialSession]);
+
+  useEffect(() => {
     if (!endsAt) return;
     const owner = native && userId ? captureForegroundFocusBinding(userId) : () => !native;
     const update = () => {
@@ -140,9 +150,10 @@ export function Focus({ visible, native, userId, tasks = [] }: { visible: boolea
       const remaining = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
       setSeconds(remaining);
       if (!remaining) {
-        if (completedSessionRef.current !== endsAt) {
-          completedSessionRef.current = endsAt;
-          window.dispatchEvent(new CustomEvent("karma:focus-session-completed", { detail: { taskId } }));
+        const completionKey = sessionId ?? `legacy:${endsAt}`;
+        if (completedSessionRef.current !== completionKey) {
+          completedSessionRef.current = completionKey;
+          dispatchFocusCompleted(taskId, sessionId, endsAt);
         }
         deadlineRef.current = null;
         setEndsAt(null);
@@ -165,7 +176,7 @@ export function Focus({ visible, native, userId, tasks = [] }: { visible: boolea
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [endsAt, native, taskId, userId]);
+  }, [endsAt, native, sessionId, taskId, userId]);
 
   useEffect(() => {
     const command = (event: Event) => {

@@ -241,7 +241,7 @@ html, body { overflow-x: clip; }
 .theme-choice[aria-pressed="true"] { border-color: var(--field-action); box-shadow: inset 0 0 0 1px var(--field-action); }
 .theme-choice-scene { position: relative; display: flex; flex-direction: column; justify-content: space-between; width: 2.35rem; height: 2.7rem; overflow: hidden; padding: .22rem; border: 1px solid var(--field-rule); border-radius: calc(var(--field-radius) * .7); background-size: cover; background-position: center; }
 .theme-choice-scene i { display: block; width: 100%; height: .3rem; border: 1px solid var(--field-rule); border-radius: 999px; }
-.theme-choice-scene > img { position:absolute; inset-block-end:0; inset-inline-end:-.05rem; width:58%; height:82%; object-fit:contain; object-position:right bottom; filter:drop-shadow(0 2px 3px color-mix(in srgb,var(--field-paper) 55%,transparent)); }
+.theme-choice-scene > :is(img,svg) { position:absolute; inset-block-end:0; inset-inline-end:-.05rem; width:58%; height:82%; object-fit:contain; object-position:right bottom; filter:drop-shadow(0 2px 3px color-mix(in srgb,var(--field-paper) 55%,transparent)); }
 .theme-choice-copy { display: grid; min-width: 0; gap: .12rem; }
 .theme-choice-name { overflow-wrap: break-word; font-size: .75rem; line-height: 1.15; font-weight: 650; }
 .theme-choice-mode { color: var(--field-muted); font-size: .66rem; line-height: 1.1; }
@@ -453,7 +453,7 @@ html[data-theme-switch="true"]::after { position:fixed; z-index:2147483000; inse
 .mobile-dashboard .field-focus-content > .flex { position:relative; z-index:1; }
 .field-settings-scene { position:relative; min-height:4.2rem; overflow:hidden; display:flex; align-items:center; padding:.7rem 1rem; border:1px solid var(--field-rule); border-radius:1rem; background:var(--field-sheet); }
 .field-settings-scene p { position:relative; z-index:1; max-width:60%; font-size:.82rem; font-weight:650; }
-.field-settings-scene img { position:absolute; inset-block:0; inset-inline-end:0; width:48%; height:100%; object-fit:cover; -webkit-mask-image:linear-gradient(90deg,transparent,var(--field-mask-ink) 35%); mask-image:linear-gradient(90deg,transparent,var(--field-mask-ink) 35%); }
+.field-settings-scene > .field-theme-art { position:absolute; inset-block:0; inset-inline-end:0; width:48%; height:100%; object-fit:cover; -webkit-mask-image:linear-gradient(90deg,transparent,var(--field-mask-ink) 35%); mask-image:linear-gradient(90deg,transparent,var(--field-mask-ink) 35%); }
 .field-tasks-world { display:flex; align-items:center; gap:.5rem; padding:.08rem .2rem; color:var(--field-quiet); font-size:.72rem; }
 .field-tasks-world .field-mascot { width:3rem; height:3rem; transform-origin:50% 90%; }
 .field-tasks-world > span::after { content:"✦"; margin-inline-start:.35rem; color:var(--field-action); font-size:.65rem; }
@@ -598,3 +598,36 @@ html[data-character-motion="off"] .field-eye-blink,html[data-character-motion="o
 .settings-categories > button::after { content:"›"; font-size:1.4rem; color:var(--field-action); }
 .settings-categories small { display:block; margin-top:.25rem; color:var(--field-muted); font-weight:400; }
 .mobile-screen[data-settings-page="themes"] .mobile-theme-picker { max-height:none; overflow:visible; }
+
+/* Training studio: an independent appearance preference, not a new palette. */
+.karma-mascot-selector { margin:0 0 .7rem; padding:0; border:0; min-width:0; }
+.karma-mascot-selector legend { padding:.15rem 0 .35rem; font-size:.76rem; font-weight:700; color:var(--field-ink); }
+.karma-mascot-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.45rem; }
+.karma-mascot-options button { display:flex; align-items:center; gap:.35rem; min-width:0; min-height:3.1rem; padding:.2rem .35rem; text-align:start; color:var(--field-ink); background:var(--field-sheet); border:1px solid var(--field-rule); border-radius:var(--field-radius); }
+.karma-mascot-options button[aria-pressed="true"] { background:var(--field-action-wash); border-color:var(--field-action); box-shadow:inset 0 0 0 1px var(--field-action); }
+.karma-mascot-options button:focus-visible { outline:2px solid var(--field-action); outline-offset:2px; }
+.karma-mascot-options :is(svg,img) { width:clamp(1.8rem,8vw,2.7rem); height:2.7rem; flex:none; }
+.karma-mascot-options strong,.karma-mascot-options small { display:block; line-height:1.15; }
+.karma-mascot-options strong { font-size:.82rem; }
+.karma-mascot-options small { color:var(--field-muted); font-size:.65rem; margin-top:.18rem; }
+@keyframes karma-squat { 45%,58% { transform:translateY(9px) scaleY(.93); } }
+@keyframes karma-press { 38%,60% { transform:translateY(-16px); } }
+@keyframes karma-hop { 43%,57% { transform:translateY(-17px) rotate(-3deg); } }
+@keyframes karma-rope { 48% { transform:scaleY(-.4); } }
+@keyframes karma-pushup { 45%,60% { transform:rotate(5deg); } }
+@keyframes karma-curl { 42%,57% { transform:rotate(-10deg); } }
+@keyframes karma-stretch { 45%,57% { transform:scaleX(1.06); } }
+@keyframes karma-cheer { 45% { transform:translateY(-9px) rotate(-3deg); } }
+.karma-training-cheer { transform-origin:160px 258px; animation:karma-cheer .48s ease-in-out; }
+[data-workout="rest"] .karma-training-rep { transform-origin:160px 257px; animation:karma-squat 2.9s ease-in-out infinite; }
+[data-workout="working"] .karma-training-gear { animation:karma-press 2.6s ease-in-out infinite; }
+[data-workout="firefly"] .karma-training-rep { transform-origin:160px 199px; animation:karma-hop 1.5s ease-in-out infinite; }
+[data-workout="firefly"] .karma-training-gear { transform-origin:160px 193px; animation:karma-rope 1.5s ease-in-out infinite; }
+[data-workout="sleeping"] .karma-training-rep { transform-origin:95px 228px; animation:karma-pushup 3.1s ease-in-out infinite; }
+:is([data-workout="welcome"],[data-workout="listen"],[data-workout="celebrating"]) .karma-training-gear { transform-origin:201px 231px; animation:karma-curl 2.7s ease-in-out infinite; }
+[data-workout="team"] .karma-training-rep { transform-origin:160px 237px; animation:karma-stretch 3.3s ease-in-out infinite; }
+html[data-character-motion="off"] :is(.karma-training-rep,.karma-training-actor,.karma-training-gear,.karma-training-cheer) { animation:none !important; }
+@media(prefers-reduced-motion:reduce) { :is(.karma-training-rep,.karma-training-actor,.karma-training-gear,.karma-training-cheer) { animation:none !important; } }
+
+/* Palette thumbnails stay still while browsing all 21 choices. */
+.theme-choice-scene .karma-training-gear { animation:none; }

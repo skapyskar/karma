@@ -14,7 +14,7 @@ registerHooks({
   },
 });
 
-const { assistantContextDomains, conversationContextDomains, hasAssistantContext, isContextualTaskTitleQuery, relevantConversationHistory, routineDraftHistoryContent } = await import("../src/lib/assistant/contextPolicy.ts");
+const { assistantContextDomains, conversationContextDomains, hasAssistantContext, isContextualTaskTitleQuery, onlineMemoryContextDomains, relevantConversationHistory, routineDraftHistoryContent } = await import("../src/lib/assistant/contextPolicy.ts");
 
 test("general conversation receives no personal Karma context", () => {
   const domains = assistantContextDomains(["Explain binary search with a small example"]);
@@ -64,6 +64,15 @@ test("saved routine requests select only the routine domain", () => {
   assert.deepEqual(assistantContextDomains(["Run my morning reset routine"]), ["routines"]);
 });
 
+test("local provider-independent context selection recognizes Focus audio and sync domains", () => {
+  assert.deepEqual(assistantContextDomains(["Start a 25 minute focus timer"]), ["focus"]);
+  assert.deepEqual(assistantContextDomains(["Pause the music"]), ["audio"]);
+  for (const message of ["Set rain ambience volume to 30 percent", "rain ka volume 35 kar do", "बारिश की आवाज़ 40 प्रतिशत कर दो"]) {
+    assert.deepEqual(assistantContextDomains([message]), ["audio"], message);
+  }
+  assert.deepEqual(assistantContextDomains(["Inspect sync conflicts"]), ["sync"]);
+});
+
 test("short clarification answers inherit the active domain without retaining unrelated history", () => {
   const history = [
     { role: "user", content: "Which task is first in my backlog?" },
@@ -74,6 +83,12 @@ test("short clarification answers inherit the active domain without retaining un
     ...history, { role: "user", content: "the second one" },
   ]);
   assert.deepEqual(conversationContextDomains([...history, { role: "user", content: "Explain recursion" }], "What about that one?"), ["tasks"]);
+});
+
+test("V2 memory context selection does not use legacy intent-domain regexes", () => {
+  const history = [{ content: "Show my XP" }];
+  assert.deepEqual(onlineMemoryContextDomains(history, "What about that?", true), []);
+  assert.deepEqual(onlineMemoryContextDomains(history, "What about that?", false), ["productivity"]);
 });
 
 test("general requests retain only history without Karma data context", () => {

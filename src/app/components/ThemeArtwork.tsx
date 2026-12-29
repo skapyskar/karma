@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useTheme } from "./theme";
+import TrainingScene, { circuitLabel } from "./TrainingScene";
+import TrainingMascot from "./TrainingMascot";
 import MascotScene, { characterArtwork, type SceneReaction } from "./MascotScene";
 
 export type ThemeArtworkRole = keyof typeof characterArtwork | "settings-scene";
@@ -27,7 +29,9 @@ export default function ThemeArtwork({
   interactive?: boolean;
   onReaction?: (message: string) => void;
 }) {
-  const { skin } = useTheme();
+  const { skin, mascotStyle } = useTheme();
+  const gym = mascotStyle === "gym";
+  const lines = gym ? { blink: "One more rep. Nice form!", grump: "Scout finished the press!", beat: "Skar found the training beat.", clock: "The team finished another round." } : reactions;
   const [reaction, setReaction] = useState<SceneReaction | null>(null);
   const [replay, setReplay] = useState(0);
   const keyboardIndex = useRef(0);
@@ -42,7 +46,7 @@ export default function ThemeArtwork({
   function react(action: SceneReaction) {
     setReaction(action);
     setReplay(count => count + 1);
-    onReaction?.(reactions[action]);
+    onReaction?.(lines[action]);
     if (reactionTimeout.current !== null) window.clearTimeout(reactionTimeout.current);
     reactionTimeout.current = window.setTimeout(() => {
       setReaction(null);
@@ -53,16 +57,21 @@ export default function ThemeArtwork({
   if (interactive && role !== "settings-scene") {
     return <button type="button"
       className={`field-theme-art field-theme-characters field-art-button ${className}`}
-      aria-label={`${alt || "Karma characters"}. Activate to see them react.`}
+      aria-label={`${gym ? circuitLabel(role) : (alt || "Karma characters")}. Activate to see them react.`}
       onClick={() => {
         const choices = keyboardReactions[role];
         react(choices[keyboardIndex.current++ % choices.length]);
       }}>
-      <MascotScene role={role} reaction={reaction} replay={replay} onTap={react} />
+      {gym ? <TrainingScene role={role} className="field-mascot-frame" interactive reaction={reaction} replay={replay} onTap={react} />
+        : <MascotScene role={role} reaction={reaction} replay={replay} onTap={react} />}
       {reaction && <span key={replay} aria-hidden="true" className="field-mascot-sparkle" />}
-      <span className="sr-only" role="status">{reaction ? reactions[reaction] : ""}</span>
+      <span className="sr-only" role="status">{reaction ? lines[reaction] : ""}</span>
     </button>;
   }
+
+  if (gym) return role === "settings-scene"
+    ? <TrainingMascot pose="welcome" className={`field-theme-art ${className}`} alt={alt} />
+    : <TrainingScene role={role} className={`field-theme-art field-theme-characters ${className}`} />;
 
   // eslint-disable-next-line @next/next/no-img-element
   return <img src={src} className={`field-theme-art ${character ? "field-theme-characters" : ""} ${className}`}

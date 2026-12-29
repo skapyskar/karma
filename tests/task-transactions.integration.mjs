@@ -734,7 +734,7 @@ try {
   assert.equal(await db.dayLog.findUnique({ where: { userId_date: { userId: user.id, date: timezoneLogDate } } }), null,
     "invalid zones must be rejected before changing the daily XP log");
   const timezoneSkip = await setHabitOccurrenceSkippedForUser(user.id, timezoneHabit.id, true,
-    timezoneOccurrenceId, undefined, timezoneDate, undefined, "Asia/Kolkata", timezoneNow);
+    timezoneOccurrenceId, undefined, timezoneDateKey, undefined, "Asia/Kolkata", timezoneNow);
   assert.equal(timezoneSkip.task.isSkipped, true);
   assert.equal(timezoneSkip.task.scheduledDate.toDateString(), timezoneLogDate.toDateString());
   const timezoneDayLog = await db.dayLog.findUniqueOrThrow({
@@ -743,7 +743,7 @@ try {
   assert.equal(timezoneDayLog.weeklySeeded, true);
   assert.equal(timezoneDayLog.possibleXP, expectedUnskippedXP - possibleXPForTask(timezoneHabit.tier, false));
   await setHabitOccurrenceSkippedForUser(user.id, timezoneHabit.id, false, timezoneOccurrenceId,
-    undefined, timezoneDate, undefined, "Asia/Kolkata", timezoneNow);
+    undefined, timezoneDateKey, undefined, "Asia/Kolkata", timezoneNow);
   assert.equal((await db.dayLog.findUniqueOrThrow({
     where: { userId_date: { userId: user.id, date: timezoneLogDate } },
   })).possibleXP, expectedUnskippedXP);
@@ -981,7 +981,8 @@ try {
   assert.equal((await executeAssistantTool(user.id, "create_task", { title: "Invalid habit", type: "WEEKLY" }, scene)).ok, false);
   const productivity = await executeAssistantTool(user.id, "get_productivity", { days: 7 }, scene);
   assert.ok(productivity.ok && productivity.result.activity.length);
-  const productivityUser = await db.user.create({ data: { email: randomUUID() + "@example.invalid" } });
+  assert.equal((await executeAssistantTool(user.id, "get_productivity", { days: 113 }, scene)).ok, false);
+  const productivityUser = await db.user.create({ data: { email: randomUUID() + "@example.invalid", xp: 235, coins: 12, streakDays: 3 } });
   try {
     await db.dayLog.createMany({ data: [
       { userId: productivityUser.id, date: new Date("2026-12-13T00:00:00.000Z"), totalXP: 11, tasksDone: 1 },
@@ -995,6 +996,10 @@ try {
       assert.equal(accountDayProductivity.result.xp, 29,
         "productivity for one day at UTC Sunday / account Monday must include the account-local Monday");
       assert.deepEqual(accountDayProductivity.result.activity.map(row => row.date), ["2026-12-14"]);
+      assert.deepEqual({ xp: accountDayProductivity.result.current.xp, coins: accountDayProductivity.result.current.coins,
+        streakDays: accountDayProductivity.result.current.streakDays }, { xp: 235, coins: 12, streakDays: 3 });
+      assert.equal(typeof accountDayProductivity.result.current.rank, "string");
+      assert.equal(accountDayProductivity.result.current.levelProgress.level, accountDayProductivity.result.current.level);
     } finally {
       mock.timers.reset();
     }
@@ -1027,6 +1032,7 @@ try {
       assert.match(otherFamAnalytics.result.error, /No Fam with that exact name/);
       const otherProductivity = await executeAssistantTool(observer.id, "get_productivity", { days: 7 }, scene);
       assert.equal(otherProductivity.result.xp, 0);
+      assert.equal(otherProductivity.result.current.xp, 0, "the current gamification summary is scoped to the requesting account");
       const otherScene = await executeAssistantTool(observer.id, "get_scene", {}, { ...scene, contextDomains: ["tasks"], selectedTaskId: quest.result.id });
       assert.equal(otherScene.result.selectedTask, null);
     } finally {
@@ -1138,8 +1144,10 @@ try {
       searchTurns++;
       const body = JSON.parse(options.body);
       if (searchTurns === 1) {
-        assert.match(body.messages[0].content, /task mutation named by title.*first call search_tasks/i,
+        assert.match(body.messages[0].content, /edits, completion, reopening or deletion of an EXISTING task named by title or natural-language description, first call search_tasks/i,
           "natural-language task targets must be resolved from an authenticated search before mutation");
+        assert.match(body.messages[0].content, /creating a NEW task needs no search or existing ID/i,
+          "the existing-task lookup requirement must not force a search before creating a new task");
         const searchTool = body.tools.find(tool => tool.function.name === "search_tasks");
         assert.ok(searchTool);
         return Response.json({ choices: [{ message: { tool_calls: [{ id: "search-software-task", type: "function",
@@ -1243,12 +1251,24 @@ try {
     process.env.AI_PROVIDER = "openrouter";
     process.env.AI_API_KEY = "mock-provider-key";
     process.env.AI_MODEL = "paid-model-override";
+    // OpenRouter now requires an account-specific connection. The old shared
+    // AI_API_KEY and AI_MODEL must not silently authorize an OpenRouter turn.
+    let sharedKeyCalls = 0;
+    const freeCredentials = { apiKey: "synthetic-free-account-key", model: "openrouter/free" };
     globalThis.fetch = async (url, options) => {
+      sharedKeyCalls++;
       assert.equal(url, "https://openrouter.ai/api/v1/chat/completions");
-      assert.equal(JSON.parse(options.body).model, "openrouter/free");
+      assert.equal(JSON.parse(options.body).model, freeCredentials.model);
+      assert.equal(options.headers.Authorization, `Bearer ${freeCredentials.apiKey}`);
       return new Response(null, { status: 429 });
     };
-    assert.match((await runAssistantTurn(user.id, "Show my tasks", scene)).reply, /free limit/);
+    const noConnection = await runAssistantTurn(user.id, "Show my tasks", scene);
+    assert.equal(noConnection.issue, "not-configured");
+    assert.equal(sharedKeyCalls, 0, "A shared legacy key must not authorize OpenRouter.");
+    const limited = await runAssistantTurn(user.id, "Show my tasks", scene, [], freeCredentials);
+    assert.equal(limited.issue, "rate-limit");
+    assert.match(limited.reply, /free limit/);
+    assert.equal(sharedKeyCalls, 1, "A rate-limited personal connection is not retried.");
     process.env.NEXTAUTH_SECRET = "disposable-connection-tests-only";
     const { sealOpenRouterKey, openRouterCredentials } = await jiti.import("../src/lib/assistant/openRouterConnection.ts");
     const ownKey = "sk-or-v1-" + randomUUID().replaceAll("-", "");

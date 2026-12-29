@@ -20,7 +20,7 @@ const modules = {
   "@/lib/rate-limit": `export const checkRateLimit = () => ({allowed: true});`,
   "@/lib/assistant/openRouterConnection": `export const openRouterCredentials = () => {throw new Error('no connection fixture')};`,
   "@/lib/assistant/provider": `export const runBackgroundTextTurn = async (message, _personal, _signal, history, completionPlan) => { const f=globalThis.__backgroundTextRouteFixture; f.textCalls.push(message); f.history = history; f.completionPlan = completionPlan; return f.response ?? {reply:'Text answer',toolResults:[]}; };
-    export const runAssistantTurn = async () => {globalThis.__backgroundTextRouteFixture.actionCalls++; return {reply:'Interactive answer',toolResults:[]};};`,
+    export const runAssistantTurn = async (...args) => {const f=globalThis.__backgroundTextRouteFixture;f.actionCalls++;f.actionOptions=args[11];return {reply:'Interactive answer',toolResults:[]};};`,
   "@/lib/assistant/timetable": `export const MAX_TIMETABLE_PERIODS=60; export const timetableTasks=()=>{throw Error("GET must not inspect timetables")};`,
   "@/lib/assistant/workflow": `export const beginAssistantWorkflow = async (input) => {const f=globalThis.__backgroundTextRouteFixture; f.begun.push(input); return {created:!f.duplicate,conflict:false,workflow:{id:'workflow-id',status:f.duplicate?'COMPLETED':'VALIDATING'}};};
     export const transitionAssistantWorkflow = async (_user,_id,status,_code,details) => {const f=globalThis.__backgroundTextRouteFixture;f.status=status;f.outcome=details;return true;}; export const getSavedAssistantWorkflowPlan = () => {throw Error("GET must not inspect plans");};
@@ -60,7 +60,7 @@ test("existing request IDs do not invoke provider again",async()=>{
   reset();state.duplicate=true;const r=await background(request());assert.equal(r.status,409);assert.equal((await r.json()).issue,"workflow-exists");assert.deepEqual(state.textCalls,[]);
 });
 test("original interactive route still selects its action provider, not text mode from body",async()=>{
-  reset();state.settings={onlineEnabled:true,memoryEnabled:false};const r=await interactive(request({mode:"background-text-v1"}));assert.equal(r.status,200);assert.equal((await r.json()).mode,undefined);assert.equal(state.actionCalls,1);assert.deepEqual(state.textCalls,[]);
+  reset();state.settings={onlineEnabled:true,memoryEnabled:false};const r=await interactive(request({mode:"background-text-v1"}));assert.equal(r.status,200);assert.equal((await r.json()).mode,undefined);assert.equal(state.actionCalls,1);assert.deepEqual(state.actionOptions,{semanticDiscovery:true,pendingIntents:[],pendingProposals:[]});assert.deepEqual(state.textCalls,[]);
 });
 
 test("only one explicit previous text exchange is admitted, and is fingerprinted",async()=>{

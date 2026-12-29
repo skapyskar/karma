@@ -1,3 +1,5 @@
+import { validateAvailabilityDaysProposal, type AvailabilityDaysProposal } from "./availabilityEdit";
+import { FAM_CREATION_COST } from "../fam-constants";
 export interface SyncedAssistantMessage {
   role: "user" | "assistant";
   text: string;
@@ -7,7 +9,18 @@ export interface SyncedAssistantMessage {
   workflowStatus?: string;
   outcomeUnknown?: boolean;
   approvals?: Array<{ approvalId: string; changes: Array<{ kind: string; title: string; input?: Record<string, unknown>; count?: number }>; applied?: boolean; stale?: boolean }>;
-  routineDraft?: { name: string; steps: Array<{ capabilityId: string; input: Record<string, unknown> }>; preview: Array<{ order: number; description: string; risk: string; policy: string; input: Record<string, unknown> }>; saved?: boolean; cancelled?: boolean };
+  routineDraft?: { name: string; steps: Array<{ capabilityId: string; input: Record<string, unknown> }>; preview: Array<{ order: number; description: string; risk: string; policy: string; input: Record<string, unknown> }>; saved?: boolean; cancelled?: boolean; outcomeUnknown?: boolean };
+  routineUpdate?: { id: string; currentName: string; currentVersion: number; name: string;
+    steps: Array<{ capabilityId: string; input: Record<string, unknown> }>;
+    preview: Array<{ order: number; description: string; risk: string; policy: string; input: Record<string, unknown> }>;
+    outcome?: "saved" | "unknown" | "stale"; error?: string };
+  famInvitationResponse?: { inviteId: string; famId: string; famName: string; expiresAt: string; action: "accept" | "decline"; status?: "confirmed" | "unknown" | "failed"; error?: string };
+  famMemberRemoval?: { famId: string; famName: string; memberId: string; memberName: string; status?: "removed" | "unknown" | "failed"; error?: string };
+  famDelete?: { famId: string; famName: string; status?: "deleted" | "unknown" | "failed"; error?: string };
+  famCreate?: { name: string; description?: string; icon?: string; expectedCost: number; status?: "created" | "unknown" | "failed"; error?: string };
+  availabilityDays?: AvailabilityDaysProposal & { status?: "saved" | "unknown" | "failed"; error?: string };
+  famLeave?: { famId: string; famName: string; status?: "left" | "unknown" | "failed"; error?: string };
+  routineDelete?: { id: string; name: string; version: number; status?: "preview" | "deleted" | "absent" | "unknown" | "stale" | "failed"; error?: string };
   routineRun?: { id: string; name: string; version: number; preview: Array<{ order: number; description: string; risk: string; policy: string; input: Record<string, unknown> }>; requestId?: string; runId?: string; status?: string; error?: string };
 }
 
@@ -22,18 +35,83 @@ export const ASSISTANT_SESSION_MAX_COUNT = 100;
 export const ASSISTANT_SESSION_MAX_MESSAGES = 200;
 export const ASSISTANT_SESSION_MAX_BYTES = 900_000;
 
+function validRoutineUpdate(value: unknown): value is NonNullable<SyncedAssistantMessage["routineUpdate"]> {
+  if (!validRoutineDraft(value)) return false;
+  const row = value as unknown as Record<string, unknown>;
+  return typeof row.id === "string" && row.id.length > 0 && row.id.length <= 100 &&
+    typeof row.currentName === "string" && row.currentName.length >= 2 && row.currentName.length <= 50 &&
+    Number.isSafeInteger(row.currentVersion) && Number(row.currentVersion) >= 1 &&
+    (row.outcome === undefined || ["saved", "unknown", "stale"].includes(String(row.outcome))) &&
+    (row.error === undefined || typeof row.error === "string" && row.error.length <= 500);
+}
+
+function validFamInvitationResponse(value: unknown): value is NonNullable<SyncedAssistantMessage["famInvitationResponse"]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return validFamLeave({ famId: row.famId, famName: row.famName, error: row.error }) &&
+    typeof row.inviteId === "string" && row.inviteId.length > 0 && row.inviteId.length <= 100 &&
+    typeof row.expiresAt === "string" && Number.isFinite(Date.parse(row.expiresAt)) &&
+    (row.action === "accept" || row.action === "decline") &&
+    (row.status === undefined || ["confirmed", "unknown", "failed"].includes(String(row.status)));
+}
+
+function validFamMemberRemoval(value: unknown): value is NonNullable<SyncedAssistantMessage["famMemberRemoval"]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return validFamLeave({ famId: row.famId, famName: row.famName, error: row.error }) &&
+    typeof row.memberId === "string" && row.memberId.length > 0 && row.memberId.length <= 100 &&
+    typeof row.memberName === "string" && row.memberName.length > 0 && row.memberName.length <= 200 &&
+    (row.status === undefined || ["removed", "unknown", "failed"].includes(String(row.status)));
+}
+
+function validFamDelete(value: unknown): value is NonNullable<SyncedAssistantMessage["famDelete"]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return validFamLeave({ famId: row.famId, famName: row.famName, error: row.error }) &&
+    (row.status === undefined || ["deleted", "unknown", "failed"].includes(String(row.status)));
+}
+
+function validFamCreate(value: unknown): value is NonNullable<SyncedAssistantMessage["famCreate"]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.name === "string" && row.name.trim().length > 0 && row.name.length <= 60 &&
+    (row.expectedCost === 0 || row.expectedCost === FAM_CREATION_COST) &&
+    (row.description === undefined || typeof row.description === "string" && row.description.length <= 1000) &&
+    (row.icon === undefined || typeof row.icon === "string" && row.icon.length <= 100) &&
+    (row.status === undefined || ["created", "unknown", "failed"].includes(String(row.status))) &&
+    (row.error === undefined || typeof row.error === "string" && row.error.length <= 500);
+}
+
+function validFamLeave(value: unknown): value is NonNullable<SyncedAssistantMessage["famLeave"]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.famId === "string" && row.famId.length > 0 && row.famId.length <= 100 &&
+    typeof row.famName === "string" && row.famName.length > 0 && row.famName.length <= 200 &&
+    (row.status === undefined || ["left", "unknown", "failed"].includes(String(row.status))) &&
+    (row.error === undefined || typeof row.error === "string" && row.error.length <= 500);
+}
+
 function validRoutineDraft(value: unknown): value is NonNullable<SyncedAssistantMessage["routineDraft"]> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const draft = value as Record<string, unknown>;
   if (typeof draft.name !== "string" || draft.name.length < 2 || draft.name.length > 50 || !Array.isArray(draft.steps) ||
       draft.steps.length < 1 || draft.steps.length > 8 || !Array.isArray(draft.preview) || draft.preview.length !== draft.steps.length ||
-      (draft.saved !== undefined && typeof draft.saved !== "boolean") || (draft.cancelled !== undefined && typeof draft.cancelled !== "boolean")) return false;
+      (draft.saved !== undefined && typeof draft.saved !== "boolean") || (draft.cancelled !== undefined && typeof draft.cancelled !== "boolean") ||
+      (draft.outcomeUnknown !== undefined && typeof draft.outcomeUnknown !== "boolean")) return false;
   const safeRecord = (item: unknown) => !!item && typeof item === "object" && !Array.isArray(item) &&
     !!(item as Record<string, unknown>).input && typeof (item as Record<string, unknown>).input === "object" && !Array.isArray((item as Record<string, unknown>).input);
   return draft.steps.every(step => safeRecord(step) && typeof (step as Record<string, unknown>).capabilityId === "string") &&
     draft.preview.every((step, index) => safeRecord(step) && Number((step as Record<string, unknown>).order) === index + 1 &&
       typeof (step as Record<string, unknown>).description === "string" && typeof (step as Record<string, unknown>).risk === "string" &&
       typeof (step as Record<string, unknown>).policy === "string");
+}
+
+function validRoutineDelete(value: unknown): value is NonNullable<SyncedAssistantMessage["routineDelete"]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.id === "string" && row.id.length > 0 && row.id.length <= 100 && typeof row.name === "string" && row.name.length >= 2 && row.name.length <= 50 &&
+    Number.isSafeInteger(row.version) && Number(row.version) >= 1 && (row.status === undefined || ["preview", "deleted", "absent", "unknown", "stale", "failed"].includes(String(row.status))) &&
+    (row.error === undefined || typeof row.error === "string" && row.error.length <= 500);
 }
 
 function validRoutineRun(value: unknown): value is NonNullable<SyncedAssistantMessage["routineRun"]> {
@@ -102,6 +180,56 @@ export function normalizeAssistantSessions(value: unknown): { sessions: SyncedAs
         ...(validApprovals(message.approvals) ? { approvals: message.approvals } : {}),
         ...(validRoutineDraft(message.routineDraft) ? { routineDraft: message.routineDraft } : {}),
         ...(validRoutineRun(message.routineRun) ? { routineRun: message.routineRun } : {}),
+        ...(message.role === "assistant" && validRoutineDelete(message.routineDelete) ? { routineDelete: {
+          id: message.routineDelete.id, name: message.routineDelete.name, version: message.routineDelete.version,
+          ...(message.routineDelete.status ? { status: message.routineDelete.status } : {}),
+          ...(message.routineDelete.error ? { error: message.routineDelete.error } : {}),
+        } } : {}),
+        ...(message.role === "assistant" && validRoutineUpdate(message.routineUpdate) ? { routineUpdate: {
+          id: message.routineUpdate.id, currentName: message.routineUpdate.currentName, currentVersion: message.routineUpdate.currentVersion,
+          name: message.routineUpdate.name, steps: message.routineUpdate.steps, preview: message.routineUpdate.preview,
+          ...(message.routineUpdate.outcome ? { outcome: message.routineUpdate.outcome } : {}),
+          ...(message.routineUpdate.error ? { error: message.routineUpdate.error } : {}),
+        } } : {}),
+        ...(message.role === "assistant" && validFamInvitationResponse(message.famInvitationResponse) ? { famInvitationResponse: {
+          inviteId: message.famInvitationResponse.inviteId, famId: message.famInvitationResponse.famId, famName: message.famInvitationResponse.famName,
+          expiresAt: message.famInvitationResponse.expiresAt, action: message.famInvitationResponse.action,
+          ...(message.famInvitationResponse.status ? { status: message.famInvitationResponse.status } : {}),
+          ...(message.famInvitationResponse.error ? { error: message.famInvitationResponse.error } : {}),
+        } } : {}),
+        ...(message.role === "assistant" && validFamMemberRemoval(message.famMemberRemoval) ? { famMemberRemoval: {
+          famId: message.famMemberRemoval.famId, famName: message.famMemberRemoval.famName,
+          memberId: message.famMemberRemoval.memberId, memberName: message.famMemberRemoval.memberName,
+          ...(message.famMemberRemoval.status ? { status: message.famMemberRemoval.status } : {}),
+          ...(message.famMemberRemoval.error ? { error: message.famMemberRemoval.error } : {}),
+        } } : {}),
+        ...(message.role === "assistant" && validFamDelete(message.famDelete) ? { famDelete: {
+          famId: message.famDelete.famId, famName: message.famDelete.famName,
+          ...(message.famDelete.status ? { status: message.famDelete.status } : {}),
+          ...(message.famDelete.error ? { error: message.famDelete.error } : {}),
+        } } : {}),
+        ...(message.role === "assistant" && validFamCreate(message.famCreate) ? { famCreate: {
+          name: message.famCreate.name, expectedCost: message.famCreate.expectedCost,
+          ...(message.famCreate.description !== undefined ? { description: message.famCreate.description } : {}),
+          ...(message.famCreate.icon !== undefined ? { icon: message.famCreate.icon } : {}),
+          ...(message.famCreate.status ? { status: message.famCreate.status } : {}),
+          ...(message.famCreate.error ? { error: message.famCreate.error } : {}),
+        } } : {}),
+        ...(message.role === "assistant" && validateAvailabilityDaysProposal(message.availabilityDays) &&
+          [undefined, "saved", "unknown", "failed"].includes((message.availabilityDays as Record<string, unknown>).status as string | undefined) &&
+          ((message.availabilityDays as Record<string, unknown>).error === undefined ||
+            typeof (message.availabilityDays as Record<string, unknown>).error === "string" &&
+            ((message.availabilityDays as Record<string, unknown>).error as string).length <= 500) ? {
+          availabilityDays: { ...validateAvailabilityDaysProposal(message.availabilityDays)!,
+            ...((message.availabilityDays as Record<string, unknown>).status ? { status: (message.availabilityDays as { status: "saved" | "unknown" | "failed" }).status } : {}),
+            ...((message.availabilityDays as { error?: string }).error ? { error: (message.availabilityDays as { error: string }).error } : {}),
+          },
+        } : {}),
+        ...(message.role === "assistant" && validFamLeave(message.famLeave) ? { famLeave: {
+          famId: message.famLeave.famId, famName: message.famLeave.famName,
+          ...(message.famLeave.status ? { status: message.famLeave.status } : {}),
+          ...(message.famLeave.error ? { error: message.famLeave.error } : {}),
+        } } : {}),
       });
     }
     sessions.push({ id: row.id, starred: row.starred, updatedAt: new Date(row.updatedAt).toISOString(), messages });

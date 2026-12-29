@@ -101,13 +101,22 @@ import { runInNewContext } from "node:vm";
 
 export async function loadProductionSchemas(repositoryRoot = process.cwd()) {
   const ts = createRequire(import.meta.url)("typescript");
+  const languageSource = await readFile(resolve(repositoryRoot, "src/lib/assistant/sarvamLanguage.ts"), "utf8");
+  const languageAst = ts.createSourceFile("sarvamLanguage.ts", languageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const languageStatement = languageAst.statements.find(s => ts.isVariableStatement(s) &&
+    s.declarationList.declarations.some(d => d.name.getText(languageAst) === "SAARAS_LANGUAGES"));
+  const languageDecl = languageStatement?.declarationList.declarations.find(d => d.name.getText(languageAst) === "SAARAS_LANGUAGES");
+  if (!languageDecl?.initializer) throw new Error("Production Sarvam language registry was not found");
+  const languageModule = { exports: null };
+  runInNewContext(ts.transpile(`module.exports = ${languageDecl.initializer.getText(languageAst)};`, { target: ts.ScriptTarget.ES2022 }), { module: languageModule });
   const source = await readFile(resolve(repositoryRoot, "src/lib/assistant/tools.ts"), "utf8");
   const ast = ts.createSourceFile("tools.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const statement = ast.statements.find(s => ts.isVariableStatement(s) && s.declarationList.declarations.some(d => d.name.getText(ast) === "ASSISTANT_TOOLS"));
   const decl = statement?.declarationList.declarations.find(d => d.name.getText(ast) === "ASSISTANT_TOOLS");
   if (!decl?.initializer) throw new Error("Production ASSISTANT_TOOLS registry was not found");
   const registryModule = { exports: null };
-  runInNewContext(ts.transpile(`module.exports = ${decl.initializer.getText(ast)};`, { target: ts.ScriptTarget.ES2022 }), { module: registryModule });
+  runInNewContext(ts.transpile(`module.exports = ${decl.initializer.getText(ast)};`, { target: ts.ScriptTarget.ES2022 }),
+    { module: registryModule, SAARAS_LANGUAGES: languageModule.exports });
   return registryModule.exports;
 }
 

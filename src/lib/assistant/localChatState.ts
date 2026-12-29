@@ -1,5 +1,17 @@
 /** Local chat updates are independent of remote transcript-sync consent. */
 export interface LocalChatSession<M> { id: string; starred: boolean; messages: M[]; updatedAt: string; backgroundSessionId?: string; backgroundRecordedAt?: string }
+/** Record an uncertain outcome before dispatch. Storage failure must stop dispatch. */
+export function persistPendingChatMessage<M, S extends LocalChatSession<M>>(
+  storage: Pick<Storage, "setItem" | "getItem">, key: string, sessions: S[], sessionId: string, original: M, pending: M,
+): S[] {
+  const session = sessions.find(item => item.id === sessionId);
+  if (!session || !session.messages.includes(original)) throw new Error("Chat message no longer available");
+  const next = updateLocalChatMessages(sessions, sessionId, previous => previous.map(item => item === original ? pending : item));
+  const encoded = JSON.stringify(next);
+  storage.setItem(key, encoded);
+  if (storage.getItem(key) !== encoded) throw new Error("Chat save failed");
+  return next;
+}
 export function updateLocalChatMessages<M, S extends LocalChatSession<M>>(
   sessions: S[], id: string, update: M[] | ((previous: M[]) => M[]), now = Date.now(),
 ): S[] {

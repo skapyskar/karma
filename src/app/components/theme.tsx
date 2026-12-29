@@ -44,6 +44,7 @@ export interface ThemePrefs {
   showSeconds: boolean;
   showWallpaper: boolean;
   animateCharacters: boolean;
+  mascotStyle: "gym" | "normal";
 }
 
 export const THEME_DEFAULTS: ThemePrefs = {
@@ -52,6 +53,7 @@ export const THEME_DEFAULTS: ThemePrefs = {
   showSeconds: true,
   showWallpaper: true,
   animateCharacters: true,
+  mascotStyle: "gym",
 };
 
 function relativeLuminance(hex: string): number {
@@ -151,6 +153,7 @@ function readPrefs(): ThemePrefs {
     view: stored.view === "focus" ? "focus" : "board",
     showSeconds: typeof stored.showSeconds === "boolean" ? stored.showSeconds : true,
     showWallpaper: typeof stored.showWallpaper === "boolean" ? stored.showWallpaper : true,
+    mascotStyle: stored.mascotStyle === "normal" ? "normal" : "gym",
     animateCharacters: typeof stored.animateCharacters === "boolean" ? stored.animateCharacters : true,
   };
 }

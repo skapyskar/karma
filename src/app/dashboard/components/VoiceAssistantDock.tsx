@@ -1,4 +1,5 @@
 "use client";
+import { validateWeeklyAvailabilityProfile, type WeeklyAvailabilityProfile } from "@/lib/assistant/weeklyAvailability";
 import { taskGraphCommand, reservedTaskGraph, TASK_GRAPH_GUIDANCE } from "@/lib/assistant/localTaskGraph";
 import { inventoryGraphCommand, reservedInventoryGraph, INVENTORY_GRAPH_GUIDANCE } from "@/lib/assistant/localInventoryGraph";
 import { reservedReviewedRoutine, reviewedRoutineCommand, REVIEWED_ROUTINE_GUIDANCE } from "@/lib/assistant/reviewedRoutineHandoff";
@@ -7,8 +8,10 @@ import { explicitReminderHandoff, reservedReminderHandoff, saveReviewedReminder,
 import { explicitInventoryHandoff, INVENTORY_HANDOFF_GUIDANCE, readReviewedInventory, reservedInventoryHandoff } from "@/lib/assistant/inventoryWorkflowHandoff";
 import { AUDIO_HANDOFF_GUIDANCE, continueReviewedAudio, explicitAudioHandoff, reservedAudioHandoff } from "@/lib/assistant/audioWorkflowHandoff";
 import { dispatchAudioCommandVerified } from "@/lib/assistant/audioCommands";
+import type { AssistantRuleDefinition } from "@/lib/assistant/rulePolicy";
+import type { AvailabilityProfileUpdateProposal } from "@/lib/assistant/availabilityEdit";
 
-import { cancelReviewedContinuation, explicitWorkflowCancellation, reservedWorkflowCancellation, WORKFLOW_CANCELLATION_GUIDANCE } from "@/lib/assistant/workflowCancellation";
+import { cancelReviewedContinuation, explicitWorkflowCancellation, reservedWorkflowCancellation, workflowCancellationGuidance } from "@/lib/assistant/workflowCancellation";
 
 import { notificationSnapshot, notificationBridge, supportsAssistantNotification, type NotificationAction, type NativeDiagnosticEvent, type NativeDiagnosticStatus } from "@/lib/assistant/notificationSurface";
 import { canDismissCompactSurface } from "@/lib/assistant/compactSurface";
@@ -29,12 +32,14 @@ import { completionControl, completionDrafts, describeCompletionDraft, type Comp
 import { batchCommand, parseReviewedBatch, reviewedBatchCandidate } from "@/lib/assistant/compoundEdit";
 import { ACTION_PLAN_PROTOCOL, actionPlannerQuestion, backgroundActionToProposal, compoundActionCandidate } from "@/lib/assistant/backgroundActionPlan";
 import { isBackgroundCompletionRequest, parseBackgroundCompletionPlan } from "@/lib/assistant/backgroundCompletionPlan";
-import { getOfflineSnapshot, synchronizeNow, getSyncStatus } from "@/lib/offline/syncEngine";
+import { confirmReminderCancellationDeviceState, enqueueReminderCancellation, getOfflineSnapshot, getSyncStatus, synchronizeNow } from "@/lib/offline/syncEngine";
+import { getOutbox } from "@/lib/offline/db";
 import React, { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Star, Trash2, Copy, ClipboardPaste, Share2, Mic, MicOff, Send, Sparkles, Volume2, X, Play, Paperclip } from "lucide-react";
 import { taskSyncBlocksOnlinePlanning } from "@/lib/assistant/effectiveState";
 import { sendOnlineAssistantRequest } from "@/lib/assistant/onlineRuntime";
 import { decodeOnlineAssistantReply } from "@/lib/assistant/onlineReply";
+import { matchesReminderCancelPreview, normalizedReminderTitle, type ReminderCancelPreview } from "@/lib/assistant/reminderCancelPreview";
 import { isContextualTaskTitleQuery, parseRoutineDraftFollowUp } from "@/lib/assistant/contextPolicy";
 import { learnAutomaticPreference } from "@/lib/assistant/automaticMemory";
 import { prepareAssistantTurn, supersedeAssistantPreviews } from "@/lib/assistant/turnRuntime";
@@ -46,6 +51,7 @@ import { isRecitationCommand, latestRecitableReply } from "@/lib/voice/recitatio
 import { reviewablePartialTranscript } from "@/lib/voice/speechEndpoint";
 import { speechRecognitionErrorMessage } from "@/lib/voice/speechErrors";
 import { isPreferenceManagementMutation, localCommandRoute, mayExecuteLocalAction } from "@/lib/assistant/localRoutingPolicy";
+import { creationIntentRequest, explicitCreationIntent, resolveCreationClarification, unresolvedMutationConstraint } from "@/lib/assistant/compositionIntent";
 import { parseDeviceControl } from "@/lib/assistant/deviceRuntime";
 import { androidWake, isSpeechRecognitionSupported, pauseSpeaking, resumeSpeaking, speakText, playAnswerReadyCue, playVoicePrompt, startListening, stopSpeaking, type VoiceState } from "@/lib/voice/speech";
 import type { WakePhrase, WakeSensitivity } from "@/lib/voice/speech";
@@ -62,7 +68,7 @@ import SarvamLanguageTools from "./SarvamLanguageTools";
 import WakeCalibrationPanel from "./WakeCalibrationPanel";
 import VoicePermissionPanel from "./VoicePermissionPanel";
 import QualityReportPanel from "./QualityReportPanel";
-import { runAssistantWorkflowWithDeviceActions, runRoutineWithDeviceActions } from "@/lib/assistant/routineDeviceClient";
+import { resumePendingFocusWorkflows, runAssistantWorkflowWithDeviceActions, runRoutineWithDeviceActions } from "@/lib/assistant/routineDeviceClient";
 import { habitWeekdayLabel, weekdayOrder } from "@/lib/dates";
 import Mascot from "../../components/Mascot";
 
@@ -73,6 +79,7 @@ const nativeCloudVoice = registerPlugin<NativeCloudVoice>("KarmaSpeech");
 function audioBlobBase64(blob: Blob): Promise<string> { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => typeof reader.result === "string" ? resolve(reader.result.split(",", 2)[1]) : reject(new Error("Could not read recording.")); reader.onerror = () => reject(new Error("Could not read recording.")); reader.readAsDataURL(blob); }); }
 import { readClipboard, shareChatMarkdown, writeClipboard } from "@/lib/deviceShare";
 import { jsonObject } from "@/lib/assistant/providerReply";
+import { routineCreationReceipt, routineDeletionStatus, routineUpdateReceipt, sameJsonValue } from "@/lib/assistant/routineUpdateReceipt";
 import { DEFAULT_FOLLOW_UP_TIMEOUT, FOLLOW_UP_TIMEOUTS, followUpExpiresAt, isFollowUpSessionActive, normalizeFollowUpTimeout } from "@/lib/voice/followUpSession";
 import { normalizeRecognitionTimeout, normalizeSilenceTimeout, RECOGNITION_TIMEOUTS_MS, SILENCE_TIMEOUTS_MS } from "@/lib/voice/speechEndpoint";
 import { explicitPreferenceFromUtterance, isContextualPreferenceTarget, parsePreferenceCommand } from "@/lib/assistant/memoryPolicy";
@@ -80,7 +87,7 @@ import { unsupportedSensitiveActionReply } from "@/lib/assistant/securityPolicy"
 import { parseReminderRequest } from "@/lib/assistant/reminderPolicy";
 import { cancelDeviceReminder, reminderDeviceId, scheduleDeviceReminder, supportsDeviceReminders, reviewedReminderSchedulePort } from "@/lib/assistant/reminderDevice";
 import { BACKGROUND_CHAT_SIGNAL, markBackgroundChatsImported, planBackgroundImport, readBackgroundInbox } from "@/lib/assistant/backgroundChatJournal";
-import { backgroundChatGroups, isVoiceStopCommand, startLocalChatSession, updateLocalChatMessages } from "@/lib/assistant/localChatState";
+import { backgroundChatGroups, isVoiceStopCommand, persistPendingChatMessage, startLocalChatSession, updateLocalChatMessages } from "@/lib/assistant/localChatState";
 import { normalizeAssistantSessions, type SyncedAssistantSession } from "@/lib/assistant/sessionSync";
 import { isSessionConsentVersion } from "@/lib/assistant/sessionConsent";
 import { confirmedChatPrefix, browserSessionRevisions, getRevision, parseSessionRevisions, reconcileRevision, chatSyncContentKey, equalSessionRevisions, type SessionRevisions } from "@/lib/assistant/sessionRevisions";
@@ -100,14 +107,20 @@ interface RoutineDraft {
   name: string;
   steps: Array<{ capabilityId: string; input: Record<string, unknown> }>;
   preview: Array<{ order: number; description: string; risk: string; policy: string; input: Record<string, unknown> }>;
+  operationId?: string;
   saved?: boolean;
   cancelled?: boolean;
+  outcomeUnknown?: boolean;
 }
 interface RoutineRunProposal {
   id: string; name: string; version: number;
   preview: Array<{ order: number; description: string; risk: string; policy: string; input: Record<string, unknown> }>;
   requestId?: string; runId?: string; status?: string; error?: string;
 }
+interface RoutineDeleteProposal { id: string; name: string; version: number; status?: "preview" | "deleted" | "absent" | "unknown" | "stale" | "failed"; error?: string }
+interface ProactiveRuleDeleteProposal { id: string; name: string; version: number; status?: "preview" | "deleted" | "absent" | "unknown" | "stale" | "failed"; error?: string }
+interface ProactiveRuleUpdateProposal { id: string; name: string; version: number; current: AssistantRuleDefinition; proposed: AssistantRuleDefinition; status?: "preview" | "saved" | "unknown" | "stale" | "failed"; error?: string }
+interface ProactiveRuleCreateProposal { definition: AssistantRuleDefinition; operationId?: string; status?: "preview" | "saved" | "unknown" | "failed"; error?: string }
 interface HabitReminderWorkflow extends HabitReminderWorkflowDraft {
   taskId: string;
   skipInstanceId: string;
@@ -143,11 +156,24 @@ interface Message {
   workflowId?: string;
   workflowStatus?: string;
   outcomeUnknown?: boolean;
-  reminder?: { id: string; title: string; scheduledAt: string; repeatDays?: string | null; deviceId: string; notificationId: number; notificationIds?: number[]; cancelled?: boolean; deviceCancelled?: boolean; otherDevicesScheduled?: boolean };
-  reminderList?: Array<{ id: string; title: string; scheduledAt: string; repeatDays?: string | null; status: string; deviceId?: string; notificationId?: number; notificationIds?: number[]; lastAction?: string | null; snoozedUntil?: string | null; cancelled?: boolean; deviceCancelled?: boolean; otherDevicesScheduled?: boolean }>;
+  reminder?: { id: string; title: string; scheduledAt: string; repeatDays?: string | null; deviceId: string; notificationId: number; notificationIds?: number[]; cancelled?: boolean; deviceCancelled?: boolean; cancellationRefreshRequired?: boolean; otherDevicesScheduled?: boolean };
+  reminderList?: Array<{ id: string; title: string; scheduledAt: string; repeatDays?: string | null; status: string; deviceId?: string; notificationId?: number; notificationIds?: number[]; lastAction?: string | null; snoozedUntil?: string | null; cancelled?: boolean; deviceCancelled?: boolean; cancellationRefreshRequired?: boolean; otherDevicesScheduled?: boolean }>;
   habitWorkflow?: HabitReminderWorkflow;
+  reminderCancel?: ReminderCancelPreview;
   routineDraft?: RoutineDraft;
   routineRun?: RoutineRunProposal;
+  routineDelete?: RoutineDeleteProposal;
+  proactiveRuleDelete?: ProactiveRuleDeleteProposal;
+  proactiveRuleUpdate?: ProactiveRuleUpdateProposal;
+  proactiveRuleCreate?: ProactiveRuleCreateProposal;
+  routineUpdate?: RoutineDraft & { id: string; currentName: string; currentVersion: number; outcome?: "saved" | "unknown" | "stale"; error?: string };
+  famInvitationResponse?: { inviteId: string; famId: string; famName: string; expiresAt: string; action: "accept" | "decline"; status?: "confirmed" | "unknown" | "failed"; error?: string };
+  famMemberRemoval?: { famId: string; famName: string; memberId: string; memberName: string; status?: "removed" | "unknown" | "failed"; error?: string };
+  famDelete?: { famId: string; famName: string; status?: "deleted" | "unknown" | "failed"; error?: string };
+  famCreate?: { name: string; description?: string; icon?: string; expectedCost: number; status?: "created" | "unknown" | "failed"; error?: string };
+  availabilityDays?: { profile: WeeklyAvailabilityProfile; previousProfile: WeeklyAvailabilityProfile; days: number[]; windows: Array<{ start: string; end: string }>; status?: "saved" | "unknown" | "failed"; error?: string };
+  availabilityProfileUpdate?: AvailabilityProfileUpdateProposal & { status?: "preview" | "saved" | "unknown" | "stale" | "failed"; error?: string };
+  famLeave?: { famId: string; famName: string; status?: "left" | "unknown" | "failed"; error?: string };
   famInvite?: FamInviteProposal;
   famGoal?: FamGoalProposal;
   famGoalVote?: FamGoalVoteProposal;
@@ -194,6 +220,18 @@ function syncableSessions(sessions: ChatSession[]): SyncedAssistantSession[] {
       ...(message.approvals ? { approvals: message.approvals } : {}),
       ...(message.routineDraft ? { routineDraft: message.routineDraft } : {}),
       ...(message.routineRun ? { routineRun: message.routineRun } : {}),
+      ...(message.routineDelete ? { routineDelete: message.routineDelete } : {}),
+      ...(message.proactiveRuleDelete ? { proactiveRuleDelete: message.proactiveRuleDelete } : {}),
+      ...(message.proactiveRuleUpdate ? { proactiveRuleUpdate: message.proactiveRuleUpdate } : {}),
+      ...(message.proactiveRuleCreate ? { proactiveRuleCreate: message.proactiveRuleCreate } : {}),
+      ...(message.routineUpdate ? { routineUpdate: message.routineUpdate } : {}),
+      ...(message.famLeave ? { famLeave: message.famLeave } : {}),
+      ...(message.famDelete ? { famDelete: message.famDelete } : {}),
+      ...(message.famCreate ? { famCreate: message.famCreate } : {}),
+      ...(message.availabilityDays ? { availabilityDays: message.availabilityDays } : {}),
+      ...(message.availabilityProfileUpdate ? { availabilityProfileUpdate: message.availabilityProfileUpdate } : {}),
+      ...(message.famMemberRemoval ? { famMemberRemoval: message.famMemberRemoval } : {}),
+      ...(message.famInvitationResponse ? { famInvitationResponse: message.famInvitationResponse } : {}),
     })),
   }));
 }
@@ -241,6 +279,22 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   onWake?: () => void; settingsContainer?: HTMLElement | null;
   compact?: boolean; compactDismissRequest?: number; onCompactDismiss?: () => void; onCompactExpand?: () => void;
 }) {
+  useEffect(() => {
+    const completed = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown; endedAt?: unknown }>).detail;
+      if (typeof detail?.sessionId === "string" && Number.isSafeInteger(detail.endedAt)) {
+        void resumePendingFocusWorkflows(userId, { sessionId: detail.sessionId, endedAt: Number(detail.endedAt) });
+      }
+    };
+    const online = () => { void resumePendingFocusWorkflows(userId); };
+    window.addEventListener("karma:focus-session-completed", completed);
+    window.addEventListener("online", online);
+    void resumePendingFocusWorkflows(userId);
+    return () => {
+      window.removeEventListener("karma:focus-session-completed", completed);
+      window.removeEventListener("online", online);
+    };
+  }, [userId]);
   const [wakeSession, setWakeSession] = useState(() => ({ userId, nonce: getWakeSessionNonce() }));
   useEffect(() => {
     if (wakeSession.userId !== userId) setWakeSession({ userId, nonce: getWakeSessionNonce() });
@@ -250,7 +304,17 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   const router = useRouter();
   const [approving, setApproving] = useState<string | null>(null);
   const [savingRoutine, setSavingRoutine] = useState<string | null>(null);
+  const routineUpdateRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setSavingRoutine(null);
+    return () => {
+      routineUpdateRequest.current?.abort();
+      routineUpdateRequest.current = null;
+    };
+  }, [userId]);
   const [runningRoutine, setRunningRoutine] = useState<string | null>(null);
+  const [deletingRoutine, setDeletingRoutine] = useState<string | null>(null);
+  const [deletingRule, setDeletingRule] = useState<string | null>(null);
   const [runningHabitWorkflow, setRunningHabitWorkflow] = useState<string | null>(null);
   const [sendingFamInvite, setSendingFamInvite] = useState<string | null>(null);
   const [sendingFamGoal, setSendingFamGoal] = useState<string | null>(null);
@@ -315,26 +379,332 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       setApproving(null);
     }
   };
-  const saveRoutineDraft = async (message: Message): Promise<boolean> => {
-    const draft = message.routineDraft;
-    if (!draft || draft.saved || savingRoutine) return false;
-    const draftKey = message.requestId ?? `${draft.name}:${draft.steps.length}`;
-    setSavingRoutine(draftKey);
+  const saveRoutineUpdate = async (message: Message, checkOnly = false) => {
+    const proposal = message.routineUpdate;
+    if (!proposal || routineUpdateRequest.current || savingRoutine || proposal.outcome === "saved" || proposal.outcome === "stale") return;
+    if (!checkOnly && (proposal.outcome === "unknown" || !window.confirm(`Save changes to “${proposal.currentName}” as a new routine version?`))) return;
+    let pending = message;
+    if (!checkOnly) {
+      pending = { ...message, routineUpdate: { ...proposal, outcome: "unknown", error: "Check status before trying again." } };
+      try {
+        const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+        sessionsRef.current = next; setSessionsState(next);
+      } catch {
+        setChatNotice("Could not save this action on this device. Nothing was sent.");
+        return;
+      }
+    }
+    const controller = new AbortController();
+    routineUpdateRequest.current = controller;
+    setSavingRoutine(proposal.id);
+    const update = (outcome: "saved" | "unknown" | "stale" | undefined, error?: string) =>
+      !controller.signal.aborted && setMessages(previous => previous.map(item => item === pending ? { ...item, routineUpdate: { ...proposal, outcome, error } } : item));
     try {
-      const response = await fetch("/api/assistant/routines", { method: "POST",
+      const response = await fetch(checkOnly ? `/api/assistant/routines?id=${encodeURIComponent(proposal.id)}` : "/api/assistant/routines", {
+        method: checkOnly ? "GET" : "PATCH", cache: "no-store", signal: controller.signal,
         headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
-        body: JSON.stringify({ name: draft.name, steps: draft.steps, confirmed: true }) });
+        ...(!checkOnly ? { body: JSON.stringify({ id: proposal.id, expectedVersion: proposal.currentVersion, name: proposal.name, steps: proposal.steps, confirmed: true }) } : {}),
+      });
       const data = jsonObject(await response.json().catch(() => null));
-      if (!response.ok || !data?.routine) throw new Error(typeof data?.error === "string" ? data.error : "Could not save the routine.");
-      setMessages(previous => previous.map(item => item === message
-        ? { ...item, routineDraft: { ...draft, saved: true }, text: `${item.text}\nSaved routine “${draft.name}”.` } : item));
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        update(response.status === 404 || response.status === 409 ? "stale" : checkOnly || response.status >= 500 ? "unknown" : undefined,
+          typeof data?.error === "string" ? data.error : "The routine change could not be confirmed.");
+        return;
+      }
+      const receipt = routineUpdateReceipt(proposal, data, checkOnly);
+      if (receipt === "saved") {
+        update("saved");
+        window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["AssistantRoutine"] } }));
+      } else if (receipt === "unchanged") {
+        update(undefined, "The original version is still active. Review and confirm again to save.");
+      } else if (receipt === "unknown") {
+        update("unknown", "The saved routine could not be verified. Check status before retrying.");
+      } else update("stale", "The routine changed or was removed. Request a fresh preview before saving.");
+    } catch {
+      update("unknown", "The outcome is unknown. Check status before retrying; the change was not automatically repeated.");
+    } finally {
+      if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); }
+    }
+  };
+  const saveRoutineDraft = async (message: Message, checkOnly = false): Promise<boolean> => {
+    const draft = message.routineDraft;
+    if (!draft || draft.saved || savingRoutine || routineUpdateRequest.current || checkOnly && !draft.operationId || !checkOnly && draft.outcomeUnknown) return false;
+    const operationId = draft.operationId ?? crypto.randomUUID();
+    let pending = message;
+    if (!checkOnly) {
+      pending = { ...message, routineDraft: { ...draft, operationId, outcomeUnknown: true } };
+      try {
+        const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+        sessionsRef.current = next; setSessionsState(next);
+      } catch {
+        setChatNotice("Could not save this action on this device. Nothing was sent.");
+        return false;
+      }
+    }
+    const controller = new AbortController();
+    routineUpdateRequest.current = controller;
+    setSavingRoutine(operationId);
+    try {
+      const response = await fetch("/api/assistant/routines", { method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
+        body: JSON.stringify({ name: draft.name, steps: draft.steps, confirmed: true, operationId, requestId: message.requestId ?? operationId }) });
+      const data = jsonObject(await response.json().catch(() => null));
+      if (controller.signal.aborted) return false;
+      if (!response.ok) {
+        const definiteFailure = response.status >= 400 && response.status < 500 && response.status !== 429;
+        setMessages(previous => previous.map(item => item === pending ? { ...item,
+          routineDraft: { ...draft, operationId, outcomeUnknown: !definiteFailure },
+          text: definiteFailure ? `${item.text}\n${typeof data?.error === "string" ? data.error : "Routine save was rejected. Request a fresh draft before trying again."}` : item.text,
+        } : item));
+        return false;
+      }
+      if (!routineCreationReceipt(draft, data)) {
+        setMessages(previous => previous.map(item => item === pending ? { ...item,
+          routineDraft: { ...draft, operationId, outcomeUnknown: true },
+          text: `${item.text}\nRoutine save status is unknown. Check status before retrying.`,
+        } : item));
+        return false;
+      }
+      setMessages(previous => previous.map(item => item === pending
+        ? { ...item, routineDraft: { ...draft, operationId, saved: true, outcomeUnknown: false }, text: `${item.text}\nSaved routine “${draft.name}”.` } : item));
       return true;
     } catch (error) {
-      setMessages(previous => [...previous, { role: "assistant", text: error instanceof Error ? error.message : "Could not save this routine." }]);
+      if (!controller.signal.aborted) setMessages(previous => previous.map(item => item === pending ? { ...item,
+        routineDraft: { ...draft, operationId, outcomeUnknown: true },
+        text: `${item.text}\n${error instanceof Error ? error.message : "Routine save outcome is unknown. Check status before retrying."}`,
+      } : item));
       return false;
     } finally {
-      setSavingRoutine(null);
+      if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); }
     }
+  };
+  const saveAvailabilityFromAssistant = async (message: Message) => {
+    const proposal = message.availabilityDays;
+    if (!proposal || proposal.status || savingRoutine || routineUpdateRequest.current) return;
+    if (!window.confirm("Save the reviewed weekday availability changes? Other weekdays and date overrides will remain as shown in the saved profile.")) return;
+    const pending: Message = { ...message, availabilityDays: { ...proposal, status: "unknown", error: "Check Assistant settings before trying again." } };
+    let next: ChatSession[];
+    try {
+      next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+    } catch {
+      setChatNotice("Could not save this action on this device. Availability was not changed.");
+      return;
+    }
+    sessionsRef.current = next;
+    setSessionsState(next);
+    const controller = new AbortController(); routineUpdateRequest.current = controller; setSavingRoutine("availability");
+    const update = (status: "saved" | "unknown" | "failed", error?: string) => {
+      if (!controller.signal.aborted) setMessages(previous => previous.map(item => item === pending ? { ...item, availabilityDays: { ...proposal, status, error } } : item));
+    };
+    try {
+      const response = await fetch("/api/assistant/availability", { method: "PUT", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
+        body: JSON.stringify({ profile: proposal.profile, expectedProfile: proposal.previousProfile, days: proposal.days, windows: proposal.windows, confirmed: true }) });
+      const data = jsonObject(await response.json().catch(() => null));
+      if (controller.signal.aborted) return;
+      const saved = validateWeeklyAvailabilityProfile(data?.profile);
+      if (response.ok && saved && sameJsonValue(saved, proposal.profile)) update("saved");
+      else update(response.ok || response.status >= 500 ? "unknown" : "failed", typeof data?.error === "string" ? data.error.slice(0, 500) : "Availability save was not confirmed. Check Assistant settings before further action.");
+    } catch { update("unknown", "Save outcome unknown. Check Assistant settings; this request was not repeated."); }
+    finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); } }
+  };
+  const saveAvailabilityProfileUpdate = async (message: Message, checkOnly = false) => {
+    const proposal = message.availabilityProfileUpdate;
+    if (!proposal || routineUpdateRequest.current || savingRoutine || proposal.status === "saved" || proposal.status === "stale") return;
+    if (!checkOnly && proposal.status === "unknown") return;
+    if (!checkOnly && !window.confirm("Save the reviewed timezone or date-override changes? The complete weekly availability profile is shown above.")) return;
+    let pending = message;
+    if (!checkOnly) {
+      pending = { ...message, availabilityProfileUpdate: { ...proposal, status: "unknown", error: "Check Assistant settings before trying again." } };
+      try {
+        const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+        sessionsRef.current = next; setSessionsState(next);
+      } catch { setChatNotice("Could not save this action on this device. Availability was not changed."); return; }
+    }
+    const controller = new AbortController(); routineUpdateRequest.current = controller; setSavingRoutine("availability-profile");
+    const update = (status: NonNullable<Message["availabilityProfileUpdate"]>["status"], error?: string) => {
+      if (!controller.signal.aborted) setMessages(previous => previous.map(item => item === pending
+        ? { ...item, availabilityProfileUpdate: { ...proposal, status, error } } : item));
+    };
+    try {
+      const response = await fetch(checkOnly ? "/api/assistant/availability" : "/api/assistant/availability", {
+        method: checkOnly ? "GET" : "PUT", cache: "no-store", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
+        ...(!checkOnly ? { body: JSON.stringify({ updateMode: "full-profile", expectedProfile: proposal.expectedProfile,
+          profile: proposal.proposedProfile, confirmed: true }) } : {}),
+      });
+      const data = jsonObject(await response.json().catch(() => null));
+      if (controller.signal.aborted) return;
+      const saved = data?.profile === null ? null : validateWeeklyAvailabilityProfile(data?.profile);
+      if (!response.ok) {
+        const status = response.status === 409 ? "stale" : checkOnly || response.status >= 500 ? "unknown" : "failed";
+        update(status, typeof data?.error === "string" ? data.error.slice(0, 500) : "Availability update could not be confirmed.");
+      } else if (sameJsonValue(saved, proposal.proposedProfile)) {
+        update("saved");
+        window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["AssistantSettings"] } }));
+      } else if (checkOnly && sameJsonValue(saved, proposal.expectedProfile)) {
+        update("preview", "The saved profile still matches the original version. Review and confirm again to save.");
+      } else update("stale", "Availability changed since this preview. Request a fresh proposal before saving.");
+    } catch {
+      update("unknown", "Save outcome unknown. Check Assistant settings before retrying; the request was not repeated.");
+    } finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); } }
+  };
+  const leaveFamFromAssistant = async (message: Message) => {
+    const proposal = message.famLeave;
+    if (!proposal || proposal.status || savingRoutine || routineUpdateRequest.current) return;
+    if (!window.confirm(`Leave “${proposal.famName}”? You will need a new invitation to rejoin.`)) return;
+    const pending: Message = { ...message, famLeave: { ...proposal, status: "unknown", error: "Check the Fam screen before trying again." } };
+    try {
+      const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+      sessionsRef.current = next; setSessionsState(next);
+    } catch {
+      setChatNotice("Could not save this action on this device. Nothing was sent.");
+      return;
+    }
+    const controller = new AbortController();
+    routineUpdateRequest.current = controller;
+    setSavingRoutine(proposal.famId);
+    const update = (status: "left" | "unknown" | "failed", error?: string) => {
+      if (!controller.signal.aborted) setMessages(previous => previous.map(item => item === pending ? { ...item, famLeave: { ...proposal, status, error } } : item));
+    };
+    try {
+      const response = await fetch(`/api/fam/${encodeURIComponent(proposal.famId)}/leave`, { method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId }, body: "{}" });
+      const data = jsonObject(await response.json().catch(() => null));
+      if (controller.signal.aborted) return;
+      if (response.ok && data?.success === true) {
+        update("left");
+        window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["Fam", "FamMembership"] } }));
+      } else update(response.status >= 500 || response.ok ? "unknown" : "failed",
+        typeof data?.error === "string" ? data.error.slice(0, 500) : "The server did not confirm membership removal.");
+    } catch { update("unknown"); }
+    finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); } }
+  };
+  const createFamFromAssistant = async (message: Message) => {
+    const proposal = message.famCreate;
+    if (!proposal || proposal.status || savingRoutine || routineUpdateRequest.current) return;
+    if (!window.confirm(`Create “${proposal.name}” for ${proposal.expectedCost} coins?`)) return;
+    const pending: Message = { ...message, famCreate: { ...proposal, status: "unknown", error: "Check the Fam screen before trying again." } };
+    try {
+      const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+      sessionsRef.current = next; setSessionsState(next);
+    } catch {
+      setChatNotice("Could not save this action on this device. Nothing was sent.");
+      return;
+    }
+    const controller = new AbortController();
+    routineUpdateRequest.current = controller;
+    setSavingRoutine(proposal.name);
+    const update = (status: "created" | "unknown" | "failed", error?: string) => {
+      if (!controller.signal.aborted) setMessages(previous => previous.map(item => item === pending ? { ...item, famCreate: { ...proposal, status, error } } : item));
+    };
+    try {
+      const response = await fetch("/api/fam/create", { method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId }, body: JSON.stringify({ name: proposal.name, description: proposal.description, icon: proposal.icon, expectedCost: proposal.expectedCost }) });
+      const data = jsonObject(await response.json().catch(() => null));
+      if (controller.signal.aborted) return;
+      if (response.ok && data?.success === true && data.costPaid === proposal.expectedCost &&
+          typeof jsonObject(data.fam)?.id === "string" && jsonObject(data.fam)?.name === proposal.name) {
+        update("created");
+        window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["Fam", "FamMembership"] } }));
+      } else update(response.status >= 500 || response.ok ? "unknown" : "failed",
+        typeof data?.error === "string" ? data.error.slice(0, 500) : "The server did not confirm membership removal.");
+    } catch { update("unknown"); }
+    finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); } }
+  };
+  const deleteFamFromAssistant = async (message: Message) => {
+    const proposal = message.famDelete;
+    if (!proposal || proposal.status || savingRoutine || routineUpdateRequest.current) return;
+    if (!window.confirm(`Permanently delete “${proposal.famName}” and its shared Fam data? This cannot be undone.`)) return;
+    const pending: Message = { ...message, famDelete: { ...proposal, status: "unknown", error: "Check the Fam screen before trying again." } };
+    try {
+      const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+      sessionsRef.current = next; setSessionsState(next);
+    } catch {
+      setChatNotice("Could not save this action on this device. Nothing was sent.");
+      return;
+    }
+    const controller = new AbortController();
+    routineUpdateRequest.current = controller;
+    setSavingRoutine(proposal.famId);
+    const update = (status: "deleted" | "unknown" | "failed", error?: string) => {
+      if (!controller.signal.aborted) setMessages(previous => previous.map(item => item === pending ? { ...item, famDelete: { ...proposal, status, error } } : item));
+    };
+    try {
+      const response = await fetch(`/api/fam/${encodeURIComponent(proposal.famId)}/delete`, { method: "DELETE", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId }, body: "{}" });
+      const data = jsonObject(await response.json().catch(() => null));
+      if (controller.signal.aborted) return;
+      if (response.ok && data?.success === true) {
+        update("deleted");
+        window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["Fam", "FamMembership"] } }));
+      } else update(response.status >= 500 || response.ok ? "unknown" : "failed",
+        typeof data?.error === "string" ? data.error.slice(0, 500) : "The server did not confirm membership removal.");
+    } catch { update("unknown"); }
+    finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); } }
+  };
+  const respondFamInvitationFromAssistant = async (message: Message) => {
+    const proposal = message.famInvitationResponse;
+    if (!proposal || proposal.status || savingRoutine || routineUpdateRequest.current) return;
+    if (!window.confirm(`${proposal.action === "accept" ? "Accept" : "Decline"} the invitation to “${proposal.famName}”?`)) return;
+    const pending: Message = { ...message, famInvitationResponse: { ...proposal, status: "unknown", error: "Check the Fam screen before trying again." } };
+    try {
+      const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+      sessionsRef.current = next; setSessionsState(next);
+    } catch {
+      setChatNotice("Could not save this action on this device. Nothing was sent.");
+      return;
+    }
+    const controller = new AbortController();
+    routineUpdateRequest.current = controller;
+    setSavingRoutine(proposal.famId);
+    const update = (status: "confirmed" | "unknown" | "failed", error?: string) => {
+      if (!controller.signal.aborted) setMessages(previous => previous.map(item => item === pending ? { ...item, famInvitationResponse: { ...proposal, status, error } } : item));
+    };
+    try {
+      const response = await fetch("/api/fam/invite/respond", { method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId }, body: JSON.stringify({ inviteId: proposal.inviteId, action: proposal.action }) });
+      const data = jsonObject(await response.json().catch(() => null));
+      if (controller.signal.aborted) return;
+      if (response.ok && data?.success === true) {
+        update("confirmed");
+        window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["Fam", "FamMembership"] } }));
+      } else update(response.status >= 500 || response.ok ? "unknown" : "failed",
+        typeof data?.error === "string" ? data.error.slice(0, 500) : "The server did not confirm membership removal.");
+    } catch { update("unknown"); }
+    finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); } }
+  };
+  const removeFamMemberFromAssistant = async (message: Message) => {
+    const proposal = message.famMemberRemoval;
+    if (!proposal || proposal.status || savingRoutine || routineUpdateRequest.current) return;
+    if (!window.confirm(`Remove ${proposal.memberName} from “${proposal.famName}”? They will need a new invitation to rejoin.`)) return;
+    const pending: Message = { ...message, famMemberRemoval: { ...proposal, status: "unknown", error: "Check the Fam screen before trying again." } };
+    try {
+      const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+      sessionsRef.current = next; setSessionsState(next);
+    } catch {
+      setChatNotice("Could not save this action on this device. Nothing was sent.");
+      return;
+    }
+    const controller = new AbortController();
+    routineUpdateRequest.current = controller;
+    setSavingRoutine(proposal.famId);
+    const update = (status: "removed" | "unknown" | "failed", error?: string) => {
+      if (!controller.signal.aborted) setMessages(previous => previous.map(item => item === pending ? { ...item, famMemberRemoval: { ...proposal, status, error } } : item));
+    };
+    try {
+      const response = await fetch(`/api/fam/${encodeURIComponent(proposal.famId)}/kick`, { method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId }, body: JSON.stringify({ userId: proposal.memberId }) });
+      const data = jsonObject(await response.json().catch(() => null));
+      if (controller.signal.aborted) return;
+      if (response.ok && data?.success === true) {
+        update("removed");
+        window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["Fam", "FamMembership"] } }));
+      } else update(response.status >= 500 || response.ok ? "unknown" : "failed",
+        typeof data?.error === "string" ? data.error.slice(0, 500) : "The server did not confirm membership removal.");
+    } catch { update("unknown"); }
+    finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); } }
   };
   const sendFamInvite = async (message: Message) => {
     const proposal = message.famInvite;
@@ -583,13 +953,22 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   const runRoutine = async (message: Message) => {
     const proposal = message.routineRun;
     if (!proposal || proposal.status === "COMPLETED" || runningRoutine) return;
+    if (proposal.status === "WAITING_DEVICE" && proposal.runId &&
+        !window.confirm("Continue the pending device action for this routine?")) return;
     const requestId = proposal.requestId ?? crypto.randomUUID();
     const runKey = `${proposal.id}:${requestId}`;
+    const pending: Message = { ...message, routineRun: { ...proposal, requestId, error: "Check this run before starting another." } };
+    try {
+      const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+      sessionsRef.current = next; setSessionsState(next);
+    } catch {
+      setChatNotice("Could not save this run on this device. Nothing was sent.");
+      return;
+    }
     setRunningRoutine(runKey);
-    setMessages(previous => previous.map(item => item === message
-      ? { ...item, routineRun: { ...proposal, requestId, error: undefined } } : item));
     try {
       const data = await runRoutineWithDeviceActions(userId, proposal.id, { confirmed: true, expectedVersion: proposal.version, requestId,
+          ...(proposal.requestId && !proposal.runId ? { checkOnly: true } : {}),
           ...(proposal.runId && ["FAILED", "PARTIALLY_COMMITTED", "AWAITING_APPROVAL"].includes(proposal.status ?? "")
             ? { resumeRunId: proposal.runId, resumeConfirmed: true } : {}) });
       const status = data.status;
@@ -607,6 +986,237 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       setMessages(previous => previous.map(item => item === message || (item.routineRun?.id === proposal.id && item.routineRun.requestId === requestId)
         ? { ...item, routineRun: { ...proposal, requestId, error: error instanceof Error ? error.message : "Routine run status is unknown. Retry to reconcile." } } : item));
     } finally { setRunningRoutine(null); }
+  };
+  const deleteRoutineFromAssistant = async (message: Message, checkOnly = false) => {
+    const proposal = message.routineDelete;
+    if (!proposal || routineUpdateRequest.current || deletingRoutine || proposal.status === "deleted" || proposal.status === "stale") return;
+    if (!checkOnly && !window.confirm(`Delete “${proposal.name}”? Its saved run history will remain.`)) return;
+    let pending = message;
+    if (!checkOnly) {
+      pending = { ...message, routineDelete: { ...proposal, status: "unknown", error: "Check status before trying again." } };
+      try {
+        const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+        sessionsRef.current = next; setSessionsState(next);
+      } catch {
+        setChatNotice("Could not save this action on this device. Nothing was sent.");
+        return;
+      }
+    }
+    const controller = new AbortController(); routineUpdateRequest.current = controller;
+    setDeletingRoutine(proposal.id);
+    try {
+      const response = await fetch(checkOnly ? `/api/assistant/routines?id=${encodeURIComponent(proposal.id)}` : "/api/assistant/routines", { method: checkOnly ? "GET" : "DELETE", cache: "no-store", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
+        ...(!checkOnly ? { body: JSON.stringify({ id: proposal.id, expectedVersion: proposal.version, confirmed: true }) } : {}) });
+      const data = await response.json().catch(() => null);
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        const error = typeof data?.error === "string" ? data.error : "The routine deletion could not be confirmed.";
+        const deleteStatus = response.status === 409 || response.status === 404 ? "stale" : response.status >= 500 ? "unknown" : "failed";
+        setMessages(previous => previous.map(item => item === pending ? { ...item,
+          routineDelete: { ...proposal, status: deleteStatus, error },
+          text: `${item.text}\n${deleteStatus === "unknown" ? "The server could not confirm whether deletion applied. Check the routine status before retrying." : error}` } : item));
+        return;
+      }
+      const payload = jsonObject(data);
+      if (!checkOnly) {
+        if (payload?.deleted !== true) throw new Error("The server did not return a deletion receipt. Check status before retrying.");
+        setMessages(previous => previous.map(item => item === pending ? { ...item,
+          routineDelete: { ...proposal, status: "deleted", error: undefined },
+          text: `${item.text}\nRemoved “${proposal.name}”. Its saved run history was retained.` } : item));
+        window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["AssistantRoutine"] } }));
+        return;
+      }
+      const status = routineDeletionStatus(payload, proposal);
+      if (status === "unknown") throw new Error("The routine status could not be verified. Check again before retrying.");
+      if (status === "absent") {
+        setMessages(previous => previous.map(item => item === pending ? { ...item,
+          routineDelete: { ...proposal, status: "absent", error: undefined },
+          text: `${item.text}\nThe routine is no longer active in this account; this request did not confirm its deletion.` } : item));
+      } else if (status === "unchanged") {
+        setMessages(previous => previous.map(item => item === pending ? { ...item,
+          routineDelete: { ...proposal, status: "preview", error: undefined },
+          text: `${item.text}\nThe routine is still active. Review the current version and confirm deletion again if you still want to remove it.` } : item));
+      } else {
+        setMessages(previous => previous.map(item => item === pending ? { ...item,
+          routineDelete: { ...proposal, status: "stale", error: "The routine changed since this preview. Ask me to prepare a fresh deletion preview." },
+          text: `${item.text}\nThe routine changed since this preview. Ask me to prepare a fresh deletion preview.` } : item));
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setMessages(previous => previous.map(item => item === pending ? { ...item,
+        routineDelete: { ...proposal, status: checkOnly ? "unknown" : "unknown", error: error instanceof Error ? error.message : "Deletion outcome is unknown. Check status before retrying." },
+        text: `${item.text}\nDeletion outcome is unknown. Check status before retrying; it was not automatically repeated.` } : item));
+    } finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setDeletingRoutine(null); } }
+  };
+  const deleteProactiveRuleFromAssistant = async (message: Message, checkOnly = false) => {
+    const proposal = message.proactiveRuleDelete;
+    if (!proposal || routineUpdateRequest.current || deletingRule || proposal.status === "deleted" || proposal.status === "stale") return;
+    if (!checkOnly && !window.confirm(`Delete notification rule “${proposal.name}”? Its event history will remain.`)) return;
+    let pending = message;
+    if (!checkOnly) {
+      pending = { ...message, proactiveRuleDelete: { ...proposal, status: "unknown", error: "Check status before trying again." } };
+      try {
+        const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+        sessionsRef.current = next; setSessionsState(next);
+      } catch {
+        setChatNotice("Could not save this action on this device. Nothing was sent.");
+        return;
+      }
+    }
+    const controller = new AbortController(); routineUpdateRequest.current = controller;
+    setDeletingRule(proposal.id);
+    try {
+      const response = await fetch("/api/assistant/rules", { method: checkOnly ? "GET" : "DELETE", cache: "no-store", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
+        ...(!checkOnly ? { body: JSON.stringify({ id: proposal.id, expectedVersion: proposal.version, confirmed: true }) } : {}) });
+      const data = await response.json().catch(() => null);
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        const error = typeof data?.error === "string" ? data.error : "Notification rule deletion could not be confirmed.";
+        const status = response.status === 409 || response.status === 404 ? "stale" : response.status >= 500 ? "unknown" : "failed";
+        setMessages(previous => previous.map(item => item === pending ? { ...item,
+          proactiveRuleDelete: { ...proposal, status, error },
+          text: `${item.text}\n${status === "unknown" ? "The server could not confirm whether removal applied. Check rule status before retrying." : error}` } : item));
+        return;
+      }
+      if (!checkOnly) {
+        if (jsonObject(data)?.deleted !== true) throw new Error("The server did not return a deletion receipt. Check status before retrying.");
+        setMessages(previous => previous.map(item => item === pending ? { ...item,
+          proactiveRuleDelete: { ...proposal, status: "deleted", error: undefined },
+          text: `${item.text}\nRemoved notification rule “${proposal.name}”. Its event history was retained.` } : item));
+        window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["AssistantRule"] } }));
+        return;
+      }
+      const rules = jsonObject(data)?.rules;
+      if (!Array.isArray(rules)) throw new Error("Notification rule status could not be verified.");
+      const current = rules.map(jsonObject).find(row => row?.id === proposal.id);
+      const status = !current ? "absent" : current.version === proposal.version ? "preview" : "stale";
+      const text = status === "absent" ? "The notification rule is no longer active in this account; this request did not confirm its deletion."
+        : status === "preview" ? "The notification rule is still active. Review and confirm removal again if you still want to delete it."
+          : "The notification rule changed since this preview. Ask me to prepare a fresh deletion preview.";
+      setMessages(previous => previous.map(item => item === pending ? { ...item,
+        proactiveRuleDelete: { ...proposal, status, error: status === "stale" ? text : undefined }, text: `${item.text}\n${text}` } : item));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setMessages(previous => previous.map(item => item === pending ? { ...item,
+        proactiveRuleDelete: { ...proposal, status: "unknown", error: error instanceof Error ? error.message : "Deletion outcome is unknown. Check status before retrying." },
+        text: `${item.text}\nDeletion outcome is unknown. Check status before retrying; it was not automatically repeated.` } : item));
+    } finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setDeletingRule(null); } }
+  };
+  const saveProactiveRuleUpdate = async (message: Message, checkOnly = false) => {
+    const proposal = message.proactiveRuleUpdate;
+    if (!proposal || routineUpdateRequest.current || savingRoutine || proposal.status === "saved" || proposal.status === "stale") return;
+    if (!checkOnly && (proposal.status === "unknown" || !window.confirm(`Save the reviewed changes to “${proposal.name}”?`))) return;
+    let pending = message;
+    if (!checkOnly) {
+      pending = { ...message, proactiveRuleUpdate: { ...proposal, status: "unknown", error: "Check status before trying again." } };
+      try {
+        const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+        sessionsRef.current = next; setSessionsState(next);
+      } catch { setChatNotice("Could not save this action on this device. Nothing was sent."); return; }
+    }
+    const controller = new AbortController(); routineUpdateRequest.current = controller;
+    setSavingRoutine(proposal.id);
+    const update = (status: ProactiveRuleUpdateProposal["status"], error?: string) => {
+      if (!controller.signal.aborted) setMessages(previous => previous.map(item => item === pending
+        ? { ...item, proactiveRuleUpdate: { ...proposal, status, error } } : item));
+    };
+    try {
+      const response = await fetch(checkOnly ? `/api/assistant/rules?id=${encodeURIComponent(proposal.id)}` : "/api/assistant/rules", {
+        method: checkOnly ? "GET" : "PUT", cache: "no-store", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
+        ...(!checkOnly ? { body: JSON.stringify({ id: proposal.id, expectedVersion: proposal.version,
+          definition: proposal.proposed, confirmed: true }) } : {}),
+      });
+      const data = jsonObject(await response.json().catch(() => null));
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        const status = response.status === 404 || response.status === 409 ? "stale" : response.status >= 500 || checkOnly ? "unknown" : "failed";
+        update(status, typeof data?.error === "string" ? data.error : "The rule change could not be confirmed.");
+        return;
+      }
+      if (checkOnly && data?.rule === null) {
+        update("stale", "The notification rule is no longer active. Request a fresh preview before saving.");
+        return;
+      }
+      const row = jsonObject(data?.rule);
+      if (!row) { update(checkOnly ? "unknown" : "unknown", "The saved rule could not be verified. Check status before retrying."); return; }
+      const actual: AssistantRuleDefinition = { name: String(row.name ?? ""), triggerType: row.triggerType as AssistantRuleDefinition["triggerType"],
+        notificationTitle: String(row.notificationTitle ?? ""), notificationBody: String(row.notificationBody ?? ""), timeZone: String(row.timeZone ?? ""),
+        triggerTime: typeof row.triggerTime === "string" ? row.triggerTime : null,
+        weekdays: Array.isArray(row.weekdays) ? row.weekdays.map(Number) : [],
+        quietHoursStart: typeof row.quietHoursStart === "string" ? row.quietHoursStart : null,
+        quietHoursEnd: typeof row.quietHoursEnd === "string" ? row.quietHoursEnd : null,
+        maxPerDay: Number(row.maxPerDay), expiresAt: typeof row.expiresAt === "string" ? new Date(row.expiresAt).toISOString() : null };
+      const same = JSON.stringify(actual) === JSON.stringify(proposal.proposed);
+      if (Number(row.version) === proposal.version + 1 && same) {
+        update("saved");
+        window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["AssistantRule"] } }));
+      } else if (Number(row.version) === proposal.version && !checkOnly) {
+        update("unknown", "The server returned the old rule version. Check status before retrying.");
+      } else if (Number(row.version) === proposal.version && checkOnly) {
+        update("preview", "The original rule is still active. Review and confirm again to save.");
+      } else update("stale", "The rule changed since this preview. Request a fresh preview before saving.");
+    } catch {
+      update("unknown", "The outcome is unknown. Check status before retrying; the change was not automatically repeated.");
+    } finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); } }
+  };
+  const saveProactiveRuleCreate = async (message: Message, checkOnly = false) => {
+    const proposal = message.proactiveRuleCreate;
+    if (!proposal || routineUpdateRequest.current || savingRoutine || proposal.status === "saved" || proposal.status === "failed") return;
+    if (checkOnly && !proposal.operationId) return;
+    if (!checkOnly && (proposal.status === "unknown" || !window.confirm(`Save notification rule “${proposal.definition.name}”?`))) return;
+    const operationId = proposal.operationId ?? crypto.randomUUID();
+    let pending = message;
+    if (!checkOnly) {
+      pending = { ...message, proactiveRuleCreate: { ...proposal, operationId, status: "unknown", error: "Check save status before trying again." } };
+      try {
+        const next = persistPendingChatMessage(localStorage, storageKey, sessionsRef.current, sessionId, message, pending);
+        sessionsRef.current = next; setSessionsState(next);
+      } catch { setChatNotice("Could not save this action on this device. Nothing was sent."); return; }
+    }
+    const controller = new AbortController(); routineUpdateRequest.current = controller;
+    setSavingRoutine(operationId);
+    const update = (status: ProactiveRuleCreateProposal["status"], error?: string, savedName?: string) => {
+      if (!controller.signal.aborted) setMessages(previous => previous.map(item => item === pending ? { ...item,
+        proactiveRuleCreate: { ...proposal, operationId, status, error },
+        ...(savedName ? { text: `${item.text}\nSaved notification rule “${savedName}”. Android scheduling and notification delivery are not confirmed.` } : {}),
+      } : item));
+    };
+    try {
+      const response = await fetch("/api/assistant/rules", { method: "POST", cache: "no-store", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
+        body: JSON.stringify({ definition: proposal.definition, confirmed: true, operationId, requestId: message.requestId ?? operationId }),
+      });
+      const data = jsonObject(await response.json().catch(() => null));
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        update(response.status >= 500 ? "unknown" : "failed", typeof data?.error === "string" ? data.error : "The rule save could not be confirmed.");
+        return;
+      }
+      const row = jsonObject(data?.rule);
+      if (!row || typeof row.id !== "string" || !row.id || !Number.isSafeInteger(row.version) || Number(row.version) < 1) {
+        update("unknown", "The saved rule receipt was incomplete. Check save status before retrying.");
+        return;
+      }
+      const actual: AssistantRuleDefinition = { name: String(row.name ?? ""), triggerType: row.triggerType as AssistantRuleDefinition["triggerType"],
+        notificationTitle: String(row.notificationTitle ?? ""), notificationBody: String(row.notificationBody ?? ""), timeZone: String(row.timeZone ?? ""),
+        triggerTime: typeof row.triggerTime === "string" ? row.triggerTime : null,
+        weekdays: Array.isArray(row.weekdays) ? row.weekdays.map(Number) : [],
+        quietHoursStart: typeof row.quietHoursStart === "string" ? row.quietHoursStart : null,
+        quietHoursEnd: typeof row.quietHoursEnd === "string" ? row.quietHoursEnd : null,
+        maxPerDay: Number(row.maxPerDay),
+        expiresAt: typeof row.expiresAt === "string" && Number.isFinite(Date.parse(row.expiresAt)) ? new Date(row.expiresAt).toISOString() : null };
+      if (JSON.stringify(actual) !== JSON.stringify(proposal.definition)) {
+        update("unknown", "The server receipt did not match the proposed rule. Check save status before retrying.");
+        return;
+      }
+      update("saved", undefined, proposal.definition.name);
+      window.dispatchEvent(new CustomEvent("karma:shared-state-invalidated", { detail: { kinds: ["AssistantRule"] } }));
+    } catch {
+      update("unknown", "The outcome is unknown. Check save status before retrying; Karma will reuse the same idempotency key.");
+    } finally { if (routineUpdateRequest.current === controller) { routineUpdateRequest.current = null; setSavingRoutine(null); } }
   };
   const checkWorkflowStatus = async (message: Message) => {
     if (!message.requestId) return;
@@ -927,6 +1537,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     return sessions[0].id;
   });
   const activeSessionRef = useRef(sessionId);
+  const reminderCancelBusy = useRef(false);
   const setSessionId = useCallback((id: string) => {
     activeSessionRef.current = id;
     setSessionIdState(id);
@@ -954,6 +1565,28 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   const setMessages = useCallback((update: Message[] | ((previous: Message[]) => Message[])) => {
     setSessions(previous => updateLocalChatMessages(previous, sessionId, update));
   }, [sessionId, setSessions]);
+  useEffect(() => {
+    const resumed = (event: Event) => {
+      const detail = (event as CustomEvent<{ requestId?: unknown; status?: unknown; text?: unknown }>).detail;
+      const requestId = detail?.requestId;
+      const status = detail?.status;
+      const text = detail?.text;
+      if (typeof requestId !== "string" || typeof status !== "string" || typeof text !== "string") return;
+      setSessions(previous => previous.map(session => {
+        let changed = false;
+        const nextMessages = session.messages.map(message => {
+          if (message.requestId !== requestId) return message;
+          const marker = "\n\nFocus workflow result: ";
+          const base = message.text.includes(marker) ? message.text.slice(0, message.text.indexOf(marker)) : message.text;
+          changed = true;
+          return { ...message, workflowStatus: status, text: `${base}${marker}${text}` };
+        });
+        return changed ? { ...session, messages: nextMessages, updatedAt: new Date().toISOString() } : session;
+      }));
+    };
+    window.addEventListener("karma:assistant-focus-workflow-resumed", resumed);
+    return () => window.removeEventListener("karma:assistant-focus-workflow-resumed", resumed);
+  }, [setSessions]);
   const previousSessionId = useRef(sessionId);
   useEffect(() => {
     if (previousSessionId.current === sessionId) return;
@@ -1845,11 +2478,57 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     }
   }
 
-  async function cancelReminderFromRequest(title: string | null, spoken: boolean) {
+  async function cancelReminderWithOutbox(input: {
+    reminderId: string; deviceId: string; notificationIds: number[]; scheduledAt: string; repeatDays: string | null;
+  }, isCurrent: () => boolean): Promise<{ deviceCancelled: boolean; serverCancelled: boolean; localOnly: boolean | null; requiresRefresh?: boolean; error?: string }> {
+    if (!isCurrent()) return { deviceCancelled: false, serverCancelled: false, localOnly: false, error: "The active account changed. Refresh reminders before retrying." };
+    const queued = await enqueueReminderCancellation(userId, input);
+    if (!isCurrent()) return { deviceCancelled: false, serverCancelled: false, localOnly: false, error: "The active account changed. The saved cancellation will wait for that account to return." };
+    let deviceCancelled = queued.reminderLocalState === "confirmed";
+    if (!deviceCancelled) deviceCancelled = await cancelDeviceReminder({ accountId: userId, ...input }, { current: isCurrent });
+    if (deviceCancelled && queued.reminderLocalState !== "confirmed" && isCurrent()) {
+      try { await confirmReminderCancellationDeviceState(userId, queued.clientMutationId); } catch { /* The durable pending row will recheck the native notification before server sync. */ }
+    }
+    if (!isCurrent()) return { deviceCancelled, serverCancelled: false, localOnly: false, error: "The active account changed. Server confirmation remains queued for the matching account." };
+    let status;
+    try { status = await synchronizeNow(userId, true); }
+    catch { /* Reconcile only against explicit evidence below; a failed sync is not a receipt. */ }
+    if (!isCurrent()) return { deviceCancelled, serverCancelled: false, localOnly: null, error: "The active account changed during synchronization." };
+    const outcome = jsonObject(status?.applied?.[queued.clientMutationId]);
+    if (outcome?.cancelled === true) return { deviceCancelled: true, serverCancelled: true,
+      localOnly: typeof outcome.localOnly === "boolean" ? outcome.localOnly : null };
+    const conflict = status?.conflicts.find(row => row.clientMutationId === queued.clientMutationId);
+    if (conflict) return { deviceCancelled: deviceCancelled || conflict.reminderLocalState === "confirmed", serverCancelled: false, localOnly: null,
+      requiresRefresh: true, error: conflict.lastError ?? "The reminder schedule changed. Refresh before trying again." };
+    // Another sync may have completed or discarded this row, or the local DB may
+    // be unavailable. Its absence is not evidence of an acknowledged cancellation.
+    const remaining = await getOutbox(userId).catch(() => null);
+    if (!isCurrent()) return { deviceCancelled, serverCancelled: false, localOnly: null, error: "The active account changed during synchronization." };
+    const queuedRow = remaining?.find(row => row.clientMutationId === queued.clientMutationId);
+    if (!queuedRow) return { deviceCancelled, serverCancelled: false, localOnly: null, requiresRefresh: true,
+      error: "Server cancellation could not be verified. Refresh reminders to check the saved schedule before retrying." };
+    deviceCancelled ||= queuedRow.reminderLocalState === "confirmed";
+    if (queuedRow.rejected) return { deviceCancelled, serverCancelled: false, localOnly: null, requiresRefresh: true,
+      error: queuedRow.lastError ?? "The reminder schedule changed. Refresh before trying again." };
+    return { deviceCancelled, serverCancelled: false, localOnly: null,
+      error: deviceCancelled ? "The notification is cancelled on this device; server confirmation is queued until synchronization succeeds."
+        : "Cancellation could not be confirmed on this device; it remains queued for a safe ownership check." };
+  }
+
+  async function cancelReminderFromRequest(title: string | null, spoken: boolean, preview?: ReminderCancelPreview) {
+    if (reminderCancelBusy.current) return;
+    const accountAtStart = getActiveOfflineUserId();
+    const epoch = getOfflineAccountEpoch();
+    const sameAccount = () => getActiveOfflineUserId() === accountAtStart && (!accountAtStart || accountAtStart === userId) &&
+      getOfflineAccountEpoch() === epoch;
+    const current = () => sameAccount() && activeSessionRef.current === sessionId;
+    if (!current() || (preview && (!supportsDeviceReminders() || accountAtStart !== userId))) return;
+    reminderCancelBusy.current = true;
     let localCancelled = false;
     try {
       const response = await fetch("/api/assistant/reminders", { headers: { "X-Karma-Account": userId }, cache: "no-store" });
       const data = jsonObject(await response.json().catch(() => null));
+      if (!current()) return;
       if (!response.ok || !Array.isArray(data?.reminders)) throw new Error("I couldn’t load your reminders, so nothing was cancelled.");
       const deviceId = supportsDeviceReminders() ? reminderDeviceId() : undefined;
       const reminders = data.reminders.flatMap(value => {
@@ -1866,8 +2545,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
           lastAction: typeof delivery?.lastAction === "string" ? delivery.lastAction : null,
           snoozedUntil: typeof delivery?.snoozedUntil === "string" ? delivery.snoozedUntil : null }];
       });
-      const normalizedTitle = (value: string) => value.normalize("NFKC").toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-      const candidates = title ? reminders.filter(item => normalizedTitle(item.title) === normalizedTitle(title)) : [];
+      const candidates = title ? reminders.filter(item => normalizedReminderTitle(item.title) === normalizedReminderTitle(title)) : [];
       if (!title) {
         const text = reminders.length ? `Which reminder should I cancel? ${reminders.map(item => `“${item.title}”`).join(", ")}.` : "You have no active reminders to cancel.";
         setMessages(previous => [...previous, { role: "assistant", text, reminderList: reminders }]);
@@ -1882,6 +2560,10 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         return;
       }
       const item = candidates[0];
+      if (preview && (data.reminders.length >= 100 || !matchesReminderCancelPreview(item, preview))) {
+        throw new Error("The reviewed reminder changed or could not be uniquely rechecked. Nothing was cancelled.");
+      }
+      if (!current()) return;
       if (!item.deviceId || !item.notificationIds?.length) {
         const text = supportsDeviceReminders() ? `“${item.title}” is not scheduled on this device, so I left it unchanged.`
           : "Reminder cancellation needs the Android device that owns its notification. Nothing was changed.";
@@ -1889,88 +2571,101 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         speakReply(text, spoken, false);
         return;
       }
-      const cancelled = await Promise.all(item.notificationIds.map(cancelDeviceReminder));
-      if (cancelled.some(ok => !ok)) throw new Error("I couldn’t confirm cancellation on this device. The saved reminder is unchanged.");
-      localCancelled = true;
-      const deleteResponse = await fetch(`/api/assistant/reminders/${encodeURIComponent(item.id)}`, {
-        method: "DELETE", headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
-        body: JSON.stringify({ deviceId: item.deviceId }),
-      });
-      const outcome = jsonObject(await deleteResponse.json().catch(() => null));
-      if (!deleteResponse.ok) throw new Error(typeof outcome?.error === "string" ? outcome.error : "The local notification was cancelled, but saved reminder state could not be updated.");
-      const text = outcome?.localOnly === true ? `Cancelled “${item.title}” on this device; it may still be scheduled on another device.` : `Cancelled “${item.title}” on this device.`;
-      setMessages(previous => [...previous, { role: "assistant", text, reminderList: reminders.map(row => row.id === item.id ? { ...row, cancelled: true, otherDevicesScheduled: outcome?.localOnly === true } : row) }]);
+      if (!current() || getActiveOfflineUserId() !== userId) return;
+      const outcome = await cancelReminderWithOutbox({ reminderId: item.id, deviceId: item.deviceId, notificationIds: item.notificationIds,
+        scheduledAt: item.scheduledAt, repeatDays: item.repeatDays }, sameAccount);
+      localCancelled = outcome.deviceCancelled;
+      if (!current()) return;
+      if (!outcome.serverCancelled) {
+        const text = outcome.error ?? "Reminder cancellation is queued for synchronization.";
+        setMessages(previous => [...previous, { role: "assistant", text, reminderList: reminders.map(row => row.id === item.id ? {
+          ...row, cancelled: false, cancellationRefreshRequired: outcome.requiresRefresh === true, deviceCancelled: outcome.deviceCancelled, otherDevicesScheduled: false,
+        } : row) }]);
+        speakReply(text, spoken, false);
+        return;
+      }
+      const text = outcome.localOnly === true ? `Cancelled “${item.title}” on this device; it may still be scheduled on another device.`
+        : outcome.localOnly === false ? `Cancelled “${item.title}” on this device.`
+          : `Cancelled “${item.title}” here; server state is confirmed, but another device’s schedule is unknown.`;
+      setMessages(previous => [...previous, { role: "assistant", text, reminderList: reminders.map(row => row.id === item.id ? { ...row, cancelled: true, otherDevicesScheduled: outcome.localOnly === true } : row) }]);
       speakReply(text, spoken, false);
     } catch (error) {
+      if (!current()) return;
       const detail = error instanceof Error ? error.message : "I couldn’t confirm reminder cancellation.";
       const text = localCancelled ? `The notification was cancelled on this device, but I couldn’t update the saved reminder: ${detail}` : detail;
       setMessages(previous => [...previous, { role: "assistant", text }]);
       speakReply(text, spoken, false);
-    }
+    } finally { reminderCancelBusy.current = false; }
   }
 
   async function cancelListedReminder(message: Message, item: NonNullable<Message["reminderList"]>[number]) {
-    if (!item.deviceId || !item.notificationId || item.cancelled) return;
+    if (!item.deviceId || !item.notificationId || item.cancelled || item.cancellationRefreshRequired || reminderCancelBusy.current) return;
+    const accountAtStart = getActiveOfflineUserId(), epoch = getOfflineAccountEpoch();
+    const sameAccount = () => accountAtStart === userId && getActiveOfflineUserId() === userId && getOfflineAccountEpoch() === epoch;
+    const current = () => sameAccount() && activeSessionRef.current === sessionId;
+    if (!current() || !supportsDeviceReminders()) return;
+    reminderCancelBusy.current = true;
     const ids = item.notificationIds?.length ? item.notificationIds : [item.notificationId];
-    const cancelled = await Promise.all(ids.map(cancelDeviceReminder));
-    if (cancelled.some(ok => !ok)) return;
     try {
-      const response = await fetch(`/api/assistant/reminders/${encodeURIComponent(item.id)}`, {
-        method: "DELETE", headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
-        body: JSON.stringify({ deviceId: item.deviceId }),
-      });
-      if (!response.ok) throw new Error("Cancelled on this device, but the saved schedule could not be updated.");
-      const result = jsonObject(await response.json().catch(() => null));
+      const result = await cancelReminderWithOutbox({ reminderId: item.id, deviceId: item.deviceId, notificationIds: ids,
+        scheduledAt: item.scheduledAt, repeatDays: item.repeatDays ?? null }, sameAccount);
+      if (!current()) return;
       setMessages(previous => previous.map(entry => entry === message ? {
-        ...entry, reminderList: entry.reminderList?.map(reminder => reminder.id === item.id ? {
-          ...reminder, cancelled: true, otherDevicesScheduled: result?.localOnly === true,
-        } : reminder),
+        ...entry, ...(!result.serverCancelled && result.error ? { text: `${entry.text}\n${result.error}` } : {}),
+        reminderList: entry.reminderList?.map(reminder => reminder.id === item.id ? result.serverCancelled ? {
+          ...reminder, cancelled: true, cancellationRefreshRequired: false, deviceCancelled: false, otherDevicesScheduled: result.localOnly === true,
+        } : { ...reminder, cancelled: false, cancellationRefreshRequired: result.requiresRefresh === true,
+          deviceCancelled: result.deviceCancelled } : reminder),
       } : entry));
     } catch (error) {
+      if (!current()) return;
       setMessages(previous => previous.map(entry => entry === message ? {
         ...entry, text: `${entry.text}\n${error instanceof Error ? error.message : "Could not update the saved reminder."}`,
-        reminderList: entry.reminderList?.map(reminder => reminder.id === item.id ? { ...reminder, deviceCancelled: true } : reminder),
+        reminderList: entry.reminderList?.map(reminder => reminder.id === item.id ? { ...reminder, deviceCancelled: reminder.deviceCancelled } : reminder),
       } : entry));
-    }
+    } finally { reminderCancelBusy.current = false; }
   }
 
   async function cancelReminderFromChat(message: Message) {
     const reminder = message.reminder;
-    if (!reminder || reminder.cancelled) return;
+    if (!reminder || reminder.cancelled || reminder.cancellationRefreshRequired || reminderCancelBusy.current) return;
+    const accountAtStart = getActiveOfflineUserId(), epoch = getOfflineAccountEpoch();
+    const sameAccount = () => accountAtStart === userId && getActiveOfflineUserId() === userId && getOfflineAccountEpoch() === epoch;
+    const current = () => sameAccount() && activeSessionRef.current === sessionId;
+    if (!current() || !supportsDeviceReminders()) return;
+    reminderCancelBusy.current = true;
     const ids = reminder.notificationIds?.length ? reminder.notificationIds : [reminder.notificationId];
-    const localResults = await Promise.all(ids.map(cancelDeviceReminder));
-    if (localResults.some(ok => !ok)) {
-      setMessages(previous => previous.map(item => item === message ? { ...item, text: `${item.text}\nCould not confirm cancellation on this device.` } : item));
-      return;
-    }
     try {
-      const response = await fetch(`/api/assistant/reminders/${encodeURIComponent(reminder.id)}`, {
-        method: "DELETE", headers: { "Content-Type": "application/json", "X-Karma-Account": userId },
-        body: JSON.stringify({ deviceId: reminder.deviceId }),
-      });
-      if (!response.ok) throw new Error("The notification was cancelled on this device, but its server state could not be updated.");
-      const result = jsonObject(await response.json().catch(() => null));
+      const result = await cancelReminderWithOutbox({ reminderId: reminder.id, deviceId: reminder.deviceId, notificationIds: ids,
+        scheduledAt: reminder.scheduledAt, repeatDays: reminder.repeatDays ?? null }, sameAccount);
+      if (!current()) return;
       setMessages(previous => previous.map(item => item === message ? {
-        ...item, text: `${item.text}\n${result?.localOnly === true ? "Cancelled on this device; another device still has it scheduled." : "Cancelled on this device."}`,
-        reminder: { ...reminder, cancelled: true, otherDevicesScheduled: result?.localOnly === true },
+        ...item,
+        text: `${item.text}\n${result.serverCancelled ? result.localOnly === true ? "Cancelled on this device; another device still has it scheduled."
+          : result.localOnly === false ? "Cancelled on this device." : "Cancellation is confirmed by the server; another device’s schedule is unknown."
+          : result.error ?? "Reminder cancellation is queued for synchronization."}`,
+        reminder: { ...reminder, cancelled: result.serverCancelled, cancellationRefreshRequired: result.requiresRefresh === true,
+          deviceCancelled: !result.serverCancelled && result.deviceCancelled,
+          otherDevicesScheduled: result.serverCancelled && result.localOnly === true },
       } : item));
     } catch (error) {
+      if (!current()) return;
       setMessages(previous => previous.map(item => item === message ? {
         ...item, text: `${item.text}\n${error instanceof Error ? error.message : "The server state could not be updated."}`,
-        reminder: { ...reminder, deviceCancelled: true },
+        reminder: { ...reminder, deviceCancelled: reminder.deviceCancelled },
       } : item));
-    }
+    } finally { reminderCancelBusy.current = false; }
   }
 
   async function sendMessage(text: string, spoken = false, buttonChoice?: TaskChoice,
-    importedDocument: ExtractedTimetableDocument | null = timetableDocument, speechConfidence?: number, notification = false) {
+    importedDocument: ExtractedTimetableDocument | null = timetableDocument, speechConfidence?: number, notification = false, sourceLanguageCode?: string) {
     cancelCloudLanguageRef.current?.();
     if (!text.trim() || busy.current || turnFeedback.current) return;
     const feedback = embedded && androidWake.supported() && (spoken || notification) ? { notification, announced: false } : null;
     const before = feedback ? sessionsRef.current.find(session => session.id === sessionId)?.messages ?? [] : [];
     if (feedback) turnFeedback.current = feedback;
     try {
-      await executeMessage(text, spoken, buttonChoice, importedDocument, speechConfidence, notification);
+      await executeMessage(text, spoken, buttonChoice, importedDocument, speechConfidence, notification, sourceLanguageCode);
     } finally {
       if (feedback && turnFeedback.current === feedback) {
         // Some existing approval/recovery branches write a result without calling speakReply.
@@ -1985,7 +2680,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
   }
 
   const executeMessage = async (text: string, spoken: boolean, buttonChoice?: TaskChoice,
-    importedDocument: ExtractedTimetableDocument | null = timetableDocument, speechConfidence?: number, notification = false) => {
+    importedDocument: ExtractedTimetableDocument | null = timetableDocument, speechConfidence?: number, notification = false, sourceLanguageCode?: string) => {
     const trimmed = text.trim();
     if (!trimmed || busy.current) return;
     const completionEpoch = getOfflineAccountEpoch(), completionNonce = getWakeSessionNonce();
@@ -2002,7 +2697,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       busy.current=true; setVoiceState("thinking");
       try {
         const reply=explicitWorkflowCancellation(trimmed) && !spoken && !notification && !importedDocument && !buttonChoice && current() ?
-          await cancelReviewedContinuation(userId,completionNonce,current) : WORKFLOW_CANCELLATION_GUIDANCE;
+          await cancelReviewedContinuation(userId,completionNonce,current) : workflowCancellationGuidance(trimmed);
         if(getActiveOfflineUserId()===userId && getOfflineAccountEpoch()===completionEpoch && activeSessionRef.current===sessionId) {
           setMessages((previous:Message[])=>[...previous,{role:"user",text:trimmed},{role:"assistant",text:reply}]); setInput(""); speakReply(reply,spoken,false);
         }
@@ -2120,16 +2815,23 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     completionPreview.current = null; // one next-turn attempt only; never revived by chat text
     const confirmingCompletion = isCompletionConfirmation(trimmed);
     const completionControlRequest = completionControl(trimmed);
+    const clarifiedCreation = !importedDocument && !buttonChoice
+      ? resolveCreationClarification(messages.map(message => ({ role: message.role, content: message.text })), trimmed)
+      : null;
+    const compositionCreation = clarifiedCreation ?? (!importedDocument && !buttonChoice ? explicitCreationIntent(trimmed) : null);
+    const clarifiedCreationRequest = creationIntentRequest(clarifiedCreation);
+    const unsupportedCondition = !importedDocument && !buttonChoice && unresolvedMutationConstraint(trimmed);
+    const useCompositionRoute = Boolean(compositionCreation) || unsupportedCondition;
     const aiQuestion = explicitAIQuestion(trimmed);
-    const reviewRequest = importedDocument || buttonChoice ? null : reviewActionRequest(trimmed);
+    const reviewRequest = importedDocument || buttonChoice || useCompositionRoute ? null : reviewActionRequest(trimmed);
     const batchInput = reviewRequest ?? aiQuestion ?? trimmed;
-    const workflow = !importedDocument && !buttonChoice && !isWorkflowEnvelope(batchInput) ? parseLocalWorkflow(batchInput) : null;
-    const batchRequest = !importedDocument && !buttonChoice && (!!workflow || localWorkflowCandidate(batchInput) || reviewedBatchCandidate(batchInput) || compoundActionCandidate(batchInput));
+    const workflow = !useCompositionRoute && !importedDocument && !buttonChoice && !isWorkflowEnvelope(batchInput) ? parseLocalWorkflow(batchInput) : null;
+    const batchRequest = !useCompositionRoute && !importedDocument && !buttonChoice && (!!workflow || localWorkflowCandidate(batchInput) || reviewedBatchCandidate(batchInput) || compoundActionCandidate(batchInput));
     const batch = batchRequest ? parseReviewedBatch(batchInput) : null;
-    const actionQuestion = !workflow && !isWorkflowEnvelope(batchInput) && !batch && !importedDocument && !buttonChoice ? actionPlannerQuestion(trimmed) : null;
+    const actionQuestion = !useCompositionRoute && !workflow && !isWorkflowEnvelope(batchInput) && !batch && !importedDocument && !buttonChoice ? actionPlannerQuestion(trimmed) : null;
     const needsActionPlan = actionQuestion !== null;
-    const namedRequest = batch ? parseNamedAction(batchCommand(batch)) : importedDocument || buttonChoice || needsActionPlan || batchRequest ? null : reviewRequest !== null ? parseNamedAction(reviewRequest) : (parseNamedCompletion(aiQuestion ?? trimmed) ?? (aiQuestion ? parseNamedEdit(aiQuestion) : null));
-    const needsCompletionPlan = !importedDocument && !buttonChoice && reviewRequest === null && !namedRequest && !batchRequest && !needsActionPlan && isBackgroundCompletionRequest(aiQuestion ?? trimmed);
+    const namedRequest = batch ? parseNamedAction(batchCommand(batch)) : importedDocument || buttonChoice || useCompositionRoute || needsActionPlan || batchRequest ? null : reviewRequest !== null ? parseNamedAction(reviewRequest) : (parseNamedCompletion(aiQuestion ?? trimmed) ?? (aiQuestion ? parseNamedEdit(aiQuestion) : null));
+    const needsCompletionPlan = !useCompositionRoute && !importedDocument && !buttonChoice && reviewRequest === null && !namedRequest && !batchRequest && !needsActionPlan && isBackgroundCompletionRequest(aiQuestion ?? trimmed);
     if (spoken && /^(?:stop listening|end conversation)[.!?]*$/i.test(trimmed.replace(/\s+/g, " "))) {
       stopVoiceTurn(); return;
     }
@@ -2220,7 +2922,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
     // before the next request so an older plan cannot still be approved afterward.
     setMessages(prev => [...supersedeAssistantPreviews(prev), promptMessage]);
     // Only submitted user text; exclude documents, approval choices and low-confidence speech.
-    if (!confirmingCompletion && !completionControlRequest && !namedRequest && !needsCompletionPlan && !needsActionPlan && !batchRequest && reviewRequest === null && !importedDocument && !buttonChoice && (!spoken || speechConfidence === undefined || speechConfidence >= 0.7)) {
+    if (!useCompositionRoute && !confirmingCompletion && !completionControlRequest && !namedRequest && !needsCompletionPlan && !needsActionPlan && !batchRequest && reviewRequest === null && !importedDocument && !buttonChoice && (!spoken || speechConfidence === undefined || speechConfidence >= 0.7)) {
       void learnAutomaticPreference(trimmed, userId, getActiveOfflineUserId);
     }
     setInput("");
@@ -2235,6 +2937,20 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       }));
       if (invalidations.some(ok => !ok)) setMessages(previous => [...previous, { role: "assistant",
         text: "I marked the previous previews as superseded here, but could not confirm that Karma expired every old approval. Do not approve an older proposal; request a fresh preview." }]);
+    }
+
+    // Keep explicit tier batches and condition-bearing mutations out of legacy
+    // local or background fast paths. Supersede older approvals as usual first.
+    if (useCompositionRoute && (compositionCreation?.kind === "clarify" || unsupportedCondition || !onlineAI)) {
+      const reply = compositionCreation?.kind === "clarify" ? compositionCreation.reply : unsupportedCondition
+        ? "This condition or future trigger is not yet supported by the immediate planner. Nothing was changed."
+        : "Turn on Online AI to prepare this task plan. No local task was created.";
+      setMessages(previous => [...previous, { role: "assistant", text: reply }]);
+      busy.current = false;
+      setVoiceState("idle");
+      voiceSession.current.transition("idle");
+      speakReply(reply, spoken, false);
+      return;
     }
 
     // Reserve this exact local control and all single named completion requests before
@@ -2418,7 +3134,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         conversation.current = { ...conversation.current, taskIds: undefined, references: undefined };
       }
       const pendingRoutineDraft = [...messages].reverse().find(message => message.role === "assistant" &&
-        message.routineDraft && !message.routineDraft.saved && !message.routineDraft.cancelled);
+        message.routineDraft && !message.routineDraft.saved && !message.routineDraft.cancelled && !message.routineDraft.outcomeUnknown);
       const pendingRoutine = pendingRoutineDraft?.routineDraft;
       const routineFollowUp = pendingRoutine ? parseRoutineDraftFollowUp(phrase, pendingRoutine.name) : null;
       if (pendingRoutineDraft && pendingRoutine && routineFollowUp === "save") {
@@ -2674,7 +3390,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       const parsedFocusAudioControl = parsedDeviceControl?.kind === "focus-audio" ? parsedDeviceControl : null;
       const parsedFocusControl = parsedDeviceControl?.kind === "focus" ? parsedDeviceControl.focus : null;
       const parsedAudioControl = parsedDeviceControl?.kind === "audio" ? parsedDeviceControl.audio : null;
-      let command: LocalCommand | null = timetableRequest || themeSelection || ruleCommand || parsedFocusAudioControl || parsedFocusControl || parsedAudioControl ? null :
+      let command: LocalCommand | null = useCompositionRoute || timetableRequest || themeSelection || ruleCommand || parsedFocusAudioControl || parsedFocusControl || parsedAudioControl ? null :
         candidate && context.request ? context.request : interpretedCommand;
       if (!command && affirmative && !context.choices && context.offer) command = context.offer.command;
       const day = lower.match(/^(?:(?:and|what about|how about|for) )?(today|tomorrow)$/)?.[1] as "today" | "tomorrow" | undefined;
@@ -2694,9 +3410,9 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       const audioControl = !command ? parsedAudioControl : null;
       const focusAudioControl = !command ? parsedFocusAudioControl : null;
       const focusControl = !command ? parsedFocusControl : null;
-      const simpleLocalControl = !/\b(?:and|also|then|but|except|unless|while)\b/i.test(phrase) &&
+      const simpleLocalControl = !useCompositionRoute && !/\b(?:and|also|then|but|except|unless|while)\b/i.test(phrase) &&
         Boolean(themeSelection || appearanceCommand || destination || ruleCommand || audioControl || focusControl || focusAudioControl);
-      const route = localCommandRoute(trimmed, command, { onlineEnabled: onlineAI, history: history.map(turn => turn.content),
+      const route = useCompositionRoute ? { route: "online" as const, reason: "explicit-composition" } : localCommandRoute(trimmed, command, { onlineEnabled: onlineAI, history: history.map(turn => turn.content),
         hasPendingChoices: Boolean(context.choices?.length && !candidate), confirmedChoice: Boolean(candidate),
         hasIncompleteMoveTarget: Boolean(moveTarget) });
       const runTaskCommandLocally = mayExecuteLocalAction(route.route, Boolean(command));
@@ -2771,7 +3487,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
       onlineRequest.current = controller;
       activeRequestId.current = requestId;
       const outcome = await sendOnlineAssistantRequest({
-        userId, requestId, message: trimmed, history, attachment: importedDocument ?? undefined,
+        userId, requestId, message: clarifiedCreationRequest ?? trimmed, sourceLanguageCode, history, attachment: importedDocument ?? undefined,
         screen: activeScreen, selectedTaskId: selectedTask?.id, availableFrom, availableUntil,
         signal: controller.signal,
       }, {
@@ -2787,7 +3503,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         return;
       }
       const { response: res, data } = outcome;
-      const { reply, results, approvals, bulkMoveSummary, routineDraft, routineRun, famInvite, famGoal, famGoalVote,
+      const { reply, results, approvals, reminderCancel, bulkMoveSummary, routineDraft, routineRun, routineDelete, proactiveRuleDelete, proactiveRuleUpdate, proactiveRuleCreate, routineUpdate, famInvitationResponse, famMemberRemoval, famDelete, famCreate, availabilityDays, availabilityProfileUpdate, famLeave, famInvite, famGoal, famGoalVote,
         famGoalContribution, famChallenge, famChallengeResponse, famChallengeContribution, mutations, receipts,
         workflowId, pendingDeviceAction, ...replyStatus } = decodeOnlineAssistantReply(res.ok, res.status, data);
       let { issue, workflowStatus } = replyStatus;
@@ -2804,7 +3520,10 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
           const deviceResult = await runAssistantWorkflowWithDeviceActions(userId, requestId, pendingDeviceAction);
           workflowStatus = typeof deviceResult.status === "string" ? deviceResult.status : workflowStatus;
           if (workflowStatus === "COMMITTED" || workflowStatus === "COMPLETED") issue = undefined;
-          deviceReceiptText = workflowStatus === "COMMITTED" || workflowStatus === "COMPLETED"
+          deviceReceiptText = typeof deviceResult.deviceSummary === "string" ? deviceResult.deviceSummary
+            : deviceResult.waitingFor === "FOCUS_COMPLETION"
+            ? "The Focus timer is running. The approved workflow will continue after this exact session finishes."
+            : workflowStatus === "COMMITTED" || workflowStatus === "COMPLETED"
             ? "The requested device actions were confirmed."
             : workflowStatus === "OUTCOME_UNKNOWN"
               ? "A device action outcome could not be confirmed. Check workflow status before retrying."
@@ -2820,9 +3539,29 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         conversation.current = { accountId: userId, taskIds: taskSearchReferences.results.map(task => task.taskId),
           references: taskSearchReferences };
       }
-      setMessages((prev) => [...prev, { role: "assistant", text: [reply, ...new Set(receipts), deviceReceiptText].filter(Boolean).join("\n"), approvals, bulkMoveSummary, routineDraft, routineRun, famInvite, famGoal, famGoalVote, famGoalContribution, famChallenge, famChallengeResponse, famChallengeContribution, issue,
+      setMessages((prev) => [...prev, { role: "assistant", text: [reply, ...new Set(receipts), deviceReceiptText].filter(Boolean).join("\n"), approvals, reminderCancel, bulkMoveSummary, routineDraft, routineRun, routineUpdate, proactiveRuleCreate: proactiveRuleCreate ? { ...proactiveRuleCreate, status: "preview" } : undefined, proactiveRuleUpdate: proactiveRuleUpdate ? { ...proactiveRuleUpdate, status: "preview" } : undefined, availabilityProfileUpdate: availabilityProfileUpdate ? { ...availabilityProfileUpdate, status: "preview" } : undefined, famInvitationResponse, famMemberRemoval, famDelete, famCreate, availabilityDays, famLeave, routineDelete: routineDelete ? { ...routineDelete, status: "preview" } : undefined, proactiveRuleDelete: proactiveRuleDelete ? { ...proactiveRuleDelete, status: "preview" } : undefined, famInvite, famGoal, famGoalVote, famGoalContribution, famChallenge, famChallengeResponse, famChallengeContribution, issue,
         requestId, workflowId, workflowStatus,
         outcomeUnknown: workflowStatus === "OUTCOME_UNKNOWN" || issue === "workflow-exists" }]);
+      const providerMutation = mutations.find(mutation => mutation.tool === "set_ai_chat_provider");
+      const savedProvider = providerMutation?.result?.aiChatProvider;
+      if (providerMutation?.ok === true && (savedProvider === "openrouter" || savedProvider === "sarvam")) {
+        const nextPreferences: AssistantProviderPreferences = { aiChatProvider: savedProvider as AssistantProviderPreferences["aiChatProvider"],
+          autoPlayAssistantReplies: providerPreferences.autoPlayAssistantReplies };
+        setProviderPreferences(nextPreferences);
+        window.dispatchEvent(new CustomEvent("karma:assistant-providers", { detail: nextPreferences }));
+      }
+      const autoplayMutation = mutations.find(mutation => mutation.tool === "set_reply_autoplay");
+      const savedAutoplay = autoplayMutation?.result?.autoPlayAssistantReplies;
+      if (autoplayMutation?.ok === true && typeof savedAutoplay === "boolean" && autoplayMutation.result?.effectiveOn === "next-assistant-turn") {
+        const nextPreferences: AssistantProviderPreferences = { aiChatProvider: providerPreferences.aiChatProvider,
+          autoPlayAssistantReplies: savedAutoplay };
+        setProviderPreferences(nextPreferences);
+        window.dispatchEvent(new CustomEvent("karma:assistant-providers", { detail: nextPreferences }));
+      }
+      if (mutations.some(mutation => mutation.tool === "set_proactive_rule_enabled" && mutation.ok === true &&
+          typeof mutation.result?.name === "string" && typeof mutation.result?.enabled === "boolean")) {
+        window.dispatchEvent(new Event("karma:assistant-rules-updated"));
+      }
       if (mutations.length) await reconcile();
       speakReply(spokenOutcomeSummary({
         reply,
@@ -2987,7 +3726,7 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
         const activeTurn = saarasSession.current; saarasSession.current = null;
         if (activeTurn === null || !voiceSession.current.acceptTranscript(activeTurn, data.text)) throw new Error("The Saaras listening session expired. Please record again.");
         setChatNotice(""); setVoiceState("idle");
-        void sendMessage(data.text, true);
+        void sendMessage(data.text, true, undefined, undefined, undefined, false, typeof data.language === "string" ? data.language : undefined);
       } catch (error) {
         if (controller.signal.aborted || getActiveOfflineUserId() !== userId || getOfflineAccountEpoch() !== epoch || sessionId !== turnSession) { setVoiceState("idle"); return; }
         const failedTurn = saarasSession.current; saarasSession.current = null;
@@ -3519,14 +4258,28 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
                   {step.description}<span className="block text-ink2">{step.risk} · {step.policy}</span>
                 </li>)}
               </ol>
-              {m.routineDraft.saved
+              {m.routineDraft.outcomeUnknown ? <div className="mt-2 grid gap-2"><p className="text-amber-700">Save outcome unknown. Recheck using the same idempotency key.</p>
+                <button type="button" className="chip r-md min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void saveRoutineDraft(m, true)}>
+                  {savingRoutine === m.routineDraft.operationId ? "Checking…" : "Check save status"}
+                </button></div> : m.routineDraft.saved
                 ? <p className="mt-2 text-emerald-600">Saved. You can manage or run it from Assistant settings.</p>
                 : m.routineDraft.cancelled
                   ? <p className="mt-2 text-ink2">Draft cancelled; it was not saved.</p>
                   : <button type="button" className="chip r-md mt-3 min-h-10 px-3 font-semibold"
                   disabled={!!savingRoutine} onClick={() => void saveRoutineDraft(m)}>
-                  {savingRoutine === (m.requestId ?? `${m.routineDraft.name}:${m.routineDraft.steps.length}`) ? "Saving routine…" : "Save routine"}
+                  {savingRoutine === m.routineDraft.operationId ? "Saving routine…" : "Save routine"}
                 </button>}
+            </section>}
+            {m.routineUpdate && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Routine update preview">
+              <strong>Update routine: {m.routineUpdate.currentName} → {m.routineUpdate.name}</strong>
+              <p className="text-xs text-ink2">Review version {m.routineUpdate.currentVersion} before saving.</p>
+              <ol className="mt-2 list-decimal pl-5 text-xs">{m.routineUpdate.preview.map(step => <li key={step.order}>{step.description}</li>)}</ol>
+              {m.routineUpdate.outcome === "saved" ? <p className="mt-2 text-emerald-600">New routine version saved.</p>
+                : m.routineUpdate.outcome !== "stale" && <button type="button" className="chip r-md mt-3 min-h-10 px-3" disabled={!!savingRoutine}
+                  onClick={() => void saveRoutineUpdate(m, m.routineUpdate?.outcome === "unknown")}>
+                  {savingRoutine === m.routineUpdate.id ? "Checking…" : m.routineUpdate.outcome === "unknown" ? "Check save status" : "Save routine changes"}
+                </button>}
+              {m.routineUpdate.error && <p className="mt-2 text-xs text-amber-700">{m.routineUpdate.error}</p>}
             </section>}
             {m.routineRun && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Saved routine run preview">
               <strong className="block">Run routine: {m.routineRun.name}</strong>
@@ -3543,9 +4296,160 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
                 : <button type="button" className="chip r-md mt-3 inline-flex min-h-10 items-center gap-2 px-3 font-semibold"
                   disabled={!!runningRoutine}
                   onClick={() => void runRoutine(m)}>
-                  <Play size={15} />{runningRoutine === `${m.routineRun.id}:${m.routineRun.requestId ?? ""}` ? "Running…" : ["PARTIALLY_COMMITTED", "FAILED"].includes(m.routineRun.status ?? "") ? "Review and resume run" : m.routineRun.status ? "Check this run" : "Run routine"}
+                  <Play size={15} />{runningRoutine === `${m.routineRun.id}:${m.routineRun.requestId ?? ""}` ? "Running…" : m.routineRun.status === "WAITING_DEVICE" && m.routineRun.runId ? "Continue device action" : ["PARTIALLY_COMMITTED", "FAILED"].includes(m.routineRun.status ?? "") ? "Review and resume run" : m.routineRun.status || m.routineRun.requestId ? "Check this run" : "Run routine"}
                 </button>}
               {m.routineRun.error && <p className="mt-2 text-rose-600">{m.routineRun.error}</p>}
+            </section>}
+            {m.routineDelete && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Routine deletion preview">
+              <strong className="block">Delete routine: {m.routineDelete.name}</strong>
+              <p className="mt-1 text-xs text-ink2">Saved version {m.routineDelete.version}. Its run history will remain. This cannot be undone.</p>
+              {m.routineDelete.status === "deleted"
+                ? <p className="mt-2 text-emerald-600">Routine removed. Run history retained.</p>
+                : m.routineDelete.status === "absent"
+                  ? <p className="mt-2 text-amber-700">Routine is already inactive. This request did not confirm its deletion.</p>
+                : m.routineDelete.status === "stale"
+                  ? <p className="mt-2 text-amber-700">{m.routineDelete.error ?? "This preview is stale. Request a fresh preview."}</p>
+                  : m.routineDelete.status === "unknown"
+                    ? <div className="mt-2 grid gap-2"><p className="text-amber-700">Deletion outcome is not confirmed. Check the saved routine before trying again.</p>
+                      <button type="button" className="chip r-md min-h-10 px-3" disabled={!!deletingRoutine} onClick={() => void deleteRoutineFromAssistant(m, true)}>
+                        {deletingRoutine === m.routineDelete.id ? "Checking…" : "Check deletion status"}
+                      </button></div>
+                    : <div className="mt-2 grid gap-2"><button type="button" className="chip r-md min-h-10 px-3 font-semibold text-rosy"
+                      disabled={!!deletingRoutine} onClick={() => void deleteRoutineFromAssistant(m)}>
+                      {deletingRoutine === m.routineDelete.id ? "Deleting…" : m.routineDelete.status === "failed" ? "Review and retry deletion" : "Review and delete routine"}
+                    </button>{m.routineDelete.error && <p className="text-amber-700">{m.routineDelete.error}</p>}</div>}
+            </section>}
+            {m.proactiveRuleCreate && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Notification rule creation preview">
+              <strong className="block">Review notification rule: {m.proactiveRuleCreate.definition.name}</strong>
+              <p className="mt-1 text-xs text-ink2">No rule has been saved. Android scheduling and notification delivery require device reconciliation.</p>
+              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-surface p-2 text-xs">{JSON.stringify(m.proactiveRuleCreate.definition, null, 2)}</pre>
+              {m.proactiveRuleCreate.status === "saved" ? <p className="mt-2 text-emerald-600">Notification rule saved.</p>
+                : m.proactiveRuleCreate.status === "unknown" ? <div className="mt-2 grid gap-2"><p className="text-amber-700">Save status is not confirmed.</p>
+                  <button type="button" className="chip r-md min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void saveProactiveRuleCreate(m, true)}>
+                    {savingRoutine === m.proactiveRuleCreate.operationId ? "Checking…" : "Check save status"}
+                  </button>
+                </div>
+                : m.proactiveRuleCreate.status === "failed" ? <p className="mt-2 text-amber-700">{m.proactiveRuleCreate.error} Request a fresh preview before trying again.</p>
+                  : <button type="button" className="chip r-md mt-3 min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void saveProactiveRuleCreate(m)}>
+                    {savingRoutine === m.proactiveRuleCreate.operationId ? "Saving…" : "Confirm and save rule"}
+                  </button>}
+              {m.proactiveRuleCreate.error && m.proactiveRuleCreate.status !== "failed" && <p className="mt-2 text-xs text-amber-700">{m.proactiveRuleCreate.error}</p>}
+            </section>}
+            {m.proactiveRuleUpdate && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Notification rule change preview">
+              <strong className="block">Review notification rule changes: {m.proactiveRuleUpdate.name}</strong>
+              <p className="mt-1 text-xs text-ink2">Saved version {m.proactiveRuleUpdate.version}. No change is made until you confirm below.</p>
+              <dl className="mt-2 grid gap-2 text-xs">
+                {(Object.keys(m.proactiveRuleUpdate.proposed) as Array<keyof AssistantRuleDefinition>)
+                  .filter(key => JSON.stringify(m.proactiveRuleUpdate?.current[key]) !== JSON.stringify(m.proactiveRuleUpdate?.proposed[key]))
+                  .map(key => <div key={key}><dt className="font-semibold">{key}</dt><dd className="break-words text-ink2">
+                    {JSON.stringify(m.proactiveRuleUpdate?.current[key])} → {JSON.stringify(m.proactiveRuleUpdate?.proposed[key])}
+                  </dd></div>)}
+              </dl>
+              {m.proactiveRuleUpdate.status === "saved" ? <p className="mt-2 text-emerald-600">Notification rule changes saved.</p>
+                : m.proactiveRuleUpdate.status === "stale" ? <p className="mt-2 text-amber-700">{m.proactiveRuleUpdate.error}</p>
+                  : m.proactiveRuleUpdate.status === "unknown" ? <div className="mt-2 grid gap-2"><p className="text-amber-700">The save outcome is not confirmed. Check the active rule before trying again.</p>
+                    <button type="button" className="chip r-md min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void saveProactiveRuleUpdate(m, true)}>
+                      {savingRoutine === m.proactiveRuleUpdate.id ? "Checking…" : "Check save status"}
+                    </button></div>
+                    : <button type="button" className="chip r-md mt-3 min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void saveProactiveRuleUpdate(m)}>
+                      {savingRoutine === m.proactiveRuleUpdate.id ? "Saving…" : "Confirm and save rule changes"}
+                    </button>}
+              {m.proactiveRuleUpdate.error && m.proactiveRuleUpdate.status !== "stale" && <p className="mt-2 text-xs text-amber-700">{m.proactiveRuleUpdate.error}</p>}
+            </section>}
+            {m.proactiveRuleDelete && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Notification rule deletion preview">
+              <strong className="block">Delete notification rule: {m.proactiveRuleDelete.name}</strong>
+              <p className="mt-1 text-xs text-ink2">Saved version {m.proactiveRuleDelete.version}. Event history will remain. This cannot be undone.</p>
+              {m.proactiveRuleDelete.status === "deleted"
+                ? <p className="mt-2 text-emerald-600">Notification rule removed. Event history retained.</p>
+                : m.proactiveRuleDelete.status === "absent"
+                  ? <p className="mt-2 text-amber-700">Notification rule is already inactive. This request did not confirm its deletion.</p>
+                  : m.proactiveRuleDelete.status === "stale"
+                    ? <p className="mt-2 text-amber-700">{m.proactiveRuleDelete.error ?? "This preview is stale. Request a fresh preview."}</p>
+                    : m.proactiveRuleDelete.status === "unknown"
+                      ? <div className="mt-2 grid gap-2"><p className="text-amber-700">Deletion outcome is not confirmed. Check saved rule status before trying again.</p>
+                        <button type="button" className="chip r-md min-h-10 px-3" disabled={!!deletingRule} onClick={() => void deleteProactiveRuleFromAssistant(m, true)}>
+                          {deletingRule === m.proactiveRuleDelete.id ? "Checking…" : "Check deletion status"}
+                        </button></div>
+                      : <div className="mt-2 grid gap-2"><button type="button" className="chip r-md min-h-10 px-3 font-semibold text-rosy"
+                        disabled={!!deletingRule} onClick={() => void deleteProactiveRuleFromAssistant(m)}>
+                        {deletingRule === m.proactiveRuleDelete.id ? "Deleting…" : m.proactiveRuleDelete.status === "failed" ? "Review and retry deletion" : "Review and delete notification rule"}
+                      </button>{m.proactiveRuleDelete.error && <p className="text-amber-700">{m.proactiveRuleDelete.error}</p>}</div>}
+            </section>}
+            {m.famInvitationResponse && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Fam invitation response confirmation">
+              <strong>{m.famInvitationResponse.action === "accept" ? "Accept" : "Decline"} invitation to {m.famInvitationResponse.famName}</strong>
+              <p className="text-xs text-ink2">Expires {new Date(m.famInvitationResponse.expiresAt).toLocaleString()}</p>
+              {m.famInvitationResponse.error && <p className="mt-2 text-amber-700">{m.famInvitationResponse.error}</p>}
+              {m.famInvitationResponse.status === "confirmed" ? <p>Invitation response confirmed.</p>
+                : m.famInvitationResponse.status ? <p>Response was not confirmed. Check invitations and membership before further action.</p>
+                : <button type="button" className="chip r-md mt-3 min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void respondFamInvitationFromAssistant(m)}>Review and {m.famInvitationResponse.action} invitation</button>}
+            </section>}
+            {m.famMemberRemoval && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Remove Fam member confirmation">
+              <strong>Remove {m.famMemberRemoval.memberName} from {m.famMemberRemoval.famName}</strong>
+              <p className="mt-1 text-xs text-ink2">They will need a new invitation to rejoin.</p>
+              {m.famMemberRemoval.error && <p className="mt-2 text-xs text-amber-700">{m.famMemberRemoval.error}</p>}
+              {m.famMemberRemoval.status === "removed" ? <p className="mt-2">Member removal confirmed.</p>
+                : m.famMemberRemoval.status ? <p className="mt-2 text-amber-700">Removal was not confirmed. Check current Fam membership before taking further action.</p>
+                : <button type="button" className="chip r-md mt-3 min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void removeFamMemberFromAssistant(m)}>Review and remove member</button>}
+            </section>}
+            {m.famDelete && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Delete Fam confirmation">
+              <strong>Permanently delete {m.famDelete.famName}</strong>
+              <p className="mt-1 text-xs text-ink2">Shared Fam data will be deleted. This cannot be undone.</p>
+              {m.famDelete.error && <p className="mt-2 text-amber-700">{m.famDelete.error}</p>}
+              {m.famDelete.status === "deleted" ? <p>Fam deletion confirmed.</p>
+                : m.famDelete.status ? <p>Deletion was not confirmed. Check the Fam screen before further action; loss of access does not prove deletion.</p>
+                : <button type="button" className="chip r-md mt-3 min-h-10 px-3 text-rosy" disabled={!!savingRoutine} onClick={() => void deleteFamFromAssistant(m)}>Review and permanently delete Fam</button>}
+            </section>}
+            {m.famCreate && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Create Fam confirmation">
+              <strong>Create Fam: {m.famCreate.name}</strong>
+              <p className="mt-1 text-xs">Cost: {m.famCreate.expectedCost} coins</p>
+              {m.famCreate.description && <p className="text-xs">{m.famCreate.description}</p>}
+              {m.famCreate.icon && <p className="text-xs">Icon: {m.famCreate.icon}</p>}
+              {m.famCreate.error && <p className="text-amber-700">{m.famCreate.error}</p>}
+              {m.famCreate.status === "created" ? <p>Fam creation confirmed.</p>
+                : m.famCreate.status ? <p>Creation was not confirmed. Check owned Fams and coin balance before further action.</p>
+                : <button type="button" className="chip r-md mt-3 min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void createFamFromAssistant(m)}>Review and create for {m.famCreate.expectedCost} coins</button>}
+            </section>}
+            {m.availabilityDays && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Availability change confirmation">
+              <strong>Update weekday availability</strong>
+              <p className="text-xs">{m.availabilityDays.days.map(day => ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][day]).join(", ")} · {m.availabilityDays.profile.timeZone}</p>
+              <ul className="mt-2 grid gap-1 text-xs">{m.availabilityDays.days.map(day => {
+                const previous = m.availabilityDays!.previousProfile.weeklyWindows.filter(window => window.days.includes(day));
+                return <li key={day}>{["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][day]}: {previous.length ? previous.map(window => `${window.start}–${window.end}`).join(", ") : "Unavailable"} → {m.availabilityDays!.windows.length ? m.availabilityDays!.windows.map(window => `${window.start}–${window.end}`).join(", ") : "Unavailable"}</li>;
+              })}</ul>
+              <p className="text-xs text-ink2">Other weekdays and date overrides are preserved. Date overrides take precedence over these weekly hours.</p>
+              {m.availabilityDays.error && <p className="text-amber-700">{m.availabilityDays.error}</p>}
+              {m.availabilityDays.status ? <p>{m.availabilityDays.status === "saved" ? "Availability saved." : "Save not confirmed. Check Assistant settings before further action."}</p>
+                : <button type="button" className="chip r-md mt-3 min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void saveAvailabilityFromAssistant(m)}>Review and save availability</button>}
+            </section>}
+            {m.availabilityProfileUpdate && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Availability profile update preview">
+              <strong>Review availability profile changes</strong>
+              <p className="mt-1 text-xs text-ink2">Timezone: {m.availabilityProfileUpdate.currentProfile.timeZone} → {m.availabilityProfileUpdate.proposedProfile.timeZone}</p>
+              <p className="text-xs text-ink2">Date overrides: {m.availabilityProfileUpdate.currentProfile.dateOverrides.length} → {m.availabilityProfileUpdate.proposedProfile.dateOverrides.length}; weekly windows are preserved.</p>
+              <details className="mt-2 text-xs">
+                <summary className="cursor-pointer underline">Review the complete current and proposed profile</summary>
+                <div className="mt-2 grid gap-2">
+                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-surface p-2">Current: {JSON.stringify(m.availabilityProfileUpdate.currentProfile, null, 2)}</pre>
+                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-surface p-2">Proposed: {JSON.stringify(m.availabilityProfileUpdate.proposedProfile, null, 2)}</pre>
+                </div>
+              </details>
+              {m.availabilityProfileUpdate.status === "saved" ? <p className="mt-2 text-emerald-600">Availability profile saved.</p>
+                : m.availabilityProfileUpdate.status === "stale" ? <p className="mt-2 text-amber-700">{m.availabilityProfileUpdate.error}</p>
+                  : m.availabilityProfileUpdate.status === "unknown" ? <div className="mt-2 grid gap-2"><p className="text-amber-700">Save outcome is unknown. Check the saved profile before trying again.</p>
+                    <button type="button" className="chip r-md min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void saveAvailabilityProfileUpdate(m, true)}>
+                      {savingRoutine === "availability-profile" ? "Checking…" : "Check availability save status"}
+                    </button></div>
+                    : <button type="button" className="chip r-md mt-3 min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void saveAvailabilityProfileUpdate(m)}>
+                      {savingRoutine === "availability-profile" ? "Saving…" : "Confirm and save availability"}
+                    </button>}
+              {m.availabilityProfileUpdate.error && <p className="mt-2 text-xs text-amber-700">{m.availabilityProfileUpdate.error}</p>}
+            </section>}
+            {m.famLeave && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Leave Fam confirmation">
+              <strong>Leave {m.famLeave.famName}</strong>
+              <p className="mt-1 text-xs text-ink2">You will need a new invitation to rejoin.</p>
+              {m.famLeave.error && <p className="mt-2 text-xs text-amber-700">{m.famLeave.error}</p>}
+              {m.famLeave.status === "left" ? <p className="mt-2">Membership removal confirmed.</p>
+                : m.famLeave.status ? <p className="mt-2 text-amber-700">{m.famLeave.status === "unknown" ? "Outcome unknown. Check your Fam memberships before taking further action." : "Leaving was not confirmed. Check the Fam screen for current membership and permissions."}</p>
+                : <button type="button" className="chip r-md mt-3 min-h-10 px-3" disabled={!!savingRoutine} onClick={() => void leaveFamFromAssistant(m)}>Review and leave Fam</button>}
             </section>}
             {m.famInvite && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Fam invitation preview">
               <strong className="block">Invite to {m.famInvite.famName}</strong>
@@ -3628,13 +4532,25 @@ export default function VoiceAssistantDock({ activeScreen, userId, embedded = fa
                       {sendingFamContribution === `challenge:${m.famChallengeContribution.challengeId}` ? "Contributing…" : "Confirm contribution"}
                     </button>}
             </section>}
-            {m.reminder && !m.reminder.cancelled && <button type="button" className="chip r-md mt-2 min-h-10 px-3 text-xs text-rosy"
+            {m.reminderCancel && <section className="mt-2 rounded-lg border border-line bg-surface/70 p-3" aria-label="Review reminder cancellation">
+              <strong className="block">Cancel reminder: {m.reminderCancel.title}</strong>
+              <p className="text-xs text-ink2">{new Date(m.reminderCancel.scheduledAt).toLocaleString()}{reminderDaysLabel(m.reminderCancel.repeatDays) ? ` · Every ${reminderDaysLabel(m.reminderCancel.repeatDays)}` : ""} · This device only</p>
+              {supportsDeviceReminders() ? <button type="button" className="chip r-md mt-2 min-h-10 px-3 text-rosy" disabled={voiceState === "thinking"} onClick={() => {
+                const preview = m.reminderCancel;
+                if (!preview || reminderCancelBusy.current) return;
+                setMessages(previous => previous.map(message => message === m ? { ...message, reminderCancel: undefined } : message));
+                void cancelReminderFromRequest(preview.title, false, preview);
+              }}>Confirm cancellation on this device</button> : <p className="mt-2 text-xs text-ink2">Open Karma on the Android device that scheduled this reminder. Nothing has been cancelled.</p>}
+            </section>}
+            {m.reminder && !m.reminder.cancelled && !m.reminder.cancellationRefreshRequired && <button type="button" className="chip r-md mt-2 min-h-10 px-3 text-xs text-rosy"
               onClick={() => void cancelReminderFromChat(m)}>{m.reminder.deviceCancelled ? "Retry reminder sync" : "Cancel on this device"}</button>}
+            {m.reminder?.cancellationRefreshRequired && <p className="mt-2 text-xs text-ink2">Refresh reminders before trying again.</p>}
             {m.reminderList?.map(reminder => <div key={reminder.id} className="mt-2 rounded-lg border border-line px-2.5 py-2 text-xs">
               <strong className="block">{reminder.title}</strong>
               <span className="text-ink2">{reminderDaysLabel(reminder.repeatDays) ? `Every ${reminderDaysLabel(reminder.repeatDays)} · ${new Date(reminder.scheduledAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : new Date(reminder.scheduledAt).toLocaleString()} · {reminder.status.toLowerCase().replaceAll("_", " ")}{reminder.lastAction ? ` · ${reminder.lastAction}${reminder.snoozedUntil ? ` until ${new Date(reminder.snoozedUntil).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}` : ""}</span>
-              {reminder.deviceId && reminder.notificationId && !reminder.cancelled && <button type="button" className="chip r-md mt-2 min-h-9 px-2.5 text-rosy"
+              {reminder.deviceId && reminder.notificationId && !reminder.cancelled && !reminder.cancellationRefreshRequired && <button type="button" className="chip r-md mt-2 min-h-9 px-2.5 text-rosy"
                 onClick={() => void cancelListedReminder(m, reminder)}>{reminder.deviceCancelled ? "Retry reminder sync" : "Cancel on this device"}</button>}
+              {reminder.cancellationRefreshRequired && <span className="ml-2 text-ink2">Refresh required</span>}
               {reminder.cancelled && <span className="ml-2 text-ink2">{reminder.otherDevicesScheduled ? "Cancelled here · still scheduled on another device" : "Cancelled here"}</span>}
             </div>)}
             {m.offer && <button type="button" className="chip r-md my-1 min-h-11 px-3 text-left"

@@ -6,6 +6,7 @@ export interface FocusDeviceSnapshot {
   durationSeconds: number;
   taskId: string | null;
   taskTitle: string | null;
+  sessionId?: string | null;
 }
 
 export interface FocusCommandResult {
@@ -17,9 +18,9 @@ export interface FocusCommandResult {
 }
 
 /** Notify device-side assistance after a timer really reaches zero. */
-export function dispatchFocusCompleted(taskId: string | null = null) {
+export function dispatchFocusCompleted(taskId: string | null = null, sessionId: string | null = null, endedAt = Date.now()) {
   if (typeof window === "undefined") return false;
-  window.dispatchEvent(new CustomEvent("karma:focus-session-completed", { detail: { taskId } }));
+  window.dispatchEvent(new CustomEvent("karma:focus-session-completed", { detail: { taskId, sessionId, endedAt } }));
   return true;
 }
 
@@ -37,8 +38,9 @@ export function boundedFocusAdjustment(remainingSeconds: number, durationSeconds
 export function dispatchFocusCommand(command: FocusCommand, linkedTask?: { id: string; title: string }, clearTask = false): FocusCommandResult {
   if (typeof window === "undefined") return { success: false, message: "Focus controls are unavailable here." };
   if (command.kind === "start") {
-    const detail: { minutes: number; taskId?: string | null; taskTitle?: string | null; handled: boolean; state?: FocusDeviceSnapshot; blockedBy?: "running" | "paused" | "invalid-duration" } = {
+    const detail: { minutes: number; sessionId: string; taskId?: string | null; taskTitle?: string | null; handled: boolean; state?: FocusDeviceSnapshot; blockedBy?: "running" | "paused" | "invalid-duration" } = {
       minutes: command.minutes,
+      sessionId: crypto.randomUUID(),
       ...(linkedTask ? { taskId: linkedTask.id, taskTitle: linkedTask.title } : {}),
       ...(clearTask && !linkedTask ? { taskId: null, taskTitle: null } : {}),
       handled: false,
@@ -58,11 +60,11 @@ export function dispatchFocusCommand(command: FocusCommand, linkedTask?: { id: s
       : { success: false, message: "The device did not acknowledge starting the Focus timer. Check the Focus tab; no new session was confirmed." };
   }
   if (command.kind === "status") {
-    const detail: { handled: boolean; state?: FocusDeviceSnapshot["state"]; remainingSeconds?: number; durationSeconds?: number; taskId?: string | null; taskTitle?: string | null; snapshot?: FocusDeviceSnapshot } = { handled: false };
+    const detail: { handled: boolean; state?: FocusDeviceSnapshot["state"]; remainingSeconds?: number; durationSeconds?: number; taskId?: string | null; taskTitle?: string | null; sessionId?: string | null; snapshot?: FocusDeviceSnapshot } = { handled: false };
     window.dispatchEvent(new CustomEvent("karma:focus-status", { detail }));
     if (!detail.handled || !detail.state) return { success: false, message: "Focus status is unavailable in this view." };
     const state: FocusDeviceSnapshot = detail.snapshot ?? { state: detail.state, remainingSeconds: detail.remainingSeconds ?? 0,
-      durationSeconds: detail.durationSeconds ?? 0, taskId: detail.taskId ?? null, taskTitle: detail.taskTitle ?? null };
+      durationSeconds: detail.durationSeconds ?? 0, taskId: detail.taskId ?? null, taskTitle: detail.taskTitle ?? null, sessionId: detail.sessionId ?? null };
     if (state.state === "idle") return { success: true, state, message: "There isn’t an active focus session right now." };
     if (state.state === "complete") return { success: true, state, message: "Your focus session is complete." };
     const minutes = Math.floor(state.remainingSeconds / 60);

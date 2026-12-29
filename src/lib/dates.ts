@@ -37,6 +37,23 @@ export function calendarDateKeyInTimeZone(instant: Date, timeZone: string): stri
   return `${values.year.padStart(4, "0")}-${values.month}-${values.day}`;
 }
 
+/** Trusted relative calendar anchors (UTC below is a calendar ordinal, not an instant in the user's zone). */
+export function calendarAnchorsInTimeZone(instant: Date, timeZone: string) {
+  const localKey = calendarDateKeyInTimeZone(instant, timeZone);
+  const [year, month, day] = localKey.split("-").map(Number);
+  const ordinal = new Date(0);
+  ordinal.setUTCHours(0, 0, 0, 0);
+  ordinal.setUTCFullYear(year, month - 1, day);
+  const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+  const anchor = (offset: number) => {
+    const date = new Date(ordinal.getTime());
+    date.setUTCDate(date.getUTCDate() + offset);
+    return { date: date.toISOString().slice(0, 10), weekday: weekdays[date.getUTCDay()] };
+  };
+  return { yesterday: anchor(-1), today: anchor(0), tomorrow: anchor(1),
+    nextSevenDays: Array.from({ length: 7 }, (_, index) => anchor(index + 1)) };
+}
+
 /** Whole calendar days between YYYY-MM-DD keys, independent of DST or host time zone. */
 export function calendarDaysBetween(from: string, to: string): number {
   const ordinal = (value: string) => {
