@@ -14,6 +14,7 @@ import { createJiti } from "../tests/prisma-jiti.mjs";
 import { buildQualificationMatrix, QUALIFICATION_LOCALES } from "../tests/fixtures/assistant-v2-qualification-matrix.mjs";
 import { Pool } from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { qualificationDatabaseUrl, verifyQualificationDatabase } from "./qualification-db-identity.mjs";
 
 const {values}=parseArgs({options:{live:{type:"boolean"},locale:{type:"string",default:"rotate"},rounds:{type:"string"},case:{type:"string"},model:{type:"string"}}});
 const live=values.live===true, rounds=Number(values.rounds??(live?"2":"1")), locale=values.locale;
@@ -24,10 +25,8 @@ const model=values.model??"sarvam-105b";
 assert.ok(["sarvam-105b","glm5.3-flash"].includes(model),"unsupported strict planner model");
 const key=live?process.env.SARVAM_API_KEY?.trim():"synthetic-only";
 assert.ok(key,"--live requires explicit SARVAM_API_KEY in the environment");
-const url=new URL(process.env.KARMA_TEST_DATABASE_URL??"");
-assert.ok(url.protocol==="postgresql:" && ["127.0.0.1","localhost"].includes(url.hostname) && url.pathname==="/karma_test",
-  "Explicit disposable loopback PostgreSQL karma_test required; no production database");
-assert.equal(url.search,"","test database URL must not include connection overrides");
+const url=qualificationDatabaseUrl(process.env.KARMA_TEST_DATABASE_URL);
+const disposableMarker=process.env.KARMA_QUALIFICATION_DB_MARKER;
 const oldFetch=globalThis.fetch;
 const log=console.log.bind(console),oldInfo=console.info,oldWarn=console.warn,oldError=console.error;
 // Production route timing/progress may contain opaque IDs; reports use only case labels.
@@ -181,8 +180,7 @@ async function validate(caseItem,before,after,reply){
 }
 const report=[];let failed=0,stage="connect";
 try{
-  const check=await pool.query("select current_database() as name, inet_server_addr()::text as addr");
-  assert.ok(check.rows[0].name==="karma_test"&&["127.0.0.1","::1"].includes(check.rows[0].addr?.split("/")[0]),"disposable local DB identity mismatch");
+  await verifyQualificationDatabase(pool,disposableMarker);
   stage="route-import";route=(await jiti.import("../src/app/api/assistant/chat/route.ts")).POST;
   approveRoute=(await jiti.import("../src/app/api/assistant/approve/route.ts")).POST;
   stage="task-service-import";taskService=await jiti.import("../src/lib/services/taskService.ts");

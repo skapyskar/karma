@@ -4,11 +4,10 @@ import { fileURLToPath } from "node:url";
 import { createJiti } from "./prisma-jiti.mjs";
 import { Pool } from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { qualificationDatabaseUrl, verifyQualificationDatabase } from "../scripts/qualification-db-identity.mjs";
 
-const url=new URL(process.env.KARMA_TEST_DATABASE_URL??"");
-assert.ok(url.protocol==="postgresql:"&&["127.0.0.1","localhost"].includes(url.hostname)&&url.pathname==="/karma_test"&&
-  !["host","hostaddr","service","dbname","database"].some(key=>url.searchParams.has(key)),
-  "Integration test requires a disposable loopback PostgreSQL karma_test database.");
+const url=qualificationDatabaseUrl(process.env.KARMA_TEST_DATABASE_URL);
+const disposableMarker=process.env.KARMA_QUALIFICATION_DB_MARKER;
 const jiti=createJiti(import.meta.url,{alias:{"@":fileURLToPath(new URL("../src",import.meta.url))}});
 const {PrismaClient}=await jiti.import("../prisma/generated/client.ts");
 const pool=new Pool({connectionString:url.href});
@@ -16,8 +15,7 @@ const db=new PrismaClient({adapter:new PrismaPg(pool)});
 globalThis.prisma=db;
 const users=[];
 try {
-  const identity=await db.$queryRaw`SELECT current_database() AS name`;
-  assert.equal(identity[0]?.name,"karma_test","Refusing to write any fixture before verifying the actual disposable database name.");
+  await verifyQualificationDatabase(pool,disposableMarker);
   for(let i=0;i<2;i++)users.push(await db.user.create({data:{email:`${randomUUID()}@example.invalid`}}));
   const [a,b]=users;
   const {clarificationStore,redactPendingClarifications,admitV2ConversationTurn,persistV2ConversationClarification}=

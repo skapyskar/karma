@@ -36,7 +36,21 @@ jobs:
       - run: node tests/task-transactions.integration.mjs
       - run: node tests/native-google.integration.mjs
       - name: V2 semantic planner and clarification database qualification
+        env:
+          PG_TEST_CONTAINER: ${{ job.services.postgres.id }}
         run: |
+          set -euo pipefail
+          # Independent proof of this job's disposable service, not an
+          # inference from PostgreSQL's bridge IP or database name alone.
+          test -n "$PG_TEST_CONTAINER"
+          test "$(docker exec --user postgres "$PG_TEST_CONTAINER" psql -XAtq -d karma_test -c 'SELECT current_database()')" = karma_test
+          marker="$(openssl rand -hex 32)"
+          [[ "$marker" =~ ^[a-f0-9]{64}$ ]]
+          echo "::add-mask::$marker"
+          docker exec --user postgres "$PG_TEST_CONTAINER" psql -Xq -v ON_ERROR_STOP=1 -d karma_test \
+            -c "BEGIN; CREATE TABLE public.karma_qualification_identity(token text PRIMARY KEY); INSERT INTO public.karma_qualification_identity(token) VALUES ('$marker'); COMMIT;"
+          trap 'docker exec --user postgres "$PG_TEST_CONTAINER" psql -Xq -v ON_ERROR_STOP=1 -d karma_test -c "DROP TABLE public.karma_qualification_identity"' EXIT
+          export KARMA_QUALIFICATION_DB_MARKER="$marker"
           node tests/assistant-v2-clarification-db.integration.mjs
           node scripts/karma-v2-qualification.mjs --locale all
       - run: npm test
