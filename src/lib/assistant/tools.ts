@@ -324,7 +324,7 @@ export const ASSISTANT_TOOLS: ToolSchema[] = [
   },
   {
     name: "update_task",
-    description: "Propose edits to task details, category, venue, priority, duration, deadline, repeat days or schedule. Timed start and end must be changed or cleared together. Scheduling a resolved BACKLOG task on a concrete scheduledDate with no explicit type moves it into DAILY (Today's Ops); Karma includes that conversion in the version-bound preview. Editing a WEEKLY template never implicitly converts it. A plannedDate alone, deadline, tier or notes do not trigger conversion. Explicit destination changes are preserved. The user reviews and approves all actual proposed changes before any write.",
+    description: "Propose edits to task details, category, venue, priority, duration, deadline, repeat days or schedule. Timed start and end must be changed or cleared together. For a one-off schedule, explicitly supply scheduledDate (YYYY-MM-DD) and both ISO timestamps when timed. Scheduling a resolved BACKLOG task on a concrete scheduledDate with no explicit type moves it into DAILY (Today's Ops); if only a complete valid timestamp pair on one account-local day is supplied, with no explicit type, date or recurrence, the app derives that scheduledDate. Karma includes the derived date and destination in the version-bound preview. Editing a WEEKLY template never implicitly converts it. A plannedDate alone, deadline, tier or notes do not trigger conversion. Explicit destination changes are preserved. The user reviews and approves all actual proposed changes before any write.",
     parameters: {
       type: "object",
       properties: {

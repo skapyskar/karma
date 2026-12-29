@@ -1,6 +1,6 @@
 import type { ValidatedWorkflowPlan, WorkflowPlanStep } from "./workflowPlan";
 import type { BoundV2Clarification } from "./v2Clarification";
-import { ASSISTANT_MESSAGE_MAX_LENGTH } from "./chatLimits";
+import { ASSISTANT_MESSAGE_MAX_LENGTH, SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH } from "./chatLimits";
 
 function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value) &&
@@ -36,7 +36,9 @@ export function validateV2IntentLedger(ledger: unknown, plan: ValidatedWorkflowP
   // an explicit, expiring, server-claimed clarification continuation.
   if (!boundedText(originalRequest, ASSISTANT_MESSAGE_MAX_LENGTH)) return fail("The current authenticated request source is unavailable.");
   if (boundClarification && (!boundedText(boundClarification.priorRequest, ASSISTANT_MESSAGE_MAX_LENGTH) ||
-      !boundedText(boundClarification.question,1000) ||
+      !boundedText(boundClarification.question,boundClarification.scopeConfirmation?.kind === "scope-confirmation-v1" &&
+        boundClarification.scopeConfirmation.question === boundClarification.question && !boundClarification.categorical
+        ? SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH : 1000) ||
       !boundedText(boundClarification.priorTurnId,100) || !boundedText(boundClarification.sessionId,100) ||
       typeof boundClarification.expiresAt !== "string" || !Number.isFinite(Date.parse(boundClarification.expiresAt)) ||
       Date.parse(boundClarification.expiresAt) <= Date.now())) {

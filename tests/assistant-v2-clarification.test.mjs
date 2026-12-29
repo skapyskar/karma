@@ -15,6 +15,9 @@ const {makePendingV2Clarification,claimV2Clarification,clarificationTokenHash,V2
   await import("../src/lib/assistant/v2Clarification.ts");
 const {validateAssistantRequest}=await import("../src/lib/assistant/requestValidation.ts");
 const {validateV2IntentLedger}=await import("../src/lib/assistant/intentLedger.ts");
+const {SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH}=await import("../src/lib/assistant/chatLimits.ts");
+const {createScopeConfirmation,compileScopeConfirmationDecision}=await import("../src/lib/assistant/v2ScopeConfirmation.ts");
+const {ASSISTANT_CAPABILITY_METADATA,deriveCapabilityPreconditions}=await import("../src/lib/assistant/capabilityRegistry.ts");
 const now=new Date("2030-01-01T08:00:00Z"), accountId="account-a", sessionId="conversation-a", priorTurnId="prior-request";
 const priorRequest="Create Gym every Wednesday or daily, at 6 PM";
 const pending={accountId,turnId:priorTurnId,question:"Which recurrence?",planDigest:"a".repeat(64),
@@ -224,4 +227,61 @@ test("draft tamper, graph mutation, omitted ledger coverage and size/credential 
   assert.equal(categoricalMeta(giant,categoricalCheck),null);
   const secret=makeGraph();secret.steps[1].input.apiKey="not a real secret";
   assert.equal(categoricalMeta(secret,categoricalCheck),null);
+});
+
+
+function longScope(description) {
+  const registered=ASSISTANT_CAPABILITY_METADATA.create_task;
+  const capability={...registered,tool:{name:"create_task",description:"Create task",parameters:{type:"object",
+    properties:Object.fromEntries([...Object.keys(registered.scopeConfirmationDefaults),"title"].map(field=>[field,{type:"string"}]))}},
+    preconditions:deriveCapabilityPreconditions(registered),outputSchemaStatus:"declared",outputSchema:{type:"object"},recovery:"none"};
+  const graph={version:1,constraints:{maxSteps:8,validateAllBeforeExecution:true},steps:[
+    {id:"create",capabilityId:capability.id,capability,input:{title:"Detailed study plan",description},dependsOn:[]},
+  ]};
+  const coverage={requested:[{id:"r",capabilityId:capability.id,stepId:"create",evidenceSource:"current"}],prerequisites:[]};
+  const created=createScopeConfirmation(graph,coverage,"Create a detailed study plan with notes.",undefined,"PLAN",{timeZone:"Asia/Kolkata",localDate:"2030-01-01"});
+  return {created,capability};
+}
+
+test("only app-authored scope confirmations may exceed the legacy 1000-character question cap",async()=>{
+  const longQuestion="Which option? ".repeat(100);
+  assert.ok(longQuestion.length>1000);
+  const generic=question=>makePendingV2Clarification({accountId,sessionId,priorTurnId,priorRequest,pending:{...pending,question},now});
+  assert.ok(generic("q".repeat(1000)));
+  assert.equal(generic(longQuestion),null);
+  const typed=categoricalMeta(makeGraph(),categoricalCheck);assert.ok(typed);
+  assert.equal(makePendingV2Clarification({accountId,sessionId,priorTurnId,priorRequest,pending:{...pending,question:longQuestion,categorical:typed},now}),null);
+  const {created,capability}=longScope("Review each course module and practice questions. ".repeat(25));
+  assert.ok(created);assert.ok(created.question.length>1000 && created.question.length<=SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH);
+  const f=fixture({scopeConfirmation:created.metadata,question:created.question});
+  // Canonical text survives issuance, JSONB serialization semantics and claim,
+  // then the event contains neither the question nor full draft.
+  assert.equal(f.prepared.details.question,created.question);
+  assert.deepEqual(f.prepared.details.scopeConfirmation,created.metadata);
+  const bound=await f.claim();assert.equal(bound.question,created.question);
+  assert.deepEqual(bound.scopeConfirmation,created.metadata);
+  assert.equal(Object.hasOwn(f.event().detailsJson,"scopeConfirmation"),false);
+  assert.equal(Object.hasOwn(f.event().detailsJson,"question"),false);
+  const compiled=compileScopeConfirmationDecision(bound.scopeConfirmation,"CONFIRM SCOPE");
+  const registered={...compiled.plan,steps:compiled.plan.steps.map(step=>({...step,capability}))};
+  const checked=validateV2IntentLedger(compiled.intentLedger,registered,"CONFIRM SCOPE",bound);
+  assert.equal(checked.valid,true);assert.equal(checked.evidence.prior.question,created.question);
+  assert.equal(validateV2IntentLedger(compiled.intentLedger,registered,"CONFIRM SCOPE",{...bound,scopeConfirmation:undefined}).valid,false);
+  assert.equal(validateV2IntentLedger(compiled.intentLedger,registered,"CONFIRM SCOPE",{...bound,scopeConfirmation:{...bound.scopeConfirmation,question:created.question+"x"}}).valid,false);
+});
+
+test("app scope question has a strict shared 2400-character bound; never truncate excess",()=>{
+  assert.equal(SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH,2400);
+  const baseline=longScope("note").created;assert.ok(baseline);
+  const remaining=SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH-baseline.question.length;
+  const fill=" note".repeat(Math.floor(remaining/5))+"n".repeat(remaining%5);
+  const phrase="note"+fill;
+  assert.ok(phrase.length<=2000);
+  const atLimit=longScope(phrase).created;assert.ok(atLimit);
+  assert.equal(atLimit.question.length,SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH);
+  assert.ok(atLimit.question.includes(phrase));
+  assert.ok(atLimit.question.endsWith("Reply exactly CONFIRM SCOPE, or restate your request."));
+  assert.equal(longScope(phrase+"x").created,null);
+  const invalid={...atLimit.metadata,question:atLimit.question+"x"};
+  assert.equal(makePendingV2Clarification({accountId,sessionId,priorTurnId,priorRequest,pending:{...pending,question:invalid.question,scopeConfirmation:invalid},now}),null);
 });

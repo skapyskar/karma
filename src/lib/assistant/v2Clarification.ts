@@ -3,6 +3,7 @@ import type { ValidatedWorkflowPlan, WorkflowPlan } from "./workflowPlan";
 import type { CategoricalEvidenceCheck } from "./categoricalIntentEvidence";
 import { validateV2IntentLedger } from "./intentLedger";
 import { validScopeConfirmation, type ScopeConfirmation } from "./v2ScopeConfirmation";
+import { SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH } from "./chatLimits";
 
 type DraftLedger = {
   requested: Array<{ id: string; capabilityId: string; stepId: string }>;
@@ -297,7 +298,7 @@ export function makePendingV2Clarification(input: {
   if (!validConversationId(input.sessionId) || !validConversationId(input.priorTurnId) ||
       pending.accountId !== input.accountId || pending.turnId !== input.priorTurnId ||
       !validClarificationId(pending.planDigest) || !isBoundedText(input.priorRequest,5000) ||
-      !isBoundedText(pending.question,1000) || !Number.isFinite(now.getTime()) ||
+      !isBoundedText(pending.question,pending.scopeConfirmation !== undefined ? SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH : 1000) || !Number.isFinite(now.getTime()) ||
       (pending.categorical !== undefined && !validCategoricalClarification(pending.categorical)) ||
       (pending.scopeConfirmation !== undefined && (pending.categorical !== undefined ||
         !validScopeConfirmation(pending.scopeConfirmation) || pending.question !== pending.scopeConfirmation.question))) return null;
@@ -329,7 +330,7 @@ function readPending(value:unknown): PendingClarification|null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const d=value as Record<string,unknown>;
   if (d.version!==1 || !isBoundedText(d.accountId,200) || !validConversationId(d.sessionId) ||
-      !validConversationId(d.priorTurnId) || !isBoundedText(d.priorRequest,5000) || !isBoundedText(d.question,1000) ||
+      !validConversationId(d.priorTurnId) || !isBoundedText(d.priorRequest,5000) || !isBoundedText(d.question,d.scopeConfirmation !== undefined ? SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH : 1000) ||
       !validClarificationId(d.tokenHash) || !validClarificationId(d.planDigest) ||
       typeof d.expiresAt!=="string" || !Number.isFinite(Date.parse(d.expiresAt)) ||
       (d.categorical !== undefined && !validCategoricalClarification(d.categorical)) ||

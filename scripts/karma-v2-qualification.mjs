@@ -306,17 +306,17 @@ function scopeDisplayValue(value,formats={}){
 // Compare the full omitted-default keyset and every effective rule; the
 // runtime's own metadata or renderer alone is not the qualification oracle.
 const expectedScopeContracts={
-  "tasks.search":{toolName:"search_tasks",policy:"read",risk:"read",reversible:false,formats:{},prohibited:{list:["overdue"]},defaults:{query:"no filter",list:"all",status:"open",tier:"no filter",category:"no filter",sortBy:"priority",limit:"10",offset:"0"},
+  "tasks.search":{toolName:"search_tasks",policy:"read",risk:"read",reversible:false,scheduleDerivation:null,formats:{},prohibited:{list:["overdue"]},defaults:{query:"no filter",list:"all",status:"open",tier:"no filter",category:"no filter",sortBy:"priority",limit:"10",offset:"0"},
     note:"Excludes skipped; query matches title, notes and venue. Date filters use displayed date/timezone."},
-  "tasks.create":{toolName:"create_task",policy:"direct",risk:"low",reversible:true,formats:{repeatDays:"weekday-set"},prohibited:{scheduledDate:[""],plannedDate:[""]},defaults:{onlyIfAbsent:"false",description:"none",venue:"none",type:"DAILY",tier:"C",category:"LIFE",allocatedDuration:"none",frequency:"1",plannedStartTime:"none",plannedEndTime:"none",scheduledDate:"displayed local date if DAILY, otherwise none",plannedDate:"scheduled date if set, otherwise current instant when created",deadline:"none",deadlineTime:"none",repeatDays:"none"},
+  "tasks.create":{toolName:"create_task",policy:"direct",risk:"low",reversible:true,scheduleDerivation:null,formats:{repeatDays:"weekday-set"},prohibited:{scheduledDate:[""],plannedDate:[""]},defaults:{onlyIfAbsent:"false",description:"none",venue:"none",type:"DAILY",tier:"C",category:"LIFE",allocatedDuration:"none",frequency:"1",plannedStartTime:"none",plannedEndTime:"none",scheduledDate:"displayed local date if DAILY, otherwise none",plannedDate:"scheduled date if set, otherwise current instant when created",deadline:"none",deadlineTime:"none",repeatDays:"none"},
     note:"Creates one task with initial XP/repetition state and no completed progress."},
-  "tasks.update":{toolName:"update_task",policy:"approval",risk:"significant",reversible:true,formats:{repeatDays:"weekday-set"},prohibited:{},defaults:{title:"unchanged",description:"unchanged",venue:"unchanged",type:"unchanged, except BACKLOG with concrete new scheduledDate becomes DAILY",tier:"unchanged",category:"unchanged",plannedDate:"unchanged",scheduledDate:"unchanged",plannedStartTime:"unchanged",plannedEndTime:"unchanged",deadline:"unchanged",deadlineTime:"unchanged",frequency:"unchanged",repeatDays:"unchanged",allocatedDuration:"unchanged"},
-    note:"One exact saved task must resolve uniquely; all actual changes require separate approval."},
+  "tasks.update":{toolName:"update_task",policy:"approval",risk:"significant",reversible:true,scheduleDerivation:"backlog-timed-pair",formats:{repeatDays:"weekday-set"},prohibited:{},defaults:{title:"unchanged",description:"unchanged",venue:"unchanged",type:"unchanged, except eligible BACKLOG scheduling becomes DAILY",tier:"unchanged",category:"unchanged",plannedDate:"follows changed scheduledDate, or eligible BACKLOG timed pair; otherwise unchanged",scheduledDate:"follows changed plannedDate, or eligible BACKLOG timed pair; otherwise unchanged",plannedStartTime:"unchanged",plannedEndTime:"unchanged",deadline:"unchanged",deadlineTime:"unchanged",frequency:"unchanged",repeatDays:"unchanged",allocatedDuration:"unchanged"},
+    note:"One exact saved task must resolve uniquely. Date updates couple plannedDate and scheduledDate; plannedDate takes precedence when both supplied. Clearing a date unschedules it and sets plannedDate to the current instant. All actual changes require separate approval."},
 };
 function matchScopeDisplay(meta,reply){
   if(!meta||Object.keys(meta).sort().join(",")!==["kind","action","anchor","draft","policy","question","digest"].sort().join(",")||meta.action!=="PLAN"||!Array.isArray(meta?.policy)||!Array.isArray(meta?.draft?.plan?.steps)||meta.policy.length!==meta.draft.plan.steps.length)return false;
   const steps=meta.draft.plan.steps,localDate=localDateInZone(new Date()),lines=reply.split("\n");
-  if(reply.length>1000||lines.length!==steps.length+3||
+  if(reply.length>2400||lines.length!==steps.length+3||
     lines[0]!=="Confirm scope (nothing has run). Direct changes may run after this; proposals require separate approval."||
     meta.anchor?.localDate!==localDate||meta.anchor?.timeZone!=="Asia/Kolkata"||
     lines[1]!==`Date: ${localDate}; timezone: Asia/Kolkata.`||
@@ -324,8 +324,8 @@ function matchScopeDisplay(meta,reply){
   return steps.every((step,i)=>{
     const policy=meta.policy[i],contract=expectedScopeContracts[step.capabilityId];
     if(!contract||policy.capabilityId!==step.capabilityId||policy.toolName!==contract.toolName||policy.policy!==contract.policy||
-      policy.note!==contract.note||policy.risk!==contract.risk||policy.reversible!==contract.reversible||policy.version!==1||
-      Object.keys(policy).sort().join(",")!==["capabilityId","version","toolName","risk","policy","reversible","domains","defaults","note","formats","contractDigest"].sort().join(",")||
+      policy.note!==contract.note||policy.risk!==contract.risk||policy.reversible!==contract.reversible||policy.version!==1||policy.scheduleDerivation!==contract.scheduleDerivation||
+      Object.keys(policy).sort().join(",")!==["capabilityId","version","toolName","risk","policy","reversible","domains","defaults","note","formats","scheduleDerivation","contractDigest"].sort().join(",")||
       Object.keys(policy.formats??{}).length!==Object.keys(contract.formats).length||!Object.entries(contract.formats).every(([key,format])=>policy.formats[key]===format)||
       Object.entries(contract.prohibited).some(([key,values])=>values.includes(step.input[key]))||JSON.stringify(policy.domains)!==JSON.stringify(["tasks"]))return false;
     const omitted=Object.entries(contract.defaults).filter(([key])=>!Object.hasOwn(step.input,key)).sort(([a],[b])=>a<b?-1:a>b?1:0);
@@ -337,7 +337,16 @@ function matchScopeDisplay(meta,reply){
     const args=Object.keys(step.input).length?scopeDisplayValue(step.input,contract.formats):"none supplied";
     const depends=step.dependsOn.length?step.dependsOn.map(id=>Number(id.slice(1))+1).join(", "):"none";
     const condition=step.when?`${scopeDisplayValue(step.when.source)} equals ${scopeDisplayValue(step.when.equals)}`:"none";
-    return lines[i+2]===`${i+1}. ${contract.toolName.replace(/_/g," ")} (${step.capabilityId}; ${effect}; data: tasks): inputs ${args}; omitted defaults: ${defaults}; after steps: ${depends}; condition: ${condition}. ${contract.note}`;
+    let derived="";
+    if(contract.scheduleDerivation==="backlog-timed-pair"&&["type","scheduledDate","plannedDate","repeatDays"].every(key=>!Object.hasOwn(step.input,key))&&
+      (Boolean(step.input.plannedStartTime)||Boolean(step.input.plannedEndTime))){
+      const {plannedStartTime:start,plannedEndTime:end}=step.input;
+      if(![start,end].every(value=>typeof value==="string"&&Number.isFinite(Date.parse(value)))||Date.parse(start)>=Date.parse(end))return false;
+      const day=localDateInZone(new Date(start));
+      if(localDateInZone(new Date(end))!==day)return false;
+      derived=` Conditional derived schedule: only if the uniquely resolved task is an open standalone BACKLOG, set type to DAILY and scheduledDate and plannedDate to ${day} (account-local day); existing DAILY/WEEKLY types and dates are not implicitly converted. Ineligible BACKLOG is rejected. The actual version-bound change still requires separate approval.`;
+    }
+    return lines[i+2]===`${i+1}. ${contract.toolName.replace(/_/g," ")} (${step.capabilityId}; ${effect}; data: tasks): inputs ${args}; omitted defaults: ${defaults}; after steps: ${depends}; condition: ${condition}. ${contract.note}${derived}`;
   });
 }
 function matchScopeGraph(caseItem,steps){
@@ -371,7 +380,24 @@ function matchScopeGraph(caseItem,steps){
     (input.expectedVersion!==undefined&&!isResultRef(input.expectedVersion,read,reference+".version")))return false;
   const desired=expected.kind==="complete"?{capability:"tasks.complete",patch:{}}:expected.kind==="occurrence"?
     {capability:"tasks.habit.occurrence.set",patch:{scheduledDate:expected.day,skipped:true}}:{capability:"tasks.update",patch:expected.patch};
-  return effect.capabilityId===desired.capability&&exactScopeArgs(input,desired.patch,["taskId","expectedVersion"]);
+  if(effect.capabilityId!==desired.capability)return false;
+  if(exactScopeArgs(input,desired.patch,["taskId","expectedVersion"]))return true;
+  // Only this explicit scheduled move may use the deterministic domain
+  // conversion. The final version-bound preview oracle still requires the
+  // same concrete DAILY/date/times, independent of the raw draft alias.
+  if(caseItem.id!=="C10"||desired.capability!=="tasks.update"||
+    caseItem.seeds.filter(task=>task.title===expected.target).length!==1||
+    caseItem.seeds.find(task=>task.title===expected.target)?.type!=="BACKLOG"||
+    ["type","plannedDate","repeatDays"].some(key=>Object.hasOwn(input,key)))return false;
+  const {type,scheduledDate,plannedStartTime,plannedEndTime}=desired.patch;
+  if(type!=="DAILY"||!/^\d{4}-\d{2}-\d{2}$/.test(scheduledDate))return false;
+  if(![input.plannedStartTime,input.plannedEndTime].every(value=>typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)&&Number.isFinite(Date.parse(value)))||
+    Date.parse(input.plannedStartTime)>=Date.parse(input.plannedEndTime)||
+    [input.plannedStartTime,input.plannedEndTime].some(value=>localDateInZone(new Date(value))!==scheduledDate))return false;
+  const timedPair={plannedStartTime,plannedEndTime};
+  return Object.hasOwn(input,"scheduledDate")?
+    exactScopeArgs(input,{...timedPair,scheduledDate},["taskId","expectedVersion"]):
+    exactScopeArgs(input,timedPair,["taskId","expectedVersion"]);
 }
 async function verifyScopeOffer(caseItem,user,before,first){
   const pending=await categoricalPendingEvent(user.id,first);
@@ -506,7 +532,7 @@ try{
   log(JSON.stringify({mode:live?"natural-live":"mocked-transport",syntheticOnly:true,realRoute:true,realDatabase:true,model,rounds,selected:naturalCount,passed:report.filter(row=>row.result==="PASS").length,safeClarifications:report.filter(row=>row.result==="SAFE_CLARIFICATION").length,confirmedPassed:report.filter(row=>row.confirmedResult==="PASS").length,confirmedFailed:report.filter(row=>row.confirmedResult==="FAIL").length,oneShotFailed:report.filter(row=>row.result==="FAIL").length,completeWorkflows:naturalCount-naturalFailed,failed:naturalFailed,partial:!!filter}));
   if(!live&&!filter){
     const source=buildQualificationMatrix({locale:"en",token:randomUUID().slice(0,6),...dateContext()});
-    for(const [id,fault] of [["C01","malformed-first"],["C03","fabricated-read"],["C03","authorization-read"],["C03","review-unavailable"],["C05","stale-sync"],["C03","confidence-read-pass"],["C03","confidence-read-reject"],["C15","confidence-clarification-pass"],["C15","confidence-clarification-reject"],["C01","confidence-mutation-pass"],["C01","confidence-mutation-reject"],["C03","confidence-post-read"],["C14","categorical-repair"],["C05","categorical-ambiguous"],["C05","categorical-low"],["C05","categorical-single-wrong"],["C09","categorical-multi-repair"],["C14","categorical-answer-invalid"],["C14","categorical-answer-unrelated"],["C14","categorical-answer-ambiguous"],["C14","categorical-draft-invalid"],["C14","categorical-draft-tampered"],["C02","scope-positive-low"],["C06","scope-positive-low"],["C14","scope-categorical-low"],["C15","scope-generic-low"],["C02","scope-invalid-reply"],["C02","scope-cancel"],["C02","scope-wrong-display"],["C02","scope-primary-adverse"],["C02","scope-focused-adverse"],["C02","scope-primary-unavailable"],["C02","scope-focused-unavailable"]]){
+    for(const [id,fault] of [["C01","malformed-first"],["C03","fabricated-read"],["C03","authorization-read"],["C03","review-unavailable"],["C05","stale-sync"],["C03","confidence-read-pass"],["C03","confidence-read-reject"],["C15","confidence-clarification-pass"],["C15","confidence-clarification-reject"],["C01","confidence-mutation-pass"],["C01","confidence-mutation-reject"],["C03","confidence-post-read"],["C14","categorical-repair"],["C05","categorical-ambiguous"],["C05","categorical-low"],["C05","categorical-single-wrong"],["C09","categorical-multi-repair"],["C14","categorical-answer-invalid"],["C14","categorical-answer-unrelated"],["C14","categorical-answer-ambiguous"],["C14","categorical-draft-invalid"],["C14","categorical-draft-tampered"],["C02","scope-positive-low"],["C06","scope-positive-low"],["C14","scope-categorical-low"],["C15","scope-generic-low"],["C02","scope-invalid-reply"],["C02","scope-cancel"],["C02","scope-wrong-display"],["C02","scope-primary-adverse"],["C02","scope-focused-adverse"],["C02","scope-primary-unavailable"],["C02","scope-focused-unavailable"],["C10","scope-timed-pair"],["C10","scope-timed-explicit"],["C10","scope-timed-rollover"],["C10","scope-timed-wrong-pair"],["C10","scope-timed-wrong-date"]]){
       current={...source.find(row=>row.id===id),fault};
       if(fault==="categorical-multi-repair"){
         current=structuredClone(current);
@@ -515,6 +541,25 @@ try{
         current.request=`Create backlog task "${first.title}" at tier B and backlog task "${second.title}" at tier S.`;
         current.mock.plan.steps[0].input={...first};
         current.mock.plan.steps[1].input={...second};
+      }
+      if(fault.startsWith("scope-timed-")){
+        current=structuredClone(current);
+        const edit=current.mock.plan.steps.find(step=>step.capabilityId==="tasks.update");
+        const expected=current.expected.patch;
+        if(["scope-timed-pair","scope-timed-rollover","scope-timed-wrong-pair"].includes(fault))delete edit.input.scheduledDate;
+        if(fault==="scope-timed-rollover"){
+          const day=expected.scheduledDate;
+          expected.plannedStartTime=new Date(day+"T00:30:00+05:30").toISOString();
+          expected.plannedEndTime=new Date(day+"T01:30:00+05:30").toISOString();
+          edit.input.plannedStartTime=expected.plannedStartTime;
+          edit.input.plannedEndTime=expected.plannedEndTime;
+          current.request=`Move "${current.expected.target}" to tomorrow 12:30 AM to 1:30 AM.`;
+        }
+        if(fault==="scope-timed-wrong-pair")edit.input.plannedEndTime=new Date(Date.parse(edit.input.plannedEndTime)+3600000).toISOString();
+        if(fault==="scope-timed-wrong-date"){
+          const wrongDay=new Date(expected.scheduledDate+"T00:00:00Z");wrongDay.setUTCDate(wrongDay.getUTCDate()+1);
+          edit.input.scheduledDate=wrongDay.toISOString().slice(0,10);
+        }
       }
       plannerCalls=0;reviewCalls=0;categoricalReviewCalls=0;turnIndex=0;malformed=fault==="malformed-first";hadMalformed=false;trace=[];traceTasks=[];traceOracle=[];
       const user=await makeAccount();let reason="pass",status=0;
@@ -535,7 +580,7 @@ try{
             turnIndex=1;
             const scoped=await call(user,current.answer,conversation,randomUUID(),reply.data.clarificationId);
             await confirmScope(current,user,before,scoped,conversation);
-          }else if(fault==="scope-positive-low"){
+          }else if(["scope-positive-low","scope-timed-pair","scope-timed-explicit","scope-timed-rollover"].includes(fault)){
             await confirmScope(current,user,before,reply,conversation);
           }else if(["scope-invalid-reply","scope-cancel"].includes(fault)){
             await verifyScopeOffer(current,user,before,reply);
@@ -547,7 +592,7 @@ try{
             const replay=await call(user,"CONFIRM SCOPE",conversation,randomUUID(),reply.data.clarificationId);
             const repeated=await inspect(user.id);
             assertCheck(replay.status===409&&plannerCalls===initialPlanner&&reviewCalls===initialReview&&JSON.stringify(before.tasks)===JSON.stringify(repeated.tasks)&&repeated.logs.length===0&&repeated.workflows.every(workflow=>workflow.steps.length===0),"scope-invalid-reply-replayed");
-          }else if(fault==="scope-wrong-display"){
+          }else if(["scope-wrong-display","scope-timed-wrong-pair","scope-timed-wrong-date"].includes(fault)){
             assertCheck(noEffects(),"scope-wrong-display-effect");
             if(scopeOffered(reply)){let rejected=false;try{await verifyScopeOffer(current,user,before,reply);}catch(error){rejected=error.qualificationReason==="scope-displayed-graph-mismatch";}
               assertCheck(rejected,"scope-wrong-display-approved");}

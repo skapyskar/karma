@@ -57,6 +57,8 @@ export interface AssistantCapability {
   scopeConfirmationPolicyNote?: string;
   scopeConfirmationDisallowedValues?: Record<string, Array<string | number | boolean | null>>;
   scopeConfirmationFieldFormats?: Record<string, "weekday-set">;
+  /** A registered, conditional derived-date preview rule, never a direct effect. */
+  scopeConfirmationScheduleDerivation?: "backlog-timed-pair";
   tool: ToolSchema;
   /** Canonical result shape for safe plan references; absent paths cannot be referenced. */
   outputSchema: Record<string, unknown>;
@@ -578,9 +580,9 @@ export const ASSISTANT_CAPABILITY_METADATA: Record<string, AssistantCapabilityMe
     scopeConfirmationPolicyNote: "Creates one task with initial XP/repetition state and no completed progress.", scopeConfirmationDisallowedValues: {scheduledDate:[""],plannedDate:[""]}, scopeConfirmationFieldFormats: {repeatDays:"weekday-set"} },
   duplicate_task: { id: "tasks.duplicate", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "low", policy: "direct", reversible: true },
   update_task: { id: "tasks.update", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "significant", policy: "approval", reversible: true,
-    scopeConfirmable: true, scopeConfirmationDefaults: {title:"unchanged",description:"unchanged",venue:"unchanged",type:"unchanged, except BACKLOG with concrete new scheduledDate becomes DAILY",
-      tier:"unchanged",category:"unchanged",plannedDate:"unchanged",scheduledDate:"unchanged",plannedStartTime:"unchanged",plannedEndTime:"unchanged",deadline:"unchanged",deadlineTime:"unchanged",frequency:"unchanged",repeatDays:"unchanged",allocatedDuration:"unchanged"},
-    scopeConfirmationPolicyNote: "One exact saved task must resolve uniquely; all actual changes require separate approval.", scopeConfirmationFieldFormats: {repeatDays:"weekday-set"} },
+    scopeConfirmable: true, scopeConfirmationDefaults: {title:"unchanged",description:"unchanged",venue:"unchanged",type:"unchanged, except eligible BACKLOG scheduling becomes DAILY",
+      tier:"unchanged",category:"unchanged",plannedDate:"follows changed scheduledDate, or eligible BACKLOG timed pair; otherwise unchanged",scheduledDate:"follows changed plannedDate, or eligible BACKLOG timed pair; otherwise unchanged",plannedStartTime:"unchanged",plannedEndTime:"unchanged",deadline:"unchanged",deadlineTime:"unchanged",frequency:"unchanged",repeatDays:"unchanged",allocatedDuration:"unchanged"},
+    scopeConfirmationPolicyNote: "One exact saved task must resolve uniquely. Date updates couple plannedDate and scheduledDate; plannedDate takes precedence when both supplied. Clearing a date unschedules it and sets plannedDate to the current instant. All actual changes require separate approval.", scopeConfirmationFieldFormats: {repeatDays:"weekday-set"}, scopeConfirmationScheduleDerivation: "backlog-timed-pair" },
   preview_bulk_move: { id: "tasks.bulk_move.preview", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "significant", policy: "approval", reversible: true },
   delete_task: { id: "tasks.delete", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "destructive", policy: "approval", reversible: false },
   complete_task: { id: "tasks.complete", version: 1, target: "server", offline: "unavailable", requiredPermissions: [], contextDomains: ["tasks"], risk: "significant", policy: "direct", reversible: true },

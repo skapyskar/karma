@@ -173,6 +173,33 @@ try {
     assert.equal(after.plannedStartTime.toISOString(),new Date(input.plannedStartTime).toISOString());
     await approveScheduleUpdate(schedulingUser.id,proposed.approvalId);
     assert.equal((await db.task.findUniqueOrThrow({where:{id:task.id}})).version,after.version);
+    const timedBacklog = await createTaskForUser(schedulingUser.id,{title:"Pair-only backlog schedule",type:"BACKLOG",tier:"C"});
+    const pairInput={taskId:timedBacklog.id,timeZone:"Asia/Kolkata",
+      plannedStartTime:new Date(day+"T00:30:00+05:30").toISOString(),
+      plannedEndTime:new Date(day+"T01:30:00+05:30").toISOString()};
+    const pairIdentity={operationId:randomUUID(),toolName:"update_task",arguments:pairInput};
+    const pairChanges=[{kind:"update",taskId:timedBacklog.id,input:pairInput}];
+    const pairPreview=await proposeScheduleUpdate(schedulingUser.id,pairChanges,undefined,undefined,pairIdentity);
+    assert.equal(pairPreview.requiresConfirmation,true);
+    assert.equal(pairPreview.changes[0].version,timedBacklog.version);
+    assert.deepEqual(pairPreview.changes[0].input,{...pairInput,scheduledDate:day,type:"DAILY"});
+    const pairReplay=await proposeScheduleUpdate(schedulingUser.id,pairChanges,undefined,undefined,pairIdentity);
+    assert.equal(pairReplay.approvalId,pairPreview.approvalId);
+    assert.deepEqual(pairReplay.changes,pairPreview.changes);
+    const pairBefore=await db.task.findUniqueOrThrow({where:{id:timedBacklog.id}});
+    assert.equal(pairBefore.type,"BACKLOG");
+    assert.equal(pairBefore.version,timedBacklog.version);
+    assert.equal(pairBefore.scheduledDate,null);
+    assert.equal(pairBefore.plannedStartTime,null);
+    await approveScheduleUpdate(schedulingUser.id,pairPreview.approvalId);
+    const pairAfter=await db.task.findUniqueOrThrow({where:{id:timedBacklog.id}});
+    assert.equal(pairAfter.type,"DAILY");
+    assert.equal(pairAfter.version,timedBacklog.version+1);
+    assert.equal(pairAfter.scheduledDate.toISOString().slice(0,10),day);
+    assert.equal(pairAfter.plannedStartTime.toISOString(),pairInput.plannedStartTime);
+    assert.equal(pairAfter.plannedEndTime.toISOString(),pairInput.plannedEndTime);
+    await approveScheduleUpdate(schedulingUser.id,pairPreview.approvalId);
+    assert.equal((await db.task.findUniqueOrThrow({where:{id:timedBacklog.id}})).version,pairAfter.version);
     const habit = await createTaskForUser(schedulingUser.id,{title:"Habit fixture",type:"WEEKLY",repeatDays:"1"});
     const habitInput = {taskId:habit.id,scheduledDate:day,timeZone:"Asia/Kolkata"};
     const habitPreview=await proposeScheduleUpdate(schedulingUser.id,[{kind:"update",taskId:habit.id,input:habitInput}],undefined,undefined,

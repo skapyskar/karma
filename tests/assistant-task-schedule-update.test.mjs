@@ -24,8 +24,7 @@ test("no implicit destination for other target types, explicit type, unschedule,
   for(const target of [{...backlog,type:"WEEKLY"},{...backlog,type:"DAILY"}])assert.deepEqual(canonical(target,timed),{valid:true,input:timed});
   for(const input of [{...timed,type:"BACKLOG"},{...timed,type:"WEEKLY"},
     {taskId:"task-a",plannedDate:date},{taskId:"task-a",deadline:date},{taskId:"task-a",tier:"A"},
-    {taskId:"task-a",scheduledDate:""},{taskId:"task-a",scheduledDate:null},
-    {taskId:"task-a",plannedStartTime:timed.plannedStartTime,plannedEndTime:timed.plannedEndTime}])
+    {taskId:"task-a",scheduledDate:""},{taskId:"task-a",scheduledDate:null}])
     assert.deepEqual(canonical(backlog,input),{valid:true,input});
 });
 test("ambiguous, invalid, completed or template-linked backlog schedule is not converted",()=>{
@@ -41,4 +40,29 @@ test("actual approval pipeline canonicalizes at initial proposal only, inside sn
   assert.match(approval,/validateChanges\(tx, userId, changes, schedule, identity\?\.toolName === "update_task"\)/);
   assert.ok(approval.indexOf("canonicalizeAssistantTaskScheduleUpdate(task, change.input)")>approval.indexOf("const task = await tx.task.findFirst({ where: { userId, id: change.taskId } })"));
   assert.match(approval,/validateChanges\(tx, userId, proposal\.changes, proposal\.schedule\)/);
+});
+
+test("complete same-local-day timestamp pair derives omitted backlog date and destination",()=>{
+  const pair={taskId:"task-a",timeZone:"Asia/Kolkata",plannedStartTime:"2031-02-27T19:00:00Z",plannedEndTime:"2031-02-27T20:00:00Z"};
+  assert.deepEqual(canonical(backlog,pair),{valid:true,input:{...pair,scheduledDate:date,type:"DAILY"}});
+  assert.equal(Object.hasOwn(pair,"scheduledDate"),false);
+  for(const target of [{...backlog,type:"WEEKLY"},{...backlog,type:"DAILY"}]){
+    assert.deepEqual(canonical(target,pair),{valid:true,input:pair});
+  }
+  for(const input of [{...pair,type:"BACKLOG"},{...pair,type:"DAILY"},{...pair,type:"WEEKLY"},
+    {...pair,scheduledDate:""},{...pair,scheduledDate:null},{...pair,plannedDate:date},
+    {...pair,plannedDate:null},{...pair,repeatDays:"3"},{...pair,repeatDays:null},{...pair,repeatDays:""},
+    {...pair,plannedEndTime:undefined},{...pair,plannedEndTime:null},
+    {...pair,plannedStartTime:"",plannedEndTime:""}]){
+    assert.deepEqual(canonical(backlog,input),{valid:true,input});
+  }
+  for(const input of [{...pair,plannedStartTime:"2031-02-27T19:00:00"},
+    {...pair,plannedStartTime:"2031-02-30T19:00:00Z"},{...pair,plannedStartTime:"2031-02-28"},
+    {...pair,plannedEndTime:"2031-02-28T19:00:00Z"},{...pair,plannedEndTime:pair.plannedStartTime},
+    {...pair,timeZone:"not-a-zone"}]){
+    assert.equal(canonical(backlog,input).valid,false);
+  }
+  for(const target of [{...backlog,isCompleted:true},{...backlog,templateId:"another"}]){
+    assert.equal(canonical(target,pair).valid,false);
+  }
 });

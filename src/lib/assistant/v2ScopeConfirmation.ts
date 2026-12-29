@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import type { ValidatedWorkflowPlan, WorkflowPlan } from "./workflowPlan";
 import type { BoundV2Clarification } from "./v2Clarification";
 import { validateV2IntentLedger } from "./intentLedger";
+import { SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH } from "./chatLimits";
+import { deriveBacklogTimedScheduleDate } from "./taskScheduleUpdate";
 
 const CHOICE = "CONFIRM SCOPE";
-const MAX_QUESTION = 1000;
 const MAX_DRAFT_BYTES = 16 * 1024;
 const PERSONAL_DOMAINS = new Set(["application","tasks","schedule","reminders","productivity"]);
 const PROTECTED = new Set(["__proto__","prototype","constructor","password","secret","apikey","credentials","authorization","cookie","token","email","phone","accountid","userid","deviceid","sessionid"]);
@@ -27,7 +28,7 @@ function validAnchor(value:unknown):value is ScopeAnchor{
 }
 type ScopePolicy = {
   capabilityId:string; version:1; toolName:string; risk:"read"|"low"|"significant"; policy:"read"|"direct"|"approval"|"preview";
-  reversible:boolean; domains:string[]; defaults:Record<string,string>; note:string; formats:Record<string,"weekday-set">; contractDigest:string;
+  reversible:boolean; domains:string[]; defaults:Record<string,string>; note:string; formats:Record<string,"weekday-set">; scheduleDerivation:"backlog-timed-pair"|null; contractDigest:string;
 };
 type Ledger = {
   requested:Array<{id:string;capabilityId:string;stepId:string}>;
@@ -96,9 +97,9 @@ function describePolicy(plan:ValidatedWorkflowPlan):ScopePolicy[]|null{
     if(typeof note!=="string"||!note.trim()||note.length>300)return null;
     policies.push({capabilityId:c.id,version:1,toolName:c.tool.name,risk:c.risk as ScopePolicy["risk"],
       policy:c.policy as ScopePolicy["policy"],reversible:c.reversible,domains:[...new Set(c.contextDomains)].sort(),
-      defaults,note,formats:{...c.scopeConfirmationFieldFormats},contractDigest:digest({parameters:c.tool.parameters,output:c.outputSchema,
+      defaults,note,formats:{...c.scopeConfirmationFieldFormats},scheduleDerivation:c.scopeConfirmationScheduleDerivation??null,contractDigest:digest({parameters:c.tool.parameters,output:c.outputSchema,
         preconditions:c.preconditions,recovery:c.recovery,scopeConfirmable:c.scopeConfirmable,defaults:c.scopeConfirmationDefaults,note:c.scopeConfirmationPolicyNote,
-        prohibited:c.scopeConfirmationDisallowedValues,formats:c.scopeConfirmationFieldFormats})});
+        prohibited:c.scopeConfirmationDisallowedValues,formats:c.scopeConfirmationFieldFormats,scheduleDerivation:c.scopeConfirmationScheduleDerivation})});
   }
   return policies;
 }
@@ -192,12 +193,12 @@ function validLedger(value:unknown,plan:WorkflowPlan,policies:ScopePolicy[]):val
   return covered.size===plan.steps.length;
 }
 function validPolicy(value:unknown,step:WorkflowPlan["steps"][number]):value is ScopePolicy{
-  return exact(value,["capabilityId","version","toolName","risk","policy","reversible","domains","defaults","note","formats","contractDigest"])&&
+  return exact(value,["capabilityId","version","toolName","risk","policy","reversible","domains","defaults","note","formats","scheduleDerivation","contractDigest"])&&
     value.capabilityId===step.capabilityId&&value.version===1&&identifier(value.toolName)&&typeof value.reversible==="boolean"&&
     eligiblePolicy(value.risk,value.policy,value.reversible)&&Array.isArray(value.domains)&&value.domains.length>0&&
     new Set(value.domains).size===value.domains.length&&value.domains.every(d=>typeof d==="string"&&PERSONAL_DOMAINS.has(d))&&
     !!object(value.defaults)&&Object.entries(value.defaults as Record<string,unknown>).every(([key,rule])=>safeKey(key)&&!Object.hasOwn(step.input,key)&&typeof rule==="string"&&!!rule.trim()&&rule.length<=200)&&
-    typeof value.note==="string"&&!!value.note.trim()&&value.note.length<=300&&!!object(value.formats)&&Object.entries(value.formats as Record<string,unknown>).every(([key,format])=>safeKey(key)&&format==="weekday-set")&&
+    typeof value.note==="string"&&!!value.note.trim()&&value.note.length<=300&&(value.scheduleDerivation===null||value.scheduleDerivation==="backlog-timed-pair")&&!!object(value.formats)&&Object.entries(value.formats as Record<string,unknown>).every(([key,format])=>safeKey(key)&&format==="weekday-set")&&
     typeof value.contractDigest==="string"&&/^[a-f0-9]{64}$/.test(value.contractDigest);
 }
 function literalString(value:string):string{
@@ -248,12 +249,21 @@ function renderQuestion(plan:WorkflowPlan,policies:ScopePolicy[],anchor:ScopeAnc
       }
       literalString(p.note);
       const defaults=groups.size?[...groups].map(([rule,keys])=>(rule==="unchanged"&&keys.length>3?"all other omitted fields":keys.join(", "))+" = "+rule).join("; "):"none";
-      return `${i+1}. ${p.toolName.replace(/_/g," ")} (${p.capabilityId}; ${effect}; data: ${p.domains.join(", ")}): inputs ${args}; omitted defaults: ${defaults}; after steps: ${after}; condition: ${condition}. ${p.note}`;
+      let derived="";
+      if(p.scheduleDerivation==="backlog-timed-pair"&&["type","scheduledDate","plannedDate","repeatDays"].every(key=>!Object.hasOwn(step.input,key))&&
+        ((step.input.plannedStartTime!==undefined&&step.input.plannedStartTime!=="")||(step.input.plannedEndTime!==undefined&&step.input.plannedEndTime!==""))){
+        // The exact same pure timestamp rule used at actual preview creation.
+        // Do not guess saved task type here, and do not mutate the raw graph.
+        const day=deriveBacklogTimedScheduleDate({...step.input,timeZone:anchor.timeZone});
+        if(!day)throw Error("Timed pair is not a uniquely renderable local day");
+        derived=` Conditional derived schedule: only if the uniquely resolved task is an open standalone BACKLOG, set type to DAILY and scheduledDate and plannedDate to ${day} (account-local day); existing DAILY/WEEKLY types and dates are not implicitly converted. Ineligible BACKLOG is rejected. The actual version-bound change still requires separate approval.`;
+      }
+      return `${i+1}. ${p.toolName.replace(/_/g," ")} (${p.capabilityId}; ${effect}; data: ${p.domains.join(", ")}): inputs ${args}; omitted defaults: ${defaults}; after steps: ${after}; condition: ${condition}. ${p.note}${derived}`;
     });
     const question=["Confirm scope (nothing has run). Direct changes may run after this; proposals require separate approval.",
       `Date: ${anchor.localDate}; timezone: ${anchor.timeZone}.`,...lines,
       "Reply exactly CONFIRM SCOPE, or restate your request."].join("\n");
-    return question.length<=MAX_QUESTION?question:null;
+    return question.length<=SCOPE_CONFIRMATION_QUESTION_MAX_LENGTH?question:null;
   }catch{return null;}
 }
 
